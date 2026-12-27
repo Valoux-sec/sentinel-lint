@@ -1478,6 +1478,132 @@ const verifyFalseCalls = pythonCallFinder(
   String.raw`verify\s*=\s*False\b(?=(?:\s|\\\r?\n)*(?:[,)]|$))`,
   true,
 );
+/**
+ * Find Python YAML loading calls that do not use a safe loader.
+ * Comments, strings and docstrings are masked before analysing arguments.
+ */
+function pythonInsecureYamlCalls(text) {
+  const masked = maskPythonSource(text);
+  const findings = [];
+  const callPattern =
+    /(?<![\w.])yaml\s*\.\s*(unsafe_load|load)\s*\(/g;
+
+  let match = callPattern.exec(masked);
+
+  while (match !== null) {
+    const callIndex = match.index;
+
+    // unsafe_load is unsafe regardless of the supplied arguments.
+    if (match[1] === 'unsafe_load') {
+      findings.push(callIndex);
+      match = callPattern.exec(masked);
+      continue;
+    }
+
+    const openIndex = match.index + match[0].lastIndexOf('(');
+    const args = [];
+    const delimiters = ['('];
+    let argumentStart = openIndex + 1;
+    let index = argumentStart;
+    let closed = false;
+
+    while (index < masked.length) {
+      const char = masked[index];
+
+      if (char === '(' || char === '[' || char === '{') {
+        delimiters.push(char);
+      } else if (char === ')' || char === ']' || char === '}') {
+        const expected = {
+          ')': '(',
+          ']': '[',
+          '}': '{',
+        }[char];
+
+        if (delimiters.at(-1) !== expected) break;
+
+        delimiters.pop();
+
+        if (delimiters.length === 0) {
+          args.push(masked.slice(argumentStart, index));
+          closed = true;
+          break;
+        }
+      } else if (char === ',' && delimiters.length === 1) {
+        args.push(masked.slice(argumentStart, index));
+        argumentStart = index + 1;
+      }
+
+      index += 1;
+    }
+
+    if (!closed) {
+      findings.push(callIndex);
+      match = callPattern.exec(masked);
+      continue;
+    }
+
+    const loaderArgument = args.find((argument) =>
+      /^\s*Loader\s*=/.test(argument),
+    );
+
+    const positionalLoader =
+      args[1] && !/^\s*\w+\s*=/.test(args[1])
+        ? args[1]
+        : null;
+
+    const loaderValue = loaderArgument
+      ? loaderArgument.slice(loaderArgument.indexOf('=') + 1)
+      : positionalLoader;
+
+    const safeLoader =
+      loaderValue !== null &&
+      /^\s*(?:yaml\s*\.\s*)?(?:SafeLoader|CSafeLoader|FullLoader)\s*$/.test(
+        loaderValue,
+      );
+
+    if (!safeLoader) {
+      findings.push(callIndex);
+    }
+
+    match = callPattern.exec(masked);
+  }
+
+  return findings;
+}
+
+const pythonInsecureYamlLoad = defineRule({
+  id: 'repo/python-insecure-yaml-load',
+  title: 'Python YAML loading uses an unsafe loader',
+  category: 'repo',
+  severity: 'error',
+  cwe: 'CWE-502',
+  docsUrl: DOCS + 'repopython-insecure-yaml-load',
+  rationale:
+    'yaml.load() without a safe loader and yaml.unsafe_load() can construct arbitrary Python objects from untrusted YAML, potentially resulting in code execution.',
+  fix: 'Use yaml.safe_load() or explicitly pass yaml.SafeLoader to yaml.load().',
+  appliesTo: ['**/*.py'],
+  check(ctx) {
+    const findings = [];
+
+    for (const start of pythonInsecureYamlCalls(ctx.text)) {
+      if (findings.length >= MAX_TOKENS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
+        break;
+      }
+
+      const { line, column } = positionAt(ctx.text, start);
+
+      findings.push({
+        line,
+        column,
+        message:
+          'yaml.load() or yaml.unsafe_load() uses an unsafe YAML loader. Use yaml.safe_load() or explicitly pass yaml.SafeLoader.',
+      });
+    }
+
+    return findings;
+  },
+});
 
 const pythonSubprocessShellTrue = defineRule({
   id: 'repo/python-subprocess-shell-true',
@@ -2354,6 +2480,7 @@ export const repoRules = Object.freeze([
   missingSecurityPolicy,
   committedDotenv,
   tlsRejectUnauthorizedFalse,
+  pythonInsecureYamlLoad,
   pythonSubprocessShellTrue,
   pythonTempfileMktemp,
   pythonMarshalLoads,

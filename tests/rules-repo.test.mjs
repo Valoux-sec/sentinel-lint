@@ -2097,6 +2097,7 @@ test('repo/python-jwt-decode-verify-false caps findings and stays fast on open c
   assert.ok(cpuNow() - start < 5000);
 });
 
+
 const PYTHON_SPLIT_DEFINITION_CASES = [
   ['repo/python-tempfile-mktemp', 'from tempfile import mktemp', 'mktemp', 'mktemp()'],
   ['repo/python-hashlib-weak-hash', 'from hashlib import md5', 'md5', 'md5(data)'],
@@ -2121,3 +2122,70 @@ for (const [rule, importLine, name, call, parameters = 'cmd'] of PYTHON_SPLIT_DE
     assert.deepEqual(byRule(result, rule).map(({ line }) => line), [6], rule);
   });
 }
+
+test('repo/python-insecure-yaml-load flags unsafe YAML loading calls', async (t) => {
+  const result = await scanTree(t, {
+    'app.py': [
+      'import yaml',
+      'data = yaml.load(content)',
+      'data = yaml.load(content, Loader=yaml.Loader)',
+      'data = yaml.load(content, Loader=yaml.UnsafeLoader)',
+      'data = yaml.unsafe_load(content)',
+      'data = yaml.load(content, yaml.Loader)',
+      'data = yaml.load(',
+      '    content,',
+      '    Loader=yaml.Loader,',
+      ')',
+    ].join('\n') + '\n',
+  });
+
+  const findings = byRule(result, 'repo/python-insecure-yaml-load');
+  assert.equal(findings.length, 6);
+  assert.deepEqual(
+    findings.map((finding) => finding.line),
+    [2, 3, 4, 5, 6, 7],
+  );
+});
+
+test('repo/python-insecure-yaml-load accepts safe and FullLoader calls', async (t) => {
+  const result = await scanTree(t, {
+    'safe.py': [
+      'import yaml',
+      'data = yaml.safe_load(content)',
+      'data = yaml.load(content, Loader=yaml.SafeLoader)',
+      'data = yaml.load(content, Loader=yaml.CSafeLoader)',
+      'data = yaml.load(content, yaml.SafeLoader)',
+      'data = yaml.load(content, Loader=yaml.FullLoader)',
+      'data = yaml.load(',
+      '    content,',
+      '    Loader=yaml.SafeLoader,',
+      ')',
+    ].join('\n') + '\n',
+  });
+
+  assert.equal(
+    byRule(result, 'repo/python-insecure-yaml-load').length,
+    0,
+  );
+});
+
+test('repo/python-insecure-yaml-load ignores comments, strings and near-misses', async (t) => {
+  const result = await scanTree(t, {
+    'clean.py': [
+      'import yaml',
+      '# yaml.load(content)',
+      'DOC = """yaml.unsafe_load(content)"""',
+      "MSG = 'Never use yaml.load(content)'",
+      'other.yaml.load(content)',
+      'notyaml.load(content)',
+      'yaml.loadsomething(content)',
+      'text = "yaml.load(content)"',
+      'yaml.load',
+    ].join('\n') + '\n',
+  });
+
+  assert.equal(
+    byRule(result, 'repo/python-insecure-yaml-load').length,
+    0,
+  );
+});
