@@ -986,7 +986,7 @@ const dynamodbPitrDisabled = defineRule({
   cwe: 'CWE-770',
   docsUrl: DOCS + 'terraformdynamodb-pitr-disabled',
   rationale:
-    'With point-in-time recovery turned off, a DynamoDB table has no continuous backup, so an accidental write or delete cannot be undone.',
+    'With point-in-time recovery turned off, a DynamoDB table has no continuous backup. After an accidental write or delete, only a separate backup can bring the data back.',
   fix:
     'Set enabled = true in the point_in_time_recovery block of the aws_dynamodb_table resource.',
   appliesTo: ['**/*.tf'],
