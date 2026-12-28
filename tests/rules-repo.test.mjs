@@ -1513,6 +1513,31 @@ test('repo/python-os-system ignores only fixed string arguments', async (t) => {
   ]);
 });
 
+test('repo/python-os-system counts the fixed command exception only for a closed call', async (t) => {
+  const result = await scanTree(t, {
+    'unclosed.py': 'import os\nos.system("clear"\n',
+    'unclosed-joined.py': 'import os\nos.system("a" + "b"\n',
+    'closed.py': 'import os\nos.system("clear")\nos.system("a" + "b")\n',
+  });
+  const findings = byRule(result, OS_SYSTEM_RULE);
+  assert.deepEqual(findings.map(({ file, line }) => [file, line]).sort(), [
+    ['unclosed-joined.py', 2],
+    ['unclosed.py', 2],
+  ]);
+});
+
+test('repo/python-os-system reads doubled braces in an f-string as one escaped brace', async (t) => {
+  const result = await scanTree(t, {
+    'quiet.py': 'import os\nos.system(f"{{}}")\nos.system(F"{{ }}")\n',
+    'flagged.py': 'import os\nos.system(f"{{{name}}}")\nos.system(f"{name}")\n',
+  });
+  const findings = byRule(result, OS_SYSTEM_RULE);
+  assert.deepEqual(findings.map(({ file, line }) => [file, line]).sort(), [
+    ['flagged.py', 2],
+    ['flagged.py', 3],
+  ]);
+});
+
 test('repo/python-os-system caps findings and handles unfinished calls', async (t) => {
   const result = await scanTree(t, {
     'many.py': 'import os\n' + 'os.system(cmd)\n'.repeat(1100),

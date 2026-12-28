@@ -1883,8 +1883,9 @@ function isFixedPythonString(masked, original) {
   let fields = false;
   const rest = masked.replace(MASKED_PYTHON_STRING_RE, (literal, prefix, _quote, offset) => {
     strings += 1;
-    // Only the original text shows whether an f-string has a field.
-    if (/f/i.test(prefix) && original.slice(offset, offset + literal.length).includes('{')) fields = true;
+    // Only the original text shows whether an f-string has a field. Doubled
+    // braces are one escaped brace, not a field, as in f"{{}}".
+    if (/f/i.test(prefix) && original.slice(offset, offset + literal.length).replace(/\{\{|\}\}/g, '').includes('{')) fields = true;
     return '';
   });
   return strings > 0 && !fields && /^[\s\\+(),]*$/.test(rest);
@@ -1940,7 +1941,9 @@ const pythonOsSystem = defineRule({
       if (openParen !== -1) {
         const argument = readCallArgument(masked, openParen);
         const original = ctx.text.slice(openParen + 1, openParen + 1 + argument.length);
-        if (isFixedPythonString(argument, original)) continue;
+        // The exception counts only when the call was closed. An unclosed call
+        // reads to the end of the file, which can look like fixed text.
+        if (masked[openParen + 1 + argument.length] === ')' && isFixedPythonString(argument, original)) continue;
       }
       if (findings.length >= MAX_TOKENS_PER_FILE) {
         reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
