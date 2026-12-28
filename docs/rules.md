@@ -2091,6 +2091,32 @@ This is a static source check: imports apply across the file, without Python
 scope or reassignment tracking. Dynamic imports and indirect calls are not
 resolved, and the rule does not determine whether the input is trusted.
 
+## repo/python-os-system
+
+Severity: `error` | CWE: CWE-78 | Applies to: `**/*.py`
+
+Flags `os.system(...)` in Python files with an `os` import. It passes a
+command string to a system shell and risks command injection when the string
+includes untrusted input. Use an argument list with `subprocess.run` and
+`shell=False` (the default).
+
+```python
+import os
+os.system(f"echo {user_input}")
+```
+
+Recognizes module aliases, direct `from os import system` imports (including
+aliases and parenthesized imports), and star imports. Comments and string
+contents are masked; unrelated objects' `system` methods are ignored.
+Calls whose argument holds nothing but fixed string literals are ignored, also
+when a long command is split into several literals. Variables, f-strings with a
+field, formatting and conditionals are still flagged.
+
+This is a static source check: imports apply across the file, without Python
+scope or reassignment tracking. Dynamic imports and indirect calls are not
+resolved; apart from fixed string literals, the rule does not determine
+whether the command is trusted.
+
 ## repo/python-shelve-open
 
 Severity: `warning` | CWE: CWE-502 | Applies to: `**/*.py`
