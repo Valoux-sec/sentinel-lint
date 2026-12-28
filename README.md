@@ -31,7 +31,7 @@ Dockerfiles, Compose files, Kubernetes manifests, Helm charts and Terraform. It
 also finds committed credentials, such as cloud keys and database passwords. It
 tells you what is wrong, where it is and how to fix it.
 
-It ships **89 security rules**, scans offline and has no runtime dependencies.
+It ships **90 security rules**, scans offline and has no runtime dependencies.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/.github/assets/demo.png" width="820" alt="sentinel-lint scanning the bundled vulnerable example and reporting one critical, two error and one warning finding">
@@ -105,7 +105,7 @@ or drive the read only MCP server in a repository you do not trust; see
 | Attack chains | 1 | Weak CI combined with risky agent or MCP settings in one repository |
 
 <details>
-<summary><b>See all 89 rules</b></summary>
+<summary><b>See all 90 rules</b></summary>
 
 | Rule | Severity | Catches |
 | ---- | -------- | ------- |
@@ -198,6 +198,7 @@ or drive the read only MCP server in a repository you do not trust; see
 | [`terraform/kms-key-rotation-disabled`](docs/rules.md#terraformkms-key-rotation-disabled) | warning | KMS key explicitly disables automatic key rotation |
 | [`terraform/cloudtrail-log-validation-disabled`](docs/rules.md#terraformcloudtrail-log-validation-disabled) | warning | CloudTrail explicitly disables log file validation |
 | [`terraform/open-security-group-ingress`](docs/rules.md#terraformopen-security-group-ingress) | critical | Security group ingress opens SSH, RDP or all ports to the internet |
+| [`terraform/s3-bucket-versioning-disabled`](docs/rules.md#terraforms3-bucket-versioning-disabled) | warning | S3 bucket versioning is explicitly disabled |
 
 </details>
 

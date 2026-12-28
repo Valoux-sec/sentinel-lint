@@ -8,6 +8,7 @@ const ACCESS_BLOCK = 'aws_s3_bucket_public_access_block';
 
 const PUBLIC_ACL_NAMES = new Set(['acl', 'block_public_acls']);
 const EBS_NAMES = new Set(['encrypted']);
+const S3_VERSIONING_NAMES = new Set(['enabled', 'status']);
 const CLOUDTRAIL_VALIDATION_NAMES = new Set(['enable_log_file_validation']);
 const RDS_ENCRYPTION_NAMES = new Set(['storage_encrypted']);
 const RDS_RESOURCE_TYPES = new Set(['aws_db_instance', 'aws_rds_cluster']);
@@ -23,6 +24,7 @@ const KMS_ROTATION_NAMES = new Set([
 const SETTING_NAMES = new Set([
   ...PUBLIC_ACL_NAMES,
   ...EBS_NAMES,
+  ...S3_VERSIONING_NAMES,
   ...CLOUDTRAIL_VALIDATION_NAMES,
   ...RDS_ENCRYPTION_NAMES,
   ...RDS_PUBLICLY_ACCESSIBLE_NAMES,
@@ -938,6 +940,42 @@ const dmsPubliclyAccessible = defineRule({
   },
 });
 
+const s3BucketVersioningDisabled = defineRule({
+  id: 'terraform/s3-bucket-versioning-disabled',
+  title: 'S3 bucket versioning is explicitly disabled',
+  category: 'terraform',
+  severity: 'warning',
+  cwe: 'CWE-770',
+  docsUrl: DOCS + 'terraforms3-bucket-versioning-disabled',
+  rationale:
+    'An S3 bucket with versioning explicitly disabled keeps no previous object versions. Overwritten or deleted objects are permanently lost and cannot be recovered after an accidental write or a ransomware event.',
+  fix:
+    'Set versioning { enabled = true } on the aws_s3_bucket resource, or set status = "Enabled" in the versioning_configuration block of aws_s3_bucket_versioning.',
+  appliesTo: ['**/*.tf'],
+  check(ctx) {
+    const findings = [];
+    for (const { name, text, word, block, offset } of settingsOf(ctx, S3_VERSIONING_NAMES)) {
+      const owner = block?.parent;
+      if (owner?.type !== 'resource') continue;
+      let message;
+      // Terraform reads the string "false" as the value false.
+      if (name === 'enabled' && block.type === 'versioning' && owner.labels[0] === 'aws_s3_bucket' && (word ?? text) === 'false') {
+        message = 'S3 bucket sets versioning enabled = false, so overwritten or deleted objects cannot be recovered. Set enabled = true.';
+      } else if (name === 'status' && block.type === 'versioning_configuration' && owner.labels[0] === 'aws_s3_bucket_versioning' && text === 'Disabled') {
+        message = 'S3 bucket versioning sets status = "Disabled", so overwritten or deleted objects cannot be recovered. Set status to "Enabled".';
+      } else {
+        continue;
+      }
+      if (findings.length === MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      findings.push({ ...positionAt(ctx.text, offset), message });
+    }
+    return findings;
+  },
+});
+
 export const terraformRules = Object.freeze([
   publicBucketAcl,
   unencryptedEbsVolume,
@@ -952,4 +990,5 @@ export const terraformRules = Object.freeze([
   unencryptedRedshiftCluster,
   unencryptedRdsGlobalCluster,
   dmsPubliclyAccessible,
+  s3BucketVersioningDisabled,
 ]);

@@ -2796,6 +2796,42 @@ object is read, and one that has to be worked out first, such as in a `for`, a
 conditional or a function, is not. Comments, strings and
 heredocs are skipped, and findings are capped at 100 per file.
 
+## terraform/s3-bucket-versioning-disabled
+
+Severity: `warning` | CWE: CWE-770 | Applies to: `**/*.tf`
+
+Flags an `aws_s3_bucket` resource with `versioning { enabled = false }` and an
+`aws_s3_bucket_versioning` resource with `versioning_configuration { status = "Disabled" }`.
+Without versioning, an overwritten or deleted object is gone for good.
+
+```hcl
+# finding
+resource "aws_s3_bucket" "data" {
+  bucket = "my-data-bucket"
+
+  versioning {
+    enabled = false
+  }
+}
+
+# clean
+resource "aws_s3_bucket" "data" {
+  bucket = "my-data-bucket"
+
+  versioning {
+    enabled = true
+  }
+}
+```
+
+Set `versioning { enabled = true }`, or `status = "Enabled"` in the
+`versioning_configuration` block. The string `"false"` counts too, because
+Terraform reads it as `false`. Comments, strings and heredoc bodies are skipped.
+`data` and `module` blocks are not reported, and neither are other nested blocks
+or resources that use the same names, such as `ttl { enabled = false }` or
+`status = "Suspended"`. A left out `versioning` block, variables, expressions and
+`dynamic` blocks are not resolved. Findings are capped at 100 per file.
+
 ## Adding a rule
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for the contract and

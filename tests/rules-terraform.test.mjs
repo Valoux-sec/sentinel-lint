@@ -308,6 +308,113 @@ test('caps EBS findings and preserves direct attributes after nested blocks', as
   assert.ok(result.diagnostics.some((d) => d.code === 'finding-limit'));
 });
 
+const S3_VERSIONING_RULE_ID = 'terraform/s3-bucket-versioning-disabled';
+
+test('flags S3 buckets and bucket versioning resources that disable versioning', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_s3_bucket" "data" {
+  bucket = "my-data-bucket"
+
+  versioning {
+    enabled = false
+  }
+}
+resource "aws_s3_bucket" "quoted" { versioning { enabled = "false" } }
+resource "aws_s3_bucket_versioning" "logs" {
+  bucket = aws_s3_bucket.logs.id
+
+  versioning_configuration {
+    status = "Disabled"
+  }
+}
+`,
+  });
+  const findings = byRule(result, S3_VERSIONING_RULE_ID);
+  assert.deepEqual(findings.map((f) => [f.line, f.column]), [[5, 5], [8, 50], [13, 5]]);
+  assert.equal(findings[0].severity, 'warning');
+  assert.equal(findings[0].cwe, 'CWE-770');
+  assert.match(findings[0].message, /enabled = false/);
+  assert.match(findings[2].message, /status = "Disabled"/);
+});
+
+test('keeps enabled and unspecified S3 bucket versioning clean', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_s3_bucket" "data" {
+  bucket = "my-data-bucket"
+
+  versioning {
+    enabled = true
+  }
+}
+resource "aws_s3_bucket" "default" {
+  bucket = "no-versioning-block"
+}
+resource "aws_s3_bucket_versioning" "logs" {
+  bucket = aws_s3_bucket.logs.id
+
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+`,
+  });
+  assert.deepEqual(byRule(result, S3_VERSIONING_RULE_ID), []);
+});
+
+test('ignores other blocks, comments, strings, heredocs, data sources and modules', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `# resource "aws_s3_bucket" "comment" { versioning { enabled = false } }
+/* resource "aws_s3_bucket" "comment" { versioning { enabled = false } } */
+locals { note = "enabled = false" }
+resource "aws_s3_bucket" "ttl" {
+  bucket = "my-data-bucket"
+
+  versioning {
+    enabled = true
+  }
+  # enabled = false
+  ttl {
+    enabled = false
+  }
+  note = <<-EOT
+    versioning { enabled = false }
+  EOT
+}
+resource "aws_s3_bucket" "other" {
+  lifecycle { enabled = false }
+}
+resource "aws_s3_bucket" "expression" { versioning { enabled = var.versioning } }
+resource "aws_s3_bucket_versioning" "expression" {
+  versioning_configuration {
+    status = var.status
+  }
+}
+resource "aws_s3_bucket_versioning" "other" {
+  versioning_configuration {
+    status = "Suspended"
+  }
+}
+resource "aws_instance" "other" { versioning { enabled = false } }
+resource "aws_instance" "other" { versioning_configuration { status = "Disabled" } }
+module "bucket" { versioning { enabled = false } }
+data "aws_s3_bucket" "read" { versioning { enabled = false } }
+resource "aws_s3_bucket" "inside_other" { logging { versioning { enabled = false } } }
+`,
+    'example.txt': 'resource "aws_s3_bucket" "ignored" { versioning { enabled = false } }',
+  });
+  assert.deepEqual(byRule(result, S3_VERSIONING_RULE_ID), []);
+});
+
+test('caps S3 bucket versioning findings at 100 per file', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': Array.from({ length: 105 }, (_, i) =>
+      `resource "aws_s3_bucket" "data_${i}" { versioning { enabled = false } }`).join('\n'),
+  });
+  const findings = byRule(result, S3_VERSIONING_RULE_ID);
+  assert.equal(findings.length, 100);
+  assert.ok(result.diagnostics.some((d) => d.code === 'finding-limit'));
+});
+
 const RDS_RULE_ID = 'terraform/unencrypted-rds-instance';
 
 test('detects explicit unencrypted storage on RDS instances and clusters', async (t) => {
