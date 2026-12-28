@@ -16,7 +16,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Fixed
 
-- `repo/python-tempfile-mktemp`, `repo/python-hashlib-weak-hash`, `repo/python-marshal-loads`, `repo/python-os-system`, `repo/python-shelve-open` and `repo/python-jwt-decode-verify-false` no longer read a function definition whose `def` and name are split with backslashes as a call.
+- `repo/python-os-system` and the other rules for Python calls no longer read a function definition as a call when a backslash at the end of a line splits `def` from the name.
 - `repo/python-os-system` and the other rules for Python calls read a call that is split with a backslash at the end of a line. Before, such a call was missed.
 - `repo/python-os-system` no longer takes an unclosed call with a very long text for a closed one.
 - `mcp/unpinned-npx-package` names the real package when the spec is an npm alias. For `alias@npm:other@^1.2.3` it now says to pin `other`, not `alias`.

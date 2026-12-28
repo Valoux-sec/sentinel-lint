@@ -1973,11 +1973,6 @@ subprocess.run(["echo", user_input])
 Pass the command and its arguments as a list and omit `shell=True` (or set
 `shell=False`).
 
-The shared Python import/call reader used by the tempfile, hashlib, marshal,
-os.system, shelve, SSL and JWT rules does not read a function definition as a
-call, including when `def` and its name are split with a backslash at the line
-end.
-
 ## repo/python-tempfile-mktemp
 
 - Severity: warning
