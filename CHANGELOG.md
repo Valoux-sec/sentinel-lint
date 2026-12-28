@@ -19,6 +19,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Fixed
 
+- The `rules` command now reads the `.sentinelrc.json` next to a file target, like `scan` and `pin` already did, instead of falling back to the configuration in the current folder. A path that does not exist keeps the usage error.
 - `actions/expression-dataflow` no longer keeps the old text of an emptied script file because of an `&` in text that is only written down, as in `echo "R&D" > log.txt` or `echo "url=...?a=1&b=2" >> "$GITHUB_OUTPUT"`. Text in a file that the script also uses still counts.
 - A scan no longer slows down when several files have the same content and many findings, or when `uses:` in a workflow has a very long path.
 - `actions/pull-request-target-checkout` now reports a privileged workflow that checks out a literal `refs/pull/.../head` or `refs/pull/.../merge` ref. Refs built from a value, as in `refs/pull/${{ inputs.pr }}/merge`, were already reported.
