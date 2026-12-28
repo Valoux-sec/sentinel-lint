@@ -1142,6 +1142,8 @@ function isHarmlessSetting(name, value) {
   if (DOTENV_SECRET_NAME_RE.test(name)) return false;
   // The default in ${NAME:-default} is written in the file too.
   const plain = value.replace(/\$\{[A-Za-z_]\w*(?::?-([^${}]*))?\}/g, (_, fallback) => fallback ?? '');
+  // A US social security number is a secret whatever the name of the setting says.
+  if (/^\d{3}-\d{2}-\d{4}$/.test(plain)) return false;
   // SEC is short for seconds or for secret. A plain number is a time only when the rest of the name says so.
   if (/(?:^|_)sec$/i.test(name) && !/^\d+\s*(?:s|sec|secs|seconds?|ms|m|mins?|minutes?|h|hrs?|hours?|d|days?)$/i.test(plain)
     && !(/^\d+(?:\.\d+)?$/.test(plain) && /time|delay|interval|ttl|expir|wait|retr|cache|duration|period|(?:^|_)age|poll|refresh|window|sleep|limit|backoff|grace|keep_?alive/i.test(name))) return false;
@@ -1848,11 +1850,14 @@ function importedCalls(masked, moduleName, functions) {
     if (module !== undefined && module !== moduleName) continue;
     const entries = (bracket ?? names ?? modules ?? '').replace(/\\\r?\n/g, ' ').split(',');
     for (const entry of entries) {
-      const imported = PYTHON_IMPORT_NAME_RE.exec(entry.trim());
+      const imported = (module === undefined ? PYTHON_MODULE_NAME_RE : PYTHON_IMPORT_NAME_RE).exec(entry.trim());
       if (!imported) continue;
       const [, original, alias] = imported;
       if (module === undefined) {
         if (original === moduleName) moduleNames.add(alias ?? original);
+        else if (alias === undefined && original.split('.', 1)[0].trim() === moduleName) {
+          moduleNames.add(moduleName);
+        }
       } else {
         moduleNames.add(moduleName);
         if (original === '*') {
@@ -1868,6 +1873,22 @@ function importedCalls(masked, moduleName, functions) {
       attribute === undefined ? functionNames.has(name) : moduleNames.has(name)
     )
     .map(({ index }) => index);
+}
+
+const MASKED_PYTHON_STRING_RE = /([rRuUbBfF]{0,2})("""|'''|"|')\s*\2/g;
+
+/** Whether an argument holds nothing but string literals, so that no other value can reach it. */
+function isFixedPythonString(masked, original) {
+  let strings = 0;
+  let fields = false;
+  const rest = masked.replace(MASKED_PYTHON_STRING_RE, (literal, prefix, _quote, offset) => {
+    strings += 1;
+    // Only the original text shows whether an f-string has a field. Doubled
+    // braces are one escaped brace, not a field, as in f"{{}}".
+    if (/f/i.test(prefix) && original.slice(offset, offset + literal.length).replace(/\{\{|\}\}/g, '').includes('{')) fields = true;
+    return '';
+  });
+  return strings > 0 && !fields && /^[\s\\+(),]*$/.test(rest);
 }
 
 const pythonMarshalLoads = defineRule({
@@ -1894,6 +1915,45 @@ const pythonMarshalLoads = defineRule({
         line,
         column,
         message: 'marshal.load or marshal.loads deserializes data unsafely when input is untrusted. Use a data-only format such as JSON for untrusted input.',
+      });
+    }
+    return findings;
+  },
+});
+
+const pythonOsSystem = defineRule({
+  id: 'repo/python-os-system',
+  title: 'Python os.system shell execution',
+  category: 'repo',
+  severity: 'error',
+  cwe: 'CWE-78',
+  docsUrl: DOCS + 'repopython-os-system',
+  rationale:
+    'os.system executes a command string through a system shell, risking command injection when the string includes untrusted input.',
+  fix: 'Use subprocess.run with a list of arguments and shell=False (the default).',
+  appliesTo: ['**/*.py'],
+  check(ctx) {
+    if (!hasWords(ctx.text, 'os')) return [];
+    const findings = [];
+    const masked = maskPythonSource(ctx.text);
+    for (const start of importedCalls(masked, 'os', ['system'])) {
+      const openParen = masked.indexOf('(', start);
+      if (openParen !== -1) {
+        const argument = readCallArgument(masked, openParen);
+        const original = ctx.text.slice(openParen + 1, openParen + 1 + argument.length);
+        // The exception counts only when the call was closed. An unclosed call
+        // reads to the end of the file, which can look like fixed text.
+        if (masked[openParen + 1 + argument.length] === ')' && isFixedPythonString(argument, original)) continue;
+      }
+      if (findings.length >= MAX_TOKENS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
+        break;
+      }
+      const { line, column } = positionAt(ctx.text, start);
+      findings.push({
+        line,
+        column,
+        message: 'os.system invokes a system shell and risks command injection. Use subprocess.run with an argument list instead.',
       });
     }
     return findings;
@@ -2165,6 +2225,120 @@ const pythonVerifyFalse = defineRule({
   },
 });
 
+const JWT_VERIFY_FALSE_ARG_RE =
+  /^(?:\s|\\\r?\n)*verify(?:\s|\\\r?\n)*=(?:\s|\\\r?\n)*False(?:\s|\\\r?\n)*$/;
+const JWT_OPTIONS_ASSIGN_RE = /^(?:\s|\\\r?\n)*options(?:\s|\\\r?\n)*=(?:\s|\\\r?\n)*\{/;
+const JWT_MASKED_DICT_ENTRY_FALSE_RE =
+  /^(?:\s|\\\r?\n)*(?:[rRuU])?(?<quote>'''|"""|'|")(?<blank>\s*)\k<quote>(?:\s|\\\r?\n)*:(?:\s|\\\r?\n)*False(?:\s|\\\r?\n)*$/;
+
+/** Whether a masked top-level options={...} argument sets "verify_signature": False. */
+function optionsDisablesJwtSignature(maskedArg, text, argStartInFile) {
+  const assign = JWT_OPTIONS_ASSIGN_RE.exec(maskedArg);
+  if (!assign) return false;
+  const openBrace = assign[0].length - 1;
+  let depth = 0;
+  let closeBrace = -1;
+  for (let index = openBrace; index < maskedArg.length; index += 1) {
+    const char = maskedArg[index];
+    if (char === '{' || char === '(' || char === '[') depth += 1;
+    else if (char === '}' || char === ')' || char === ']') {
+      depth -= 1;
+      if (depth === 0) {
+        if (char !== '}') return false;
+        closeBrace = index;
+        break;
+      }
+    }
+  }
+  if (closeBrace === -1) return false;
+  if (!/^(?:\s|\\\r?\n)*$/.test(maskedArg.slice(closeBrace + 1))) return false;
+
+  const dictBody = maskedArg.slice(openBrace + 1, closeBrace);
+  const dictBodyStart = argStartInFile + openBrace + 1;
+  for (const { offset, part } of maskedArguments(dictBody)) {
+    const entry = JWT_MASKED_DICT_ENTRY_FALSE_RE.exec(part);
+    if (!entry) continue;
+    const { quote, blank } = entry.groups;
+    const quotePos = part.indexOf(quote);
+    const keyStart = dictBodyStart + offset + quotePos + quote.length;
+    if (text.slice(keyStart, keyStart + blank.length) === 'verify_signature') return true;
+  }
+  return false;
+}
+
+/**
+ * Where imported jwt.decode is called with verify=False or
+ * options={"verify_signature": False}. Calls and argument boundaries are read
+ * from masked source so comments, strings and nested calls stay quiet; the
+ * dictionary key name inside options={...} is read back from original text.
+ */
+function jwtDecodeVerifyFalseCalls(masked, text, onLimit) {
+  const hits = [];
+  let scanned = 0;
+  for (const start of importedCalls(masked, 'jwt', ['decode'])) {
+    if (scanned > MAX_ARGUMENT_CHARACTERS) {
+      onLimit();
+      break;
+    }
+    const openParen = masked.indexOf('(', start);
+    if (openParen === -1) continue;
+    const maskedArgs = readCallArgument(masked, openParen, (length) => {
+      scanned += length;
+    });
+    const argsStart = openParen + 1;
+    let problem = null;
+    for (const { offset, part } of maskedArguments(maskedArgs)) {
+      if (optionsDisablesJwtSignature(part, text, argsStart + offset)) {
+        problem =
+          'options={"verify_signature": False}, which skips the signature check, so anyone can forge the claims';
+        break;
+      }
+      if (JWT_VERIFY_FALSE_ARG_RE.test(part)) {
+        problem = 'verify=False, which skips the signature check in PyJWT 1.x and is ignored by PyJWT 2';
+      }
+    }
+    if (problem) hits.push({ index: start, problem });
+  }
+  return hits;
+}
+
+const pythonJwtDecodeVerifyFalse = defineRule({
+  id: 'repo/python-jwt-decode-verify-false',
+  title: 'Python PyJWT decode told to skip the signature check',
+  category: 'repo',
+  severity: 'error',
+  cwe: 'CWE-347',
+  docsUrl: DOCS + 'repopython-jwt-decode-verify-false',
+  rationale:
+    'With options={"verify_signature": False}, and in PyJWT 1.x also with verify=False, jwt.decode does not check the signature, so an attacker can forge any claim. PyJWT 2 ignores verify=False.',
+  fix: 'Remove verify=False and verify_signature: False from jwt.decode, and pass the verification key with an explicit algorithms list such as algorithms=["HS256"].',
+  appliesTo: ['**/*.py'],
+  check(ctx) {
+    if (!hasWords(ctx.text, 'jwt', 'False')) return [];
+    const masked = maskPythonSource(ctx.text);
+    const calls = jwtDecodeVerifyFalseCalls(masked, ctx.text, () => {
+      ctx.diagnostic?.(
+        'call-scan-work-limit',
+        `${ctx.path}: too many nested jwt.decode calls; later calls were not checked`,
+      );
+    });
+    const findings = [];
+    for (const { index, problem } of calls) {
+      if (findings.length >= MAX_TOKENS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
+        break;
+      }
+      const { line, column } = positionAt(ctx.text, index);
+      findings.push({
+        line,
+        column,
+        message: `jwt.decode is called with ${problem}. Pass a verification key and an explicit algorithms list instead.`,
+      });
+    }
+    return findings;
+  },
+});
+
 export const repoRules = Object.freeze([
   hardcodedToken,
   dangerousEval,
@@ -2176,10 +2350,12 @@ export const repoRules = Object.freeze([
   pythonSubprocessShellTrue,
   pythonTempfileMktemp,
   pythonMarshalLoads,
+  pythonOsSystem,
   pythonShelveOpen,
   pythonXmlEtreeUnsafe,
   pythonSslUnverifiedContext,
   pythonFlaskDebugTrue,
   pythonHashlibWeakHash,
   pythonVerifyFalse,
+  pythonJwtDecodeVerifyFalse,
 ]);

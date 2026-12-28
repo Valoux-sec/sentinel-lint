@@ -605,7 +605,7 @@ test('repo/committed-dotenv leaves a file with only harmless settings clean', as
     'DB_PASSWORD=\nAPI_TOKEN=',
     `PORT=3000\nGITHUB_TOKEN=ghp_1234567890${LETTERS}`,
     '# The port of the server, see https://example.com/a?b=c\nPORT=3000',
-    'TIMEOUT_SEC=30\nDELAY_SEC=3600\nCACHE_SEC=5m\nRETRY_SEC=10s',
+    'TIMEOUT_SEC=30\nDELAY_SEC=3600\nCACHE_SEC=5m\nRETRY_SEC=10s\nINTERVAL_SEC=5',
   ], '.env'), []);
   const kept = [
     'PORT=3000\nDB_PASSWORD=postgres',
@@ -653,6 +653,11 @@ test('repo/committed-dotenv leaves a file with only harmless settings clean', as
     'APP_SEC=20240117',
     'API_SEC=JBSWY3DPEHPK3PXP',
     'SECRET_SEC=Winter24',
+    // The shape of a US social security number is a secret under any name.
+    'ID=123-45-6789',
+    'NUMBER=123-45-6789',
+    'BIRTHDATE=123-45-6789',
+    'ID="123-45-6789"',
   ];
   assert.deepEqual(await reportedLines(t, DOTENV, kept, '.env'), allAs(kept, 'warning'));
   const result = await scanTree(t, { '.env': 'PORT=3000\nNAME=web\nDB_PASSWORD=hunter\n', 'b.env': '# A=1\nPORT=3000\n#DB_PASSWORD=hunter\n' });

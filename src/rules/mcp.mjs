@@ -66,6 +66,7 @@ function isExactRegistryVersion(version) {
 // `${env:VERSION}`, `${input:version}`, `${VERSION:-latest}` and `$env:VERSION`: the colon is part of the variable, not
 // of a URL or an alias.
 // The default of a variable can hold another one, as in `${V:-${D}}`. Read once from left to right, however deep it is.
+// An unclosed `${` runs to the end of the text: a shell or the MCP client leaves it unresolved, so it is not a fixed version.
 function withoutVariables(text) {
   const out = [];
   const open = [];
@@ -81,7 +82,23 @@ function withoutVariables(text) {
       out.push(text[i]);
     }
   }
+  if (open.length > 0) {
+    out.length = open[0];
+    out.push('$VARIABLE');
+  }
   return out.join('').replace(/\$env:\w+/gi, () => '$VARIABLE');
+}
+
+// True when a variable decides which package npx runs, and not only the version of a fixed package.
+function variablePicksPackage(spec) {
+  const trimmed = withoutVariables(String(spec).trim());
+  const registry = canonicalRegistryPackageSpec(trimmed);
+  if (registry !== null) return registry.name.includes('$VARIABLE');
+  // A spec that is not a registry package: the name is the text before the version.
+  let name = trimmed;
+  const at = trimmed.startsWith('@') ? trimmed.indexOf('@', 1) : trimmed.indexOf('@');
+  if (at !== -1) name = trimmed.slice(0, at);
+  return name.includes('$VARIABLE') || /\$(?:\{|env:)/i.test(name);
 }
 
 export function isPinnedPackageSpec(spec) {
@@ -223,7 +240,7 @@ const unpinnedNpx = defineRule({
       findings.push({
         line: pkg.node.line,
         column: pkg.node.column,
-        message: /\$(?:\{|env:)/i.test(pkg.value.replace(/@[^@/]*$/, ''))
+        message: variablePicksPackage(pkg.value)
           ? `MCP server "${serverName(server)}" runs npx with "${pkg.value}", where a variable picks the package. Its value can bring in unreviewed code; write the package name and an exact version.`
           : `MCP server "${serverName(server)}" runs npx with "${pkg.value}" and no exact version. A new upstream release can execute unreviewed code; pin "${packageNameOf(pkg.value)}@<version>".`,
       });
@@ -501,6 +518,14 @@ const invalidConfig = defineRule({
     if (parsed.ok) return [];
     if (parsed.error.limit === true) {
       ctx.diagnostic?.('json-depth-limit', `${ctx.path}: ${parsed.error.message}; the MCP rules did not check this file`);
+      // The reader stopped at its nesting limit, which is not a syntax error.
+      return [
+        {
+          line: parsed.error.line ?? 1,
+          column: parsed.error.column ?? 1,
+          message: `MCP configuration is nested too deep to check: ${parsed.error.message}.`,
+        },
+      ];
     }
     return [
       {

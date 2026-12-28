@@ -217,6 +217,13 @@ test('mcp/unpinned-npx-package requires an exact registry version', async (t) =>
     ['alias@npm:other@${V:-${D}}', 1],
     ['some-server@file:${workspaceFolder}/server', 0],
     ['some-server@https://${env:HOST}/server-1.2.3.tgz', 0],
+    // An unclosed variable runs to the end and is not a fixed version, however deep the default nests.
+    ['some-server@${V:-${D}', 1],
+    ['some-server@${V:-a/b', 1],
+    ['some-server@${V:-latest', 1],
+    ['some-${V@1.2.3', 1],
+    ['@scope/server@${V:-${D}', 1],
+    ['some-server@${V:-${D:-a/b}', 1],
   ];
   for (const [spec, expected] of cases) {
     const result = await scanTree(
@@ -224,6 +231,19 @@ test('mcp/unpinned-npx-package requires an exact registry version', async (t) =>
       manifest(`      "command": "npx",\n      "args": ["-y", "${spec}"]`),
     );
     assert.equal(byRule(result, 'mcp/unpinned-npx-package').length, expected, spec);
+  }
+});
+
+test('mcp/unpinned-npx-package reads 200,000 nested characters in milliseconds', async (t) => {
+  const deep = `some-server@\${${'${V:-'.repeat(40_000)}1.2.3${'}'.repeat(40_000)}}`;
+  const unclosed = `some-server@\${${'${V:-'.repeat(40_000)}1.2.3`;
+  for (const spec of [deep, unclosed]) {
+    assert.ok(spec.length >= 200_000, spec.length);
+    const start = process.cpuUsage();
+    const result = await scanTree(t, manifest(`      "command": "npx",\n      "args": ["-y", "${spec}"]`));
+    const { user } = process.cpuUsage(start);
+    assert.equal(byRule(result, 'mcp/unpinned-npx-package').length, 1, 'nested default is not a fixed version');
+    assert.ok(user / 1000 < 5000, `${spec.length} characters took ${Math.round(user / 1000)} ms`);
   }
 });
 
@@ -236,6 +256,10 @@ test('mcp/unpinned-npx-package says when a variable picks the package', async (t
     assert.match(await messageFor(spec), /a variable picks the package/, spec);
   }
   for (const spec of ['some-server', 'some-server@${VERSION}', 'some-server@$env:VERSION', 'alias@npm:other@${V}']) {
+    assert.match(await messageFor(spec), /no exact version/, spec);
+  }
+  // The variable sits in the version, so the package name is fixed even when the default holds / or @.
+  for (const spec of ['some-server@${V:-a/b}', 'some-server@${V:-a@b}', '@scope/server@${V:-a/b}', 'some-server@${V:-${D}}']) {
     assert.match(await messageFor(spec), /no exact version/, spec);
   }
 });
@@ -380,6 +404,16 @@ test('mcp/invalid-config accepts JSONC manifests', async (t) => {
 `,
   });
   assert.equal(byRule(result, 'mcp/invalid-config').length, 0);
+});
+
+test('mcp/invalid-config says a manifest nested too deep was not checked', async (t) => {
+  // Valid JSON, but deeper than the reader's nesting limit of 512.
+  const deep = `${'['.repeat(600)}0${']'.repeat(600)}`;
+  const result = await scanTree(t, { 'mcp.json': deep });
+  const findings = byRule(result, 'mcp/invalid-config');
+  assert.equal(findings.length, 1);
+  assert.match(findings[0].message, /nested too deep/);
+  assert.doesNotMatch(findings[0].message, /not valid JSON/);
 });
 
 test('mcp/insecure-remote-url allows a TLS endpoint in arguments', async (t) => {

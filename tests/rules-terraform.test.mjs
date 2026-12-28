@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { byRule, scanTree } from './helpers.mjs';
+import { byRule, cpuNow, scanTree } from './helpers.mjs';
 
 const RULE_ID = 'terraform/public-bucket-acl';
 
@@ -230,12 +230,12 @@ const GROUP = 7;
 for (let from = 0; from < BROKEN_PIECES.length; from += GROUP) {
   test(`stays fast on broken Terraform files, from piece ${from + 1}`, async (t) => {
     const pieces = BROKEN_PIECES.slice(from, from + GROUP);
-    const start = performance.now();
+    const start = cpuNow();
     const result = await scanTree(t, Object.fromEntries(
       pieces.map((piece, index) => [`f${index}.tf`, piece.repeat(Math.floor(900_000 / piece.length))]),
     ));
     assert.ok(!result.diagnostics.some((entry) => entry.code === 'rule-error'));
-    assert.ok(performance.now() - start < 10_000);
+    assert.ok(cpuNow() - start < 10_000);
   });
 }
 
@@ -305,6 +305,197 @@ test('caps EBS findings and preserves direct attributes after nested blocks', as
   assert.equal(findings.length, 100);
   assert.equal(findings[0].line, 3);
   assert.equal(findings[0].column, 3);
+  assert.ok(result.diagnostics.some((d) => d.code === 'finding-limit'));
+});
+
+const S3_VERSIONING_RULE_ID = 'terraform/s3-bucket-versioning-disabled';
+
+test('flags S3 buckets and bucket versioning resources that disable versioning', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_s3_bucket" "data" {
+  bucket = "my-data-bucket"
+
+  versioning {
+    enabled = false
+  }
+}
+resource "aws_s3_bucket" "quoted" { versioning { enabled = "false" } }
+resource "aws_s3_bucket_versioning" "logs" {
+  bucket = aws_s3_bucket.logs.id
+
+  versioning_configuration {
+    status = "Disabled"
+  }
+}
+resource "aws_s3_bucket" "settled" { versioning { enabled = false && var.on } }
+`,
+  });
+  const findings = byRule(result, S3_VERSIONING_RULE_ID);
+  assert.deepEqual(findings.map((f) => [f.line, f.column]), [[5, 5], [8, 50], [13, 5], [16, 51]]);
+  assert.equal(findings[0].severity, 'warning');
+  assert.equal(findings[0].cwe, 'CWE-770');
+  assert.match(findings[0].message, /enabled = false/);
+  assert.match(findings[2].message, /status = "Disabled"/);
+});
+
+test('keeps enabled and unspecified S3 bucket versioning clean', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_s3_bucket" "data" {
+  bucket = "my-data-bucket"
+
+  versioning {
+    enabled = true
+  }
+}
+resource "aws_s3_bucket" "default" {
+  bucket = "no-versioning-block"
+}
+resource "aws_s3_bucket_versioning" "logs" {
+  bucket = aws_s3_bucket.logs.id
+
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+`,
+  });
+  assert.deepEqual(byRule(result, S3_VERSIONING_RULE_ID), []);
+});
+
+test('ignores other blocks, comments, strings, heredocs, data sources and modules', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `# resource "aws_s3_bucket" "comment" { versioning { enabled = false } }
+/* resource "aws_s3_bucket" "comment" { versioning { enabled = false } } */
+locals { note = "enabled = false" }
+resource "aws_s3_bucket" "ttl" {
+  bucket = "my-data-bucket"
+
+  versioning {
+    enabled = true
+  }
+  # enabled = false
+  ttl {
+    enabled = false
+  }
+  note = <<-EOT
+    versioning { enabled = false }
+  EOT
+}
+resource "aws_s3_bucket" "other" {
+  lifecycle { enabled = false }
+}
+resource "aws_s3_bucket" "expression" { versioning { enabled = var.versioning } }
+resource "aws_s3_bucket_versioning" "expression" {
+  versioning_configuration {
+    status = var.status
+  }
+}
+resource "aws_s3_bucket_versioning" "other" {
+  versioning_configuration {
+    status = "Suspended"
+  }
+}
+resource "aws_instance" "other" { versioning { enabled = false } }
+resource "aws_instance" "other" { versioning_configuration { status = "Disabled" } }
+module "bucket" { versioning { enabled = false } }
+data "aws_s3_bucket" "read" { versioning { enabled = false } }
+resource "aws_s3_bucket" "inside_other" { logging { versioning { enabled = false } } }
+`,
+    'example.txt': 'resource "aws_s3_bucket" "ignored" { versioning { enabled = false } }',
+  });
+  assert.deepEqual(byRule(result, S3_VERSIONING_RULE_ID), []);
+});
+
+test('caps S3 bucket versioning findings at 100 per file', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': Array.from({ length: 105 }, (_, i) =>
+      `resource "aws_s3_bucket" "data_${i}" { versioning { enabled = false } }`).join('\n'),
+  });
+  const findings = byRule(result, S3_VERSIONING_RULE_ID);
+  assert.equal(findings.length, 100);
+  assert.ok(result.diagnostics.some((d) => d.code === 'finding-limit'));
+});
+
+const DYNAMODB_PITR_RULE_ID = 'terraform/dynamodb-pitr-disabled';
+
+test('flags DynamoDB tables that explicitly disable point-in-time recovery', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_dynamodb_table" "sessions" {
+  name = "sessions"
+
+  point_in_time_recovery {
+    enabled = false
+  }
+}
+resource "aws_dynamodb_table" "quoted" { point_in_time_recovery { enabled = "false" } }
+`,
+  });
+  const findings = byRule(result, DYNAMODB_PITR_RULE_ID);
+  assert.deepEqual(findings.map((f) => [f.line, f.column]), [[5, 5], [8, 67]]);
+  assert.equal(findings[0].severity, 'warning');
+  assert.equal(findings[0].cwe, 'CWE-770');
+  assert.match(findings[0].message, /enabled = false/);
+});
+
+test('keeps enabled and unspecified DynamoDB point-in-time recovery clean', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_dynamodb_table" "safe" {
+  name = "safe"
+
+  point_in_time_recovery {
+    enabled = true
+  }
+}
+resource "aws_dynamodb_table" "default" {
+  name = "default"
+}
+`,
+  });
+  assert.deepEqual(byRule(result, DYNAMODB_PITR_RULE_ID), []);
+});
+
+test('ignores other blocks, comments, strings, heredocs, data sources and modules', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `# resource "aws_dynamodb_table" "comment" { point_in_time_recovery { enabled = false } }
+/* resource "aws_dynamodb_table" "comment" { point_in_time_recovery { enabled = false } } */
+locals { note = "enabled = false" }
+resource "aws_dynamodb_table" "sessions" {
+  name = "sessions"
+
+  # point_in_time_recovery { enabled = false }
+  /* point_in_time_recovery { enabled = false } */
+  ttl {
+    enabled = false
+  }
+  note = <<-EOT
+    point_in_time_recovery { enabled = false }
+  EOT
+  point_in_time_recovery {
+    enabled = true
+  }
+}
+resource "aws_dynamodb_table" "expression" {
+  point_in_time_recovery {
+    enabled = var.pitr
+  }
+}
+resource "aws_instance" "other" { point_in_time_recovery { enabled = false } }
+module "table" { point_in_time_recovery { enabled = false } }
+data "aws_dynamodb_table" "read" { point_in_time_recovery { enabled = false } }
+resource "aws_dynamodb_table" "inside_other" { replica { point_in_time_recovery { enabled = false } } }
+`,
+    'example.txt': 'resource "aws_dynamodb_table" "ignored" { point_in_time_recovery { enabled = false } }',
+  });
+  assert.deepEqual(byRule(result, DYNAMODB_PITR_RULE_ID), []);
+});
+
+test('caps DynamoDB point-in-time recovery findings at 100 per file', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': Array.from({ length: 105 }, (_, i) =>
+      `resource "aws_dynamodb_table" "table_${i}" { point_in_time_recovery { enabled = false } }`).join('\n'),
+  });
+  const findings = byRule(result, DYNAMODB_PITR_RULE_ID);
+  assert.equal(findings.length, 100);
   assert.ok(result.diagnostics.some((d) => d.code === 'finding-limit'));
 });
 
@@ -711,6 +902,48 @@ resource "aws_redshift_cluster" "nested" {
   assert.deepEqual(byRule(result, REDSHIFT_PUBLICLY_ACCESSIBLE_RULE_ID), []);
 });
 
+const DMS_PUBLICLY_ACCESSIBLE_RULE_ID = 'terraform/dms-publicly-accessible';
+
+test('detects DMS replication instances that are publicly accessible', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_dms_replication_instance" "primary" {
+  publicly_accessible = true
+}
+resource aws_dms_replication_instance text { publicly_accessible = "true" }
+`,
+  });
+
+  const findings = byRule(result, DMS_PUBLICLY_ACCESSIBLE_RULE_ID);
+
+  assert.equal(findings.length, 2);
+  assert.deepEqual(findings.map((finding) => [finding.line, finding.column]), [[2, 3], [4, 46]]);
+  assert.equal(findings[0].severity, 'error');
+  assert.equal(findings[0].cwe, 'CWE-284');
+  assert.match(findings[0].message, /publicly_accessible/);
+});
+
+test('ignores disabled or nonliteral DMS public access and other contexts', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_dms_replication_instance" "primary" {
+  publicly_accessible = false
+}
+resource "aws_dms_replication_instance" "variable" { publicly_accessible = var.public }
+resource "aws_dms_replication_instance" "comments" {
+  # publicly_accessible = true
+  description = "publicly_accessible = true"
+  policy = <<-EOT
+    publicly_accessible = true
+  EOT
+}
+resource "aws_db_instance" "unrelated" { publicly_accessible = true }
+module "dms" { publicly_accessible = true }
+data "aws_dms_replication_instance" "read" { publicly_accessible = true }
+`,
+  });
+
+  assert.deepEqual(byRule(result, DMS_PUBLICLY_ACCESSIBLE_RULE_ID), []);
+});
+
 const KMS_ROTATION_RULE_ID = 'terraform/kms-key-rotation-disabled';
 
 test('flags aws_kms_key resources with key rotation explicitly disabled', async (t) => {
@@ -1107,13 +1340,13 @@ test('reads one line ingress objects and leaves out what has to be worked out', 
 
 test('reads many broken ingress lists and a huge ingress object', async (t) => {
   const open = '  ingress {\n    from_port = 22\n    to_port = 22\n    protocol = "tcp"\n    cidr_blocks = ["0.0.0.0/0"]\n  }\n';
-  const started = performance.now();
+  const started = cpuNow();
   const result = await scanTree(t, {
     'broken.tf': 'ingress = ["\n"<<X"]\n'.repeat(25_000) + 'ingress = ["\n"/*"]\n'.repeat(25_000),
     'huge.tf': `resource "aws_security_group" "a" {\n${open}  ingress = [{ ${'type=1,'.repeat(130_000)} }]\n}\n`,
   });
   assert.deepEqual(byRule(result, OPEN_SECURITY_GROUP_RULE_ID).map((finding) => [finding.file, finding.line]), [['huge.tf', 2]]);
-  assert.ok(performance.now() - started < 10_000);
+  assert.ok(cpuNow() - started < 10_000);
 });
 
 test('keeps an ingress clean that is not open, or not known to be open', async (t) => {
@@ -1216,7 +1449,53 @@ test('a literal that decides a whole condition is the assigned value', async (t)
 });
 
 test('many unfinished Terraform conditions are read quickly', async (t) => {
-  const start = performance.now();
+  const start = cpuNow();
   await scanTree(t, { 'main.tf': `resource "aws_db_instance" "db" {\n${'  publicly_accessible = (true || (\n'.repeat(20000)}` });
-  assert.ok(performance.now() - start < 5000);
+  assert.ok(cpuNow() - start < 5000);
+});
+
+const CLOUDTRAIL_VALIDATION_RULE_ID = 'terraform/cloudtrail-log-validation-disabled';
+
+test('flags explicitly disabled CloudTrail log validation', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_cloudtrail" "audit" {
+  enable_log_file_validation = false
+}
+resource "aws_cloudtrail" "quoted" {
+  enable_log_file_validation = "false"
+}
+`,
+  });
+  const findings = byRule(result, CLOUDTRAIL_VALIDATION_RULE_ID);
+  assert.deepEqual(findings.map(({ line, column }) => [line, column]), [[2, 3], [5, 3]]);
+  assert.equal(findings[0].severity, 'warning');
+  assert.equal(findings[0].cwe, 'CWE-778');
+  assert.match(findings[0].message, /enable_log_file_validation/);
+});
+
+test('ignores enabled, omitted, dynamic and unrelated CloudTrail settings', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_cloudtrail" "enabled" {
+  # enable_log_file_validation = false
+  description = "enable_log_file_validation = false"
+  enable_log_file_validation = true
+}
+resource "aws_cloudtrail" "omitted" {}
+resource "aws_cloudtrail" "dynamic" {
+  enable_log_file_validation = var.enabled
+}
+data "aws_cloudtrail" "read_only" { enable_log_file_validation = false }
+module "trail" { enable_log_file_validation = false }
+resource "aws_other" "unrelated" { enable_log_file_validation = false }
+`,
+  });
+  assert.deepEqual(byRule(result, CLOUDTRAIL_VALIDATION_RULE_ID), []);
+});
+
+test('caps CloudTrail log validation findings', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': Array.from({ length: 101 }, (_, i) =>
+      `resource "aws_cloudtrail" "trail${i}" { enable_log_file_validation = false }`).join('\n'),
+  });
+  assert.equal(byRule(result, CLOUDTRAIL_VALIDATION_RULE_ID).length, 100);
 });

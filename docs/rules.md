@@ -1709,7 +1709,9 @@ and scanners read the file the same way.
 
 Reports a manifest that is not valid JSON after comments and trailing commas
 are accepted. The failure mode this prevents is subtle: a client and a scanner
-can disagree about a file, and the scanner silently reports nothing.
+can disagree about a file, and the scanner silently reports nothing. A manifest
+nested deeper than the reader's limit is reported as nested too deep to check
+rather than as invalid JSON, because reaching the limit is not a syntax error.
 
 ## chain/ci-to-agent-escalation
 
@@ -2152,6 +2154,34 @@ This is a static source check: imports apply across the file, without Python
 scope or reassignment tracking. Dynamic imports and indirect calls are not
 resolved, and the rule does not determine whether the input is trusted.
 
+## repo/python-os-system
+
+Severity: `error` | CWE: CWE-78 | Applies to: `**/*.py`
+
+Flags `os.system(...)` in Python files with an `os` import. It passes a
+command string to a system shell and risks command injection when the string
+includes untrusted input. Use an argument list with `subprocess.run` and
+`shell=False` (the default).
+
+```python
+import os
+os.system(f"echo {user_input}")
+```
+
+Recognizes module aliases, direct `from os import system` imports (including
+aliases and parenthesized imports), and star imports. Comments and string
+contents are masked; unrelated objects' `system` methods are ignored.
+Calls whose argument holds nothing but fixed string literals are ignored when
+the call is closed, also when a long command is split into several literals. An
+unclosed call is reported even when the text after it looks fixed. Variables,
+f-strings with a field (doubled braces are one escaped brace, not a field),
+formatting and conditionals are still flagged.
+
+This is a static source check: imports apply across the file, without Python
+scope or reassignment tracking. Dynamic imports and indirect calls are not
+resolved; apart from fixed string literals, the rule does not determine
+whether the command is trusted.
+
 ## repo/python-shelve-open
 
 Severity: `warning` | CWE: CWE-502 | Applies to: `**/*.py`
@@ -2259,6 +2289,37 @@ literals are ignored.
 Not covered: calls on a session or client object, `session.verify = False`,
 other `httpx` functions, and a value that comes from a variable or from
 `**kwargs`.
+
+## repo/python-jwt-decode-verify-false
+
+- Severity: error
+- CWE: CWE-347
+- Files: `**/*.py`
+
+Flags PyJWT `jwt.decode(...)` calls that pass `verify=False` or
+`options={"verify_signature": False}` (single or double quotes). Without the
+signature check anyone can forge the claims of a token.
+
+PyJWT 2 ignores `verify=False` and still checks the signature. PyJWT 1.x skips
+the check. The rule does not know which version is installed, so it reports the
+argument in both cases; with PyJWT 2 you can simply remove it.
+
+```python
+import jwt
+
+jwt.decode(token, options={"verify_signature": False})  # finding
+jwt.decode(token, verify=False)  # finding (skips the check in PyJWT 1.x)
+jwt.decode(token, secret, algorithms=["HS256"])  # clean
+```
+
+Imported names such as `import jwt as j`, `from jwt import decode` and
+`from jwt import decode as dec` are followed. Comments, string literals and
+nested calls such as `jwt.decode(load(x, verify=False), key)` are ignored.
+
+Not covered: `options=dict(verify_signature=False)`, options passed by position
+or in parentheses, a key that is joined, escaped or an f-string, calls inside an
+f-string, values passed through a variable such as `options=opts` or
+`verify=flag`, `**kwargs`, `jwt.decode_complete` and `jwt.PyJWT().decode`.
 
 ## supply-chain/lifecycle-script
 
@@ -2650,6 +2711,29 @@ are checked, and variables are not resolved. Findings are capped at 100 per file
 Versions of the AWS provider before 6 make a cluster public when the setting is
 missing. This rule does not report that, so write the setting down there.
 
+## terraform/dms-publicly-accessible
+
+Severity: `error` | CWE: CWE-284 | Applies to: `**/*.tf`
+
+Flags `aws_dms_replication_instance` resources that explicitly set
+`publicly_accessible = true`. A public IP address exposes migration endpoints
+beyond private subnets.
+
+```hcl
+# finding
+resource "aws_dms_replication_instance" "example" {
+  publicly_accessible = true
+}
+
+# safe
+resource "aws_dms_replication_instance" "example" {
+  publicly_accessible = false
+}
+```
+
+Set `publicly_accessible` to `false`. Only literal values are checked, also the
+text `"true"`, with at most 100 findings in a file.
+
 ## terraform/redshift-unencrypted-cluster
 
 Severity: `warning` | CWE: CWE-311 | Applies to: `**/*.tf`
@@ -2738,6 +2822,25 @@ reported. Keys that cannot rotate are skipped: asymmetric keys
 non-`ENCRYPT_DECRYPT` `key_usage`, keys with `custom_key_store_id` set, or keys
 where these attributes are configured by a variable or non-literal value.
 
+## terraform/cloudtrail-log-validation-disabled
+
+Severity: `warning` | CWE: CWE-778 | Applies to: `**/*.tf`
+
+Flags `aws_cloudtrail` resources that explicitly set
+`enable_log_file_validation = false`. Log file validation provides cryptographic
+digests for verifying delivered audit logs against modification or deletion.
+
+```hcl
+resource "aws_cloudtrail" "audit" {
+  enable_log_file_validation = false
+}
+```
+
+Set `enable_log_file_validation = true`. The quoted string `"false"` also
+counts. Only literal values on resource blocks are checked; omitted settings,
+variables, comments, data sources and modules are not reported. Findings are
+capped at 100 per file.
+
 ## terraform/open-security-group-ingress
 
 This Terraform security group opens SSH, RDP or all ports to the entire
@@ -2783,6 +2886,81 @@ the results of functions are not resolved. In `ingress = [...]` each plain
 object is read, and one that has to be worked out first, such as in a `for`, a
 conditional or a function, is not. Comments, strings and
 heredocs are skipped, and findings are capped at 100 per file.
+
+## terraform/s3-bucket-versioning-disabled
+
+Severity: `warning` | CWE: CWE-770 | Applies to: `**/*.tf`
+
+Flags an `aws_s3_bucket` resource with `versioning { enabled = false }` and an
+`aws_s3_bucket_versioning` resource with `versioning_configuration { status = "Disabled" }`.
+S3 then keeps no new versions, so a later overwrite or delete can be final.
+Versions made while versioning was on stay.
+
+```hcl
+# finding
+resource "aws_s3_bucket" "data" {
+  bucket = "my-data-bucket"
+
+  versioning {
+    enabled = false
+  }
+}
+
+# clean
+resource "aws_s3_bucket" "data" {
+  bucket = "my-data-bucket"
+
+  versioning {
+    enabled = true
+  }
+}
+```
+
+Use an `aws_s3_bucket_versioning` resource with `status = "Enabled"`, or set
+`enabled = true` where the bucket still has the older `versioning` block, but not
+both for one bucket. The string `"false"` counts too, because
+Terraform reads it as `false`. Comments, strings and heredoc bodies are skipped.
+`data` and `module` blocks are not reported, and neither are other nested blocks
+or resources that use the same names, such as `ttl { enabled = false }` or
+`status = "Suspended"`. A left out `versioning` block, variables, `dynamic` blocks
+and expressions are not resolved, unless a plain value settles the expression, as in
+`false && var.on`. Findings are capped at 100 per file.
+
+## terraform/dynamodb-pitr-disabled
+
+Severity: `warning` | CWE: CWE-770 | Applies to: `**/*.tf`
+
+Flags an `aws_dynamodb_table` resource with `point_in_time_recovery { enabled = false }`.
+The table then gets no continuous backup, so after an accidental write or delete
+only a separate backup can bring the data back.
+
+```hcl
+# finding
+resource "aws_dynamodb_table" "sessions" {
+  name = "sessions"
+
+  point_in_time_recovery {
+    enabled = false
+  }
+}
+
+# clean
+resource "aws_dynamodb_table" "sessions" {
+  name = "sessions"
+
+  point_in_time_recovery {
+    enabled = true
+  }
+}
+```
+
+Set `enabled = true` in the `point_in_time_recovery` block. The string `"false"`
+counts too, because Terraform reads it as `false`. Comments, strings and heredoc
+bodies are skipped. Other nested blocks, such as `ttl { enabled = false }`,
+`data` and `module` blocks, and other resource types do not match. A left out
+`point_in_time_recovery` block, variables and expressions are not resolved, unless
+a plain value settles the expression, as in `false && var.on`. Findings are capped
+at 100 per file.
 
 ## Adding a rule
 
