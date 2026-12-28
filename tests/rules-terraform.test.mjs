@@ -416,6 +416,89 @@ test('caps S3 bucket versioning findings at 100 per file', async (t) => {
   assert.ok(result.diagnostics.some((d) => d.code === 'finding-limit'));
 });
 
+const DYNAMODB_PITR_RULE_ID = 'terraform/dynamodb-pitr-disabled';
+
+test('flags DynamoDB tables that explicitly disable point-in-time recovery', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_dynamodb_table" "sessions" {
+  name = "sessions"
+
+  point_in_time_recovery {
+    enabled = false
+  }
+}
+resource "aws_dynamodb_table" "quoted" { point_in_time_recovery { enabled = "false" } }
+`,
+  });
+  const findings = byRule(result, DYNAMODB_PITR_RULE_ID);
+  assert.deepEqual(findings.map((f) => [f.line, f.column]), [[5, 5], [8, 67]]);
+  assert.equal(findings[0].severity, 'warning');
+  assert.equal(findings[0].cwe, 'CWE-770');
+  assert.match(findings[0].message, /enabled = false/);
+});
+
+test('keeps enabled and unspecified DynamoDB point-in-time recovery clean', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_dynamodb_table" "safe" {
+  name = "safe"
+
+  point_in_time_recovery {
+    enabled = true
+  }
+}
+resource "aws_dynamodb_table" "default" {
+  name = "default"
+}
+`,
+  });
+  assert.deepEqual(byRule(result, DYNAMODB_PITR_RULE_ID), []);
+});
+
+test('ignores other blocks, comments, strings, heredocs, data sources and modules', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `# resource "aws_dynamodb_table" "comment" { point_in_time_recovery { enabled = false } }
+/* resource "aws_dynamodb_table" "comment" { point_in_time_recovery { enabled = false } } */
+locals { note = "enabled = false" }
+resource "aws_dynamodb_table" "sessions" {
+  name = "sessions"
+
+  # point_in_time_recovery { enabled = false }
+  /* point_in_time_recovery { enabled = false } */
+  ttl {
+    enabled = false
+  }
+  note = <<-EOT
+    point_in_time_recovery { enabled = false }
+  EOT
+  point_in_time_recovery {
+    enabled = true
+  }
+}
+resource "aws_dynamodb_table" "expression" {
+  point_in_time_recovery {
+    enabled = var.pitr
+  }
+}
+resource "aws_instance" "other" { point_in_time_recovery { enabled = false } }
+module "table" { point_in_time_recovery { enabled = false } }
+data "aws_dynamodb_table" "read" { point_in_time_recovery { enabled = false } }
+resource "aws_dynamodb_table" "inside_other" { replica { point_in_time_recovery { enabled = false } } }
+`,
+    'example.txt': 'resource "aws_dynamodb_table" "ignored" { point_in_time_recovery { enabled = false } }',
+  });
+  assert.deepEqual(byRule(result, DYNAMODB_PITR_RULE_ID), []);
+});
+
+test('caps DynamoDB point-in-time recovery findings at 100 per file', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': Array.from({ length: 105 }, (_, i) =>
+      `resource "aws_dynamodb_table" "table_${i}" { point_in_time_recovery { enabled = false } }`).join('\n'),
+  });
+  const findings = byRule(result, DYNAMODB_PITR_RULE_ID);
+  assert.equal(findings.length, 100);
+  assert.ok(result.diagnostics.some((d) => d.code === 'finding-limit'));
+});
+
 const RDS_RULE_ID = 'terraform/unencrypted-rds-instance';
 
 test('detects explicit unencrypted storage on RDS instances and clusters', async (t) => {

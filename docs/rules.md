@@ -2861,6 +2861,42 @@ or resources that use the same names, such as `ttl { enabled = false }` or
 and expressions are not resolved, unless a plain value settles the expression, as in
 `false && var.on`. Findings are capped at 100 per file.
 
+## terraform/dynamodb-pitr-disabled
+
+Severity: `warning` | CWE: CWE-770 | Applies to: `**/*.tf`
+
+Flags an `aws_dynamodb_table` resource with `point_in_time_recovery { enabled = false }`.
+The table then gets no continuous backup, so after an accidental write or delete
+only a separate backup can bring the data back.
+
+```hcl
+# finding
+resource "aws_dynamodb_table" "sessions" {
+  name = "sessions"
+
+  point_in_time_recovery {
+    enabled = false
+  }
+}
+
+# clean
+resource "aws_dynamodb_table" "sessions" {
+  name = "sessions"
+
+  point_in_time_recovery {
+    enabled = true
+  }
+}
+```
+
+Set `enabled = true` in the `point_in_time_recovery` block. The string `"false"`
+counts too, because Terraform reads it as `false`. Comments, strings and heredoc
+bodies are skipped. Other nested blocks, such as `ttl { enabled = false }`,
+`data` and `module` blocks, and other resource types do not match. A left out
+`point_in_time_recovery` block, variables and expressions are not resolved, unless
+a plain value settles the expression, as in `false && var.on`. Findings are capped
+at 100 per file.
+
 ## Adding a rule
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for the contract and
