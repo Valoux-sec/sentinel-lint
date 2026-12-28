@@ -1,1315 +1,684 @@
 /**
- * Cross-step and cross-job output taint tracking for GitHub Actions workflows.
+ * Untrusted text that passes from one step or job to another through an output.
  *
- * Kept separate from src/rules/expressions.mjs so actions/script-injection and
- * other shared expression readers are unaffected. Pure module: no I/O.
+ * The shell reader calls OutputReader for every command of a script. It puts
+ * together the text that goes to GITHUB_OUTPUT and reads it as the runner does.
+ * Quotes, redirections, blocks and the values of names come from the shell reader.
+ *
+ * Pure module: no file system, process or network access.
  */
 
-import { lexShell } from './expression-taint.mjs';
-import { describeExpression, findExpressions } from './expressions.mjs';
-import { scriptLines } from './run-script.mjs';
+import {
+  analyzeShellTaint, assignmentInfo, assignmentValueWord, catCopiesStdin, chargeAnalysisWork, commandBlocks, commandOutputKind, fileInputUse, fileKey,
+  isHereStringTarget, leavesSafeText, outputTargets, printsItsText, readEscapes, redirectionFdBefore, staticWordText, strongestUse, teeTargets,
+} from './expression-taint.mjs';
+import { describeExpression, findExpressions, joinSources, nestScope, withOutputs } from './expressions.mjs';
 import { shellScope, sourcePositionAt } from './workflow-steps.mjs';
-import { lowerText, mapEntries, resolveNode, scalarNode, scalarOffset } from './yaml-reader.mjs';
 
-const MAX_PROPAGATION_PASSES = 64;
-const MAX_TAINTED_OUTPUTS = 500;
-const MAX_OUTPUT_WORK = 50000;
-const MAX_EXPR_DEPTH = 32;
-const MAX_EVIDENCE_LINKS = 8;
-const MAX_SHELL_BUDGET = 50000;
+const OUTPUT_FILE = '\u0000GITHUB_OUTPUT\u0000';
+const OUTPUT_RE = /GITHUB_OUTPUT|\bgithub\s*\.\s*output\b/i;
+const DECLARATIONS = new Set(['export', 'readonly', 'declare', 'local', 'typeset']);
+const NAME_READERS = new Set(['read', 'mapfile', 'readarray', 'getopts', 'unset', 'printf']);
+const FILTERS = new Set(['cut', 'grep', 'head', 'sed', 'sort', 'tac', 'tail', 'tr', 'uniq']);
+const PRINTF_RE = /%(?:%|[-+ #0]*(\*|\d+)?(?:\.(\*|\d+)?)?(?:hh?|ll?|[jztL])?([A-Za-z]))/g;
+const POSITIONAL_RE = /^[0-9@*]$/;
+const MAX_PIECES = 200;
+// Functions inside functions, and rounds of one that calls itself.
+const MAX_CALLS = 50;
+const MAX_ROUNDS = 4;
+// Characters of all scripts of one file that are read a second time for their outputs.
+const MAX_FOLLOWED_CHARACTERS = 50_000;
+// Places on the way of one value that a finding shows.
+const MAX_PLACES = 10;
 
-const GITHUB_OUTPUT_RE = /GITHUB_OUTPUT/i;
-const OUTPUT_KEY_RE = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
-const DETACHED_FUNCTIONS = new Set([
-  'contains', 'startswith', 'endswith', 'success', 'failure', 'always', 'cancelled', 'hashfiles',
-]);
-const DOUBLE_BRACKET_SHELLS = new Set(['bash', 'zsh', 'ksh']);
-const ECHO_FLAGS = new Set(['-n', '-e', '-E', '-ne', '-en', '-nE', '-En']);
-const ASSIGNMENT_BUILTINS = new Set(['export', 'readonly', 'declare', 'local']);
-const COMMAND_SEPARATORS = new Set(['newline', ';', ';;', '&', '&&', '||', '|', '(', ')']);
-const REDIRECTION_OPERATORS = new Set(['<', '>', '>>', '<<', '<<-', '>|', '<>']);
-const OUTPUT_WRITE_REDIRS = new Set(['>', '>>', '>|']);
-const CONDITIONAL_SEPARATORS = new Set(['&&', '||', '|', '(', ')']);
-const RESERVED_PREFIXES = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', '!', 'time', '{']);
-const OUTPUT_RESERVED_RE = /(?:then|do|else|elif|if|while|until|time)(?=[\s;&|()<>]|$)|[!{](?=\s)/y;
-
-function spend(budget, amount = 1) {
-  if (budget.remaining < amount) {
-    budget.remaining = 0;
-    return false;
-  }
-  budget.remaining -= amount;
-  return true;
-}
-
-function noteOutputLimit(diagnostics, budget) {
-  if (budget.truncated) return;
-  budget.truncated = true;
-  diagnostics.push({
-    code: 'workflow-output-work-limit',
-    message: 'workflow output taint limit reached; later output propagation was not analyzed',
-  });
-}
-
-function tokenizeExpr(text, budget) {
-  const tokens = [];
-  const pattern = /\s+|'((?:[^']|'')*)'|([A-Za-z_][A-Za-z0-9_-]*)|([-+]?(?:0x[0-9a-fA-F]+|\.?[0-9][0-9A-Za-z.+-]*))|(&&|\|\||[=!<>]=|[()[\].,!<>*])/y;
-  while (pattern.lastIndex < text.length) {
-    if (!spend(budget)) return null;
-    const match = pattern.exec(text);
-    if (match === null) return null;
-    if (match[1] !== undefined) tokens.push({ type: 'string', value: match[1].replace(/''/g, "'") });
-    else if (match[2] !== undefined) tokens.push({ type: 'name', value: match[2].toLowerCase() });
-    else if (match[3] !== undefined) tokens.push({ type: 'number', value: match[3] });
-    else if (match[4] !== undefined) tokens.push({ type: match[4], value: match[4] });
-  }
-  return tokens;
-}
+// An expression in a script stands for text that no shell reads. One character for each of
+// them, repeated to keep the length, goes through the shell reader like a letter.
+const FIRST_MARK = 0xe000;
+const LAST_MARK = 0xf8ff;
+const MARKS_RE = /[\ue000-\uf8ff]+/g;
 
 /**
- * Extract step, job and env references in value position inside one GitHub
- * expression. Comparisons, unary negation and boolean/hash functions such as
- * contains() are excluded because they do not forward the referenced text.
+ * Text is a list of pieces: a string for fixed text, or an object for text that
+ * is not known. `name` tells which value it is, so that the same one is found
+ * again, and `from` lists the untrusted values in it.
  */
-function extractOutputRefs(expression, budget) {
-  const text = String(expression);
-  if (text.length > 21000) return [];
-  const tokens = tokenizeExpr(text, budget);
-  if (tokens === null || tokens.length === 0) return [];
-  let index = 0;
-  let depth = 0;
-  let aborted = false;
+const unknownText = (from = [], name = null) => ({ name, from });
+const sourcesIn = (pieces) => [...new Set(pieces.flatMap((piece) => piece.from ?? []))];
 
-  const peek = (type) => tokens[index]?.type === type;
-  const accept = (type) => {
-    if (!peek(type)) return false;
-    index += 1;
-    return true;
-  };
-
-  function collectPath(path) {
-    if (path.length === 0) return [];
-    const root = path[0];
-    if (root === 'steps' && path.length >= 3 && path[2] === 'outputs') {
-      return [{ kind: 'step', stepId: path[1], outputName: path[3] ?? '*' }];
-    }
-    if (root === 'needs' && path.length >= 3 && path[2] === 'outputs') {
-      return [{ kind: 'job', jobId: path[1], outputName: path[3] ?? '*' }];
-    }
-    if (root === 'env') {
-      return [{ kind: 'env', name: path[1] ?? '*' }];
-    }
-    return [];
-  }
-
-  function parseCall(name) {
-    if (aborted || depth > MAX_EXPR_DEPTH || budget.remaining === 0) {
-      aborted = true;
-      return [];
-    }
-    const args = [];
-    while (index < tokens.length && !accept(')')) {
-      const before = index;
-      args.push(parseOr());
-      if (aborted) return [];
-      if (!peek(')')) accept(',');
-      if (index === before || budget.remaining === 0) {
-        aborted = true;
-        return [];
-      }
-    }
-    if (DETACHED_FUNCTIONS.has(name)) return [];
-    return args.flat();
-  }
-
-  function parsePrimary() {
-    if (aborted || depth > MAX_EXPR_DEPTH || !spend(budget)) {
-      aborted = true;
-      return [];
-    }
-    const token = tokens[index];
-    if (token === undefined) return [];
-    index += 1;
-    let refs = [];
-    let paths = null;
-    if (token.type === '(') {
-      refs = parseOr();
-      accept(')');
-    } else if (token.type === 'name') {
-      if (accept('(')) {
-        refs = parseCall(token.value);
-      } else {
-        paths = [[token.value]];
-      }
-    } else {
-      return [];
-    }
-
-    for (;;) {
-      if (accept('.')) {
-        let segment = null;
-        if (accept('*')) segment = '*';
-        else if (peek('name')) segment = tokens[index++].value;
-        else break;
-        if (paths !== null) paths = paths.map((path) => (path.length >= 16 ? path : [...path, segment]));
-      } else if (accept('[')) {
-        const literal = tokens[index];
-        if (tokens[index + 1]?.type === ']' && literal !== undefined && (literal.type === 'string' || literal.type === 'number' || literal.type === '*')) {
-          index += 1;
-          const segment = literal.type === 'string' ? literal.value.toLowerCase() : literal.type === '*' ? '*' : '#';
-          if (paths !== null) paths = paths.map((path) => (path.length >= 16 ? path : [...path, segment]));
-        } else {
-          parseOr();
-          if (paths !== null) paths = paths.map((path) => (path.length >= 16 ? path : [...path, '?']));
-        }
-        accept(']');
-      } else {
-        break;
-      }
-    }
-
-    if (paths !== null) {
-      for (const path of paths) refs.push(...collectPath(path));
-    }
-    return refs;
-  }
-
-  function parseUnary() {
-    let negated = false;
-    while (accept('!')) negated = true;
-    const refs = parsePrimary();
-    return negated ? [] : refs;
-  }
-
-  function parseComparison() {
-    let refs = parseUnary();
-    while (['==', '!=', '<', '<=', '>', '>='].includes(tokens[index]?.type)) {
-      index += 1;
-      parseUnary();
-      refs = [];
-    }
-    return refs;
-  }
-
-  function parseAnd() {
-    let refs = parseComparison();
-    while (accept('&&')) refs = parseComparison();
-    return refs;
-  }
-
-  function parseOr() {
-    depth += 1;
-    if (aborted || depth > MAX_EXPR_DEPTH) {
-      aborted = true;
-      depth -= 1;
-      return [];
-    }
-    const refs = parseAnd();
-    while (!aborted && accept('||')) refs.push(...parseAnd());
-    depth -= 1;
-    return aborted ? [] : refs;
-  }
-
-  try {
-    return parseOr();
-  } catch {
-    return [];
-  }
+function isSameText(left, right) {
+  return left.length === right.length && left.every((piece, index) => piece === right[index] || (piece.name !== undefined && piece.name !== null && piece.name === right[index].name));
 }
 
-function resolveWildcard(map, key) {
-  if (map === undefined || map.size === 0) return null;
-  if (key === '*' || key === '?') {
-    const firstKey = [...map.keys()].sort()[0];
-    return map.get(firstKey) ?? null;
-  }
-  return map.get(key) ?? null;
-}
-
-function resolveOutputTaint(expression, scope, stepOutputs, jobOutputs, allowedNeeds, envOutputTaint, budget) {
-  const described = describeExpression(expression, scope);
-  const refs = extractOutputRefs(expression, budget);
-
-  for (const ref of refs) {
-    if (ref.kind === 'step') {
-      const record = resolveWildcard(stepOutputs.get(ref.stepId), ref.outputName);
-      if (record !== null) return { record, refLabel: `steps.${record.stepId}.outputs.${record.outputName}` };
-    } else if (ref.kind === 'job' && allowedNeeds.has(ref.jobId)) {
-      const record = resolveWildcard(jobOutputs.get(ref.jobId), ref.outputName);
-      if (record !== null) return { record, refLabel: `needs.${record.jobId}.outputs.${record.outputName}` };
-    } else if (ref.kind === 'env') {
-      const envRecord = resolveWildcard(envOutputTaint, ref.name);
-      if (envRecord !== null) return { record: envRecord, refLabel: `env.${ref.name}` };
-    }
-  }
-
-  if (described.prints) {
-    return { record: null, refLabel: null, multiline: described.multiline, directUntrusted: true };
-  }
-  return null;
-}
-
-function makePlaceholderTag(text) {
-  let tag = 'SL_EXPR_';
-  while (text.includes(tag)) tag += '_';
-  return tag;
-}
-
-/**
- * Replace `${{ ... }}` spans with alphanumeric placeholders so the POSIX lexer
- * can scan around them while keeping an offset map back to the original script.
- */
-function maskExpressions(text, expressions) {
-  if (expressions.length === 0) {
-    return { masked: text, tag: null, entries: new Map(), toOriginal: (offset) => offset };
-  }
-  const tag = makePlaceholderTag(text);
-  const entries = new Map();
-  const segments = [];
-  let masked = '';
-  let cursor = 0;
-
-  for (let index = 0; index < expressions.length; index += 1) {
-    const found = expressions[index];
-    if (found.start < cursor) continue;
-    const before = text.slice(cursor, found.start);
-    segments.push({ maskedStart: masked.length, origStart: cursor, length: before.length, fixed: false });
-    masked += before;
-
-    const token = `${tag}${index}X`;
-    entries.set(token, found);
-    segments.push({ maskedStart: masked.length, origStart: found.start, length: token.length, fixed: true });
-    masked += token;
-    cursor = found.end;
-  }
-
-  const tail = text.slice(cursor);
-  segments.push({ maskedStart: masked.length, origStart: cursor, length: tail.length, fixed: false });
-  masked += tail;
-
-  function toOriginal(offset) {
-    for (let index = segments.length - 1; index >= 0; index -= 1) {
-      const seg = segments[index];
-      if (offset >= seg.maskedStart) {
-        if (seg.fixed) return seg.origStart;
-        return seg.origStart + Math.min(offset - seg.maskedStart, seg.length);
-      }
-    }
-    return 0;
-  }
-
-  return { masked, tag, entries, toOriginal };
-}
-
-/**
- * Replace here-document body characters (except newlines) with spaces so the
- * lexer never parses literal document text as commands, while preserving offsets.
- */
-function maskHeredocBodiesForOutputs(text) {
-  if (!text.includes('<<')) return text;
-  const chars = text.split('');
-  let quote = null;
-  let lineStart = 0;
-  const pending = [];
-  const arithStack = [];
-
-  while (lineStart <= text.length) {
-    const newline = text.indexOf('\n', lineStart);
-    const lineEnd = newline === -1 ? text.length : newline;
-    if (pending.length > 0 && quote === null && arithStack.length === 0) {
-      const raw = text.slice(lineStart, lineEnd).replace(/\r$/, '');
-      const current = pending[0];
-      const check = current.stripTabs ? raw.replace(/^\t+/, '') : raw;
-      if (check === current.delimiter) {
-        pending.shift();
-      } else {
-        for (let pos = lineStart; pos < lineEnd; pos += 1) chars[pos] = ' ';
-      }
-    } else {
-      let wordStart = true;
-      let commandStart = true;
-      for (let index = lineStart; index < lineEnd; index += 1) {
-        const char = text[index];
-        if (quote === "$'") {
-          if (char === '\\') index += 1;
-          else if (char === "'") quote = null;
-          continue;
-        }
-        if (quote === "'") {
-          if (char === "'") quote = null;
-          continue;
-        }
-        if (char === '\\') {
-          index += 1;
-          wordStart = false;
-          commandStart = false;
-          continue;
-        }
-        if (quote === '"') {
-          if (char === '"') quote = null;
-          continue;
-        }
-        if (char === '$' && text[index + 1] === "'") {
-          quote = "$'";
-          index += 1;
-          wordStart = false;
-          commandStart = false;
-          continue;
-        }
-        if (char === "'" || char === '"') {
-          quote = char;
-          wordStart = false;
-          commandStart = false;
-          continue;
-        }
-        if (char === '#' && wordStart && arithStack.length === 0) break;
-        if (char === '$' && text[index + 1] === '(' && text[index + 2] === '(') {
-          arithStack.push(0);
-          index += 2;
-          wordStart = false;
-          commandStart = false;
-          continue;
-        }
-        if (arithStack.length > 0) {
-          if (char === '(') {
-            arithStack[arithStack.length - 1] += 1;
-          } else if (char === ')') {
-            const top = arithStack[arithStack.length - 1];
-            if (top > 0) {
-              arithStack[arithStack.length - 1] = top - 1;
-            } else if (text[index + 1] === ')') {
-              arithStack.pop();
-              index += 1;
-            }
-          }
-          wordStart = /[\s;&|()]/.test(char);
-          continue;
-        }
-        if (commandStart && char === '(' && text[index + 1] === '(') {
-          arithStack.push(0);
-          index += 1;
-          wordStart = false;
-          commandStart = false;
-          continue;
-        }
-        if (wordStart && commandStart && arithStack.length === 0) {
-          OUTPUT_RESERVED_RE.lastIndex = index;
-          const reserved = OUTPUT_RESERVED_RE.exec(text);
-          if (reserved !== null) {
-            index += reserved[0].length - 1;
-            wordStart = true;
-            commandStart = true;
-            continue;
-          }
-        }
-        if (char === '<' && text[index + 1] === '<') {
-          if (text[index + 2] === '<') {
-            index += 2;
-            wordStart = false;
-            commandStart = false;
-            continue;
-          }
-          const slice = text.slice(index, Math.min(lineEnd, index + 256));
-          const match = /^<<(-?)[ \t]*(?:'([^']*)'|"([^"]*)"|\\?([A-Za-z0-9_.-]+))/.exec(slice);
-          if (match !== null) {
-            const delimiter = match[2] ?? match[3] ?? match[4];
-            if (delimiter !== '') {
-              pending.push({ delimiter, stripTabs: match[1] === '-' });
-            }
-            index += match[0].length - 1;
-            wordStart = false;
-            commandStart = false;
-            continue;
-          }
-        }
-        wordStart = /[\s;&|()]/.test(char);
-        if (char !== ' ' && char !== '\t' && char !== '<' && char !== '>') {
-          commandStart = /[\s;&|()]/.test(char);
-        }
-      }
-    }
-    if (newline === -1) break;
-    lineStart = newline + 1;
-  }
-
-  return chars.join('');
-}
-
-function splitLiteralWithPlaceholders(text, mask, exprTaint) {
-  if (mask.tag === null || !text.includes(mask.tag)) return [{ text, taint: null }];
-  const pattern = new RegExp(`${mask.tag}\\d+X`, 'g');
-  const pieces = [];
-  let cursor = 0;
-  for (;;) {
-    const match = pattern.exec(text);
-    if (match === null) break;
-    if (match.index > cursor) pieces.push({ text: text.slice(cursor, match.index), taint: null });
-    const found = mask.entries.get(match[0]);
-    pieces.push({ text: '', taint: found === undefined ? null : (exprTaint(found) ?? null), placeholder: true });
-    cursor = match.index + match[0].length;
-  }
-  if (cursor < text.length) pieces.push({ text: text.slice(cursor), taint: null });
-  return pieces;
-}
-
-function substitutionTaint(tokens, localVars, mask, exprTaint, budget) {
-  for (const token of tokens) {
-    if (!spend(budget)) return null;
-    if (token.type !== 'word') continue;
-    for (const part of token.parts) {
-      if (part.kind === 'var') {
-        const taint = localVars.get(part.name);
-        if (taint !== undefined && taint !== null) return taint;
-      } else if (part.kind === 'literal') {
-        for (const piece of splitLiteralWithPlaceholders(part.text, mask, exprTaint)) {
-          if (piece.taint !== null) return piece.taint;
-        }
-      } else if (part.kind === 'substitution') {
-        const inner = substitutionTaint(part.tokens, localVars, mask, exprTaint, budget);
-        if (inner !== null) return inner;
-      }
-    }
-  }
-  return null;
-}
-
-function wordPieces(word, localVars, mask, exprTaint, budget) {
-  const pieces = [];
-  for (const part of word.parts) {
-    if (part.kind === 'literal') {
-      pieces.push(...splitLiteralWithPlaceholders(part.text, mask, exprTaint));
-    } else if (part.kind === 'var') {
-      const taint = localVars.get(part.name) ?? null;
-      pieces.push({ text: '', taint, placeholder: true });
-    } else if (part.kind === 'substitution') {
-      const taint = substitutionTaint(part.tokens, localVars, mask, exprTaint, budget);
-      pieces.push({ text: '', taint, placeholder: true });
-    }
-  }
-  return pieces;
-}
-
-function firstTaintOfPieces(pieces) {
+/** Join neighbouring fixed text. Very long text only keeps what is untrusted in it. */
+function joined(pieces, name) {
+  if (pieces.length > MAX_PIECES) return [unknownText(sourcesIn(pieces), name)];
+  const result = [];
   for (const piece of pieces) {
-    if (piece.taint !== null && piece.taint !== undefined) return piece.taint;
+    if (piece === '') continue;
+    if (typeof piece === 'string' && typeof result.at(-1) === 'string') result.push(result.pop() + piece);
+    else result.push(piece);
   }
-  return null;
+  return result.some((piece) => piece.length > MAX_FOLLOWED_CHARACTERS) ? [unknownText(sourcesIn(pieces), name)] : result;
 }
 
-function isGithubOutputTarget(word) {
-  if (word === null || word === undefined || word.type !== 'word') return false;
-  if (word.parts.length !== 1) return false;
-  const part = word.parts[0];
-  return part.kind === 'var' && part.name === 'GITHUB_OUTPUT';
+/** The untrusted value that surely is in this text, as a list with one name or none. */
+function arriving(use) {
+  if (use === null || use === undefined || use.level === 'weak' || use.guessed === true) return [];
+  const { sourceEnv, weak, number, guessed } = use.provenance;
+  return weak === true || number === true || guessed === true ? [] : [sourceEnv];
 }
 
-function parseAssignmentWord(word) {
-  if (word === null || word === undefined || word.type !== 'word') return null;
-  const first = word.parts[0];
-  if (first === undefined || first.kind !== 'literal') return null;
-  const match = /^([A-Za-z_][A-Za-z0-9_]*)(\+?)=/.exec(first.text);
-  if (match === null) return null;
-  return { name: match[1], appends: match[2] === '+', prefixLength: match[0].length };
-}
+// The parts of a block that run each time the block does. The others are branches and loop bodies.
+const RUNS_WITH_BLOCK = new Set(['{', '(', 'if', 'while', 'until', 'for', 'select']);
 
-function valuePiecesOfAssignment(word, info, localVars, mask, exprTaint, budget) {
-  const rest = [];
-  const first = word.parts[0];
-  const remainder = first.text.slice(info.prefixLength);
-  if (remainder.length > 0) rest.push(...splitLiteralWithPlaceholders(remainder, mask, exprTaint));
-  for (let index = 1; index < word.parts.length; index += 1) {
-    const part = word.parts[index];
-    if (part.kind === 'literal') rest.push(...splitLiteralWithPlaceholders(part.text, mask, exprTaint));
-    else if (part.kind === 'var') rest.push({ text: '', taint: localVars.get(part.name) ?? null, placeholder: true });
-    else if (part.kind === 'substitution') rest.push({ text: '', taint: substitutionTaint(part.tokens, localVars, mask, exprTaint, budget), placeholder: true });
+const LOOPS = new Set(['for', 'select', 'until', 'while']);
+
+/**
+ * True when `later` surely ran if `earlier` did. Each has the branches and lists
+ * it stands in. `exits` counts the places before it where the script may have ended.
+ */
+const covers = (later, earlier) => later.exits === earlier.exits && later.conditions.every((condition) => earlier.conditions.includes(condition));
+
+/** True for two branches of one block, of which only one runs. */
+const excludes = (left, right) => left.some(({ statement }, index) => statement !== undefined && right.some((other) => other !== left[index] && other.statement === statement));
+
+/** Collects what one script writes to files, and reads the outputs from it at the end. */
+export class OutputReader {
+  /** @param {Map<string, {source: string|undefined, text: string}>} marks Expressions by the character that stands for them. */
+  constructor(marks) {
+    this.marks = marks;
+    // Names with known text, and the text that was written to files.
+    this.values = new Map();
+    this.files = new Map();
+    this.functions = new Map();
+    this.piped = [];
+    this.loops = [];
+    this.isAgain = false;
+    this.calls = [];
+    this.isCut = false;
+    this.exits = 0;
+    this.hasEnded = false;
   }
-  return rest;
-}
 
-function extractKeyAndValueTaint(pieces) {
-  let key = '';
-  let seenEquals = false;
-  let valueTaint = null;
-  for (const piece of pieces) {
-    if (!seenEquals) {
-      if (piece.placeholder) return null;
-      const eq = piece.text.indexOf('=');
-      if (eq === -1) {
-        key += piece.text;
+  /** Provenance of the first untrusted expression in fixed text of the script. */
+  marked(text) {
+    for (const [mark] of text.matchAll(MARKS_RE)) {
+      const source = this.marks.get(mark[0])?.source;
+      if (source !== undefined) return { sourceEnv: source, original: true };
+    }
+    return undefined;
+  }
+
+  /** The shell empties this file. */
+  empty(target, item, call = null) {
+    if (item.command.inFunctionBody && call === null) return;
+    const name = this.fileName(target);
+    const now = { conditions: this.conditionsOf(item, call), exits: this.exits };
+    this.files.set(name, (this.files.get(name) ?? []).filter((segment) => !covers(now, segment)));
+  }
+
+  /** What has to be true for a command to run, apart from the script getting there. */
+  conditionsOf({ commands, command, index }, call) {
+    this.blocks ??= commandBlocks(commands) ?? [];
+    const conditions = [...(call?.conditions ?? [])];
+    if (command.conditional || this.blocks.length === 0) conditions.push(command);
+    let place = index;
+    for (let block = this.blocks[index]; (block?.statement ?? null) !== null; block = block.statement.outer) {
+      const { opened, kind } = block.statement;
+      // The first arm of a case is in one block with its head.
+      if (!RUNS_WITH_BLOCK.has(block.word) && (block.word !== 'case' || place !== opened)) conditions.push(block);
+      place = opened;
+      // No command stands for the ( itself, so the operators in front of it tell.
+      if (kind === '(' ? /[&|]{2}/.test(commands[opened - 1]?.operatorsBehind.join(' ')) : commands[opened].conditional) conditions.push(commands[opened] ?? block);
+    }
+    return conditions;
+  }
+
+  /** `OUT="$GITHUB_OUTPUT"` makes "$OUT" the same file. */
+  fileName(target) {
+    const name = /^\0(\w+)\0$/.exec(target)?.[1];
+    const known = name === undefined ? undefined : this.values.get(name)?.at(-1).pieces;
+    const [piece] = known?.length === 1 ? known : joined(this.pieces(target));
+    if (piece === undefined || (known === undefined && typeof piece === 'string')) return target;
+    return typeof piece === 'string' ? piece : `\0${piece.name}\0`;
+  }
+
+  /** Fixed text of the script with its expressions. */
+  pieces(text) {
+    const result = [];
+    let cursor = 0;
+    for (const match of text.matchAll(MARKS_RE)) {
+      const mark = this.marks.get(match[0][0]);
+      if (mark === undefined) continue;
+      result.push(text.slice(cursor, match.index), unknownText(mark.source === undefined ? [] : [mark.source], /^github\.output$/i.test(mark.text) ? 'GITHUB_OUTPUT' : `expression ${mark.text}`));
+      cursor = match.index + match[0].length;
+    }
+    return [...result, text.slice(cursor)];
+  }
+
+  /** The names as this reader knows them. Everything else comes from the shell reader. */
+  view(item, call) {
+    const { state } = item;
+    const get = (name) => {
+      const known = this.known(name, item, call);
+      if (known === undefined) return state.get(name);
+      const [sourceEnv] = sourcesIn(known);
+      return sourceEnv === undefined ? undefined : { sourceEnv };
+    };
+    return { get, getFile: (name) => state.getFile?.(name), files: state.files };
+  }
+
+  /** The text of a name where this command stands, or undefined when only the shell reader knows it. */
+  known(name, item, call) {
+    if (call !== null && POSITIONAL_RE.test(name)) return call.args.get(name) ?? [];
+    const values = this.values.get(name);
+    // A test showed that it is a number.
+    if (values === undefined || item.state.get(name)?.number === true) return undefined;
+    const conditions = this.conditionsOf(item, call);
+    const possible = [];
+    for (const value of [...values].reverse()) {
+      if (excludes(value.conditions, conditions)) continue;
+      possible.push(value.pieces);
+      if (covers(value, { conditions })) return possible.length === 1 ? value.pieces : [unknownText(sourcesIn(possible.flat()), name)];
+    }
+    return possible.length === 0 ? undefined : [unknownText([...new Set([...sourcesIn(possible.flat()), ...this.taintOf(name, item)])], name)];
+  }
+
+  /** What the shell reader knows about a name. */
+  taintOf(name, { state, context }) {
+    return arriving(strongestUse([{ name, start: 0, end: 0 }], state, context, 0).found);
+  }
+
+  /** The text that the parts of a word or here-document stand for. */
+  textOf(parts, item, call, isSplit = false) {
+    const { context } = item;
+    const view = this.view(item, call);
+    const result = [];
+    for (const part of parts) {
+      if (part.kind === 'literal' && part.name === undefined) {
+        result.push(...this.pieces(part.kept ?? part.text));
         continue;
       }
-      key += piece.text.slice(0, eq);
-      seenEquals = true;
-      if (piece.taint !== null && piece.taint !== undefined) valueTaint = piece.taint;
-    } else if (valueTaint === null && piece.taint !== null && piece.taint !== undefined) {
-      valueTaint = piece.taint;
-    }
-  }
-  if (!seenEquals) return null;
-  const trimmedKey = key.trim();
-  if (!OUTPUT_KEY_RE.test(trimmedKey)) return null;
-  return { key: trimmedKey, taint: valueTaint };
-}
-
-function extractAllKeyAndValueTaints(pieces) {
-  const lines = [[]];
-  for (const piece of pieces) {
-    if (piece.placeholder || !piece.text.includes('\n')) {
-      lines[lines.length - 1].push(piece);
-      continue;
-    }
-    const parts = piece.text.split('\n');
-    for (let index = 0; index < parts.length; index += 1) {
-      if (index > 0) lines.push([]);
-      if (parts[index].length > 0) lines[lines.length - 1].push({ text: parts[index], taint: piece.taint });
-    }
-  }
-  const results = [];
-  for (const linePieces of lines) {
-    const parsed = extractKeyAndValueTaint(linePieces);
-    if (parsed !== null) results.push(parsed);
-  }
-  return results;
-}
-
-function expandPrintfPieces(formatPieces, argPiecesList, budget) {
-  const normalizedFormat = formatPieces.map((piece) => (
-    piece.placeholder ? piece : { ...piece, text: piece.text.replace(/\\n/g, '\n') }
-  ));
-  const output = [];
-  let argIndex = 0;
-  const formatSpec = /%(?:%|[-+ #0]*(\*|[0-9]+)?(?:\.(\*|[0-9]+))?[sbdifuxXoqeg])/g;
-
-  do {
-    const startArg = argIndex;
-    for (const piece of normalizedFormat) {
-      if (!spend(budget)) return output;
-      if (piece.placeholder) {
-        output.push(piece);
-        continue;
+      const isWhole = part.name !== undefined && part.arrayOperation !== true && (part.arraySubscript ?? null) === null;
+      const known = isWhole ? this.known(part.name, item, call) : undefined;
+      if (known === undefined) {
+        const { found } = part.digits === true || part.safe === true ? { found: null } : strongestUse([part], view, context, 0);
+        result.push(unknownText(arriving(found), isWhole ? part.name : null));
+      } else if (chargeAnalysisWork(context, known.length)) {
+        // Without quotes a line break becomes a blank.
+        result.push(...(isSplit && part.quoted === 'unquoted' ? known.map((piece) => (typeof piece === 'string' ? piece.replaceAll('\n', ' ') : piece)) : known));
       }
-      let cursor = 0;
-      formatSpec.lastIndex = 0;
-      for (;;) {
-        const match = formatSpec.exec(piece.text);
-        if (match === null) break;
-        if (match.index > cursor) output.push({ text: piece.text.slice(cursor, match.index), taint: null });
-        if (match[0] === '%%') {
-          output.push({ text: '%', taint: null });
-        } else {
-          if (match[1] === '*' && argIndex < argPiecesList.length) argIndex += 1;
-          if (match[2] === '*' && argIndex < argPiecesList.length) argIndex += 1;
-          const argPieces = argPiecesList[argIndex];
-          argIndex += 1;
-          if (argPieces !== undefined) output.push(...argPieces);
+    }
+    return joined(result);
+  }
+
+  /** Read one command. `call` is set for the commands of a function that is called. */
+  read(item, call = null) {
+    const { command, words, context } = item;
+    if (this.hasEnded || call?.hasEnded === true) return;
+    if (command.inFunctionBody && call === null) {
+      const { name } = command.functionBody;
+      if (this.functions.get(name)?.body !== command.functionBody) this.functions.set(name, { body: command.functionBody, items: [] });
+      this.functions.get(name).items.push(item);
+      return;
+    }
+    const conditions = this.conditionsOf(item, call);
+    if (!chargeAnalysisWork(context, conditions.length + 1)) return;
+    if (!this.isAgain) this.repeat(item, call);
+    this.readNames(item, call, conditions);
+    const { candidates } = command.classification;
+    const { commandName, effectiveIndex } = candidates[0] ?? {};
+    if (commandName === 'exit' || (commandName === 'return' && call !== null)) {
+      if (commandName === 'return') {
+        call.hasEnded = conditions.length === call.conditions.length;
+        call.conditions = [...call.conditions, command];
+      } else if (conditions.length === 0 && this.blocks[item.index].statement === null && !command.ownShell) this.hasEnded = true;
+      // The outputs of a step that fails do not reach the next one.
+      else if (!/^[1-9]\d*$/.test(staticWordText(words[effectiveIndex + 1]) ?? '')) this.exits += 1;
+      return;
+    }
+    // What a block prints was read command by command.
+    const closesBlock = command.closedSubshell !== null || command.classification.frameOps.some(({ op }) => op === 'close');
+    if (closesBlock && item.targets !== undefined) return;
+
+    const tee = candidates.find(({ baseName }) => baseName === 'tee');
+    const appends = tee !== undefined && words.some((word) => /^-(?:\w*a|-append)/.test(staticWordText(word) ?? ''));
+    const teed = tee === undefined ? [] : teeTargets(words, tee.effectiveIndex).flatMap((target) => outputTargets(target, null, item.openFiles, context) ?? []);
+    const targets = [...(item.targets ?? []).map((target) => ({ ...target, replaces: !target.append && (target.force || !item.noclobber) })), ...teed.map((target) => ({ ...target, replaces: !appends }))];
+    const printed = this.printed(item, call, conditions);
+    for (const { text, replaces } of targets) if (replaces) this.empty(text, item, call);
+    if (!chargeAnalysisWork(context, printed.length * (targets.length + 1))) return;
+    for (const { text } of targets) this.append(this.files, this.fileName(text), printed);
+    if (item.targets === undefined) this.passOn(command, printed, call);
+  }
+
+  /** A second round of a loop, as a name can get its value behind the command that reads it. */
+  repeat(item, call) {
+    const { loops } = call ?? this;
+    const ops = item.command.classification.frameOps;
+    if (ops.some(({ op, kind }) => op === 'open' && LOOPS.has(kind))) loops.push([]);
+    loops.at(-1)?.push(item);
+    if (loops.length === 0 || !ops.some(({ op, kind }) => op === 'close' && kind === 'done')) return;
+    const items = loops.pop();
+    this.isAgain = true;
+    for (const inner of items.slice(0, -1)) this.read({ ...inner, state: item.state }, call);
+    this.isAgain = false;
+    loops.at(-1)?.push(...items);
+  }
+
+  append(map, key, segments) {
+    if (segments.length > 0) map.set(key, [...(map.get(key) ?? []), ...segments]);
+  }
+
+  /** Text that no file takes goes to the next command of a pipe, of this command or of a block around it. */
+  passOn(command, printed, call) {
+    const closed = command.closedSubshell ?? (command.classification.frameOps.some(({ op }) => op === 'close') ? command.frame : null);
+    const own = [...(closed?.printed ?? []), ...printed];
+    if (closed !== null) closed.printed = [];
+    if (command.pipesToNext === true) {
+      this.piped = own;
+      return;
+    }
+    for (let frame = command.frame ?? null; frame !== null; frame = frame.parent ?? null) {
+      if (frame.pipes === true && frame !== closed) {
+        frame.printed = [...(frame.printed ?? []), ...own];
+        return;
+      }
+      if (frame.openOutputs?.has(1)) return;
+    }
+    call?.printed.push(...own);
+  }
+
+  /** Remember the text that this command gives to names. */
+  readNames(item, call, conditions) {
+    const { command, words, context } = item;
+    const { candidates, assignmentOnly, prefixEnd } = command.classification;
+    const { commandName, effectiveIndex } = candidates[0] ?? {};
+    if (command.ownShell) return;
+    if (commandName === 'shift' && call !== null) {
+      call.setArguments(call.list.slice(Number(staticWordText(words[effectiveIndex + 1]) ?? 1) || 0));
+      return;
+    }
+    if (assignmentOnly || DECLARATIONS.has(commandName)) {
+      for (const word of words.slice(assignmentOnly ? prefixEnd : effectiveIndex + 1)) {
+        const assignment = assignmentInfo(word);
+        const name = assignment?.name ?? staticWordText(word);
+        if (call !== null && commandName === 'local') call.locals.push([name, this.values.get(name)]);
+        if (assignment === null) continue;
+        if (word.arrayAssignment === true || assignment.subscript !== null) {
+          this.values.delete(name);
+          continue;
         }
-        cursor = match.index + match[0].length;
+        const before = assignment.appends ? this.known(name, item, call) ?? [unknownText(this.taintOf(name, item), name)] : [];
+        const value = { pieces: joined([...before, ...this.textOf(assignmentValueWord(word, assignment).parts, item, call)], name), conditions };
+        const others = (this.values.get(name) ?? []).filter((earlier) => !covers(value, earlier));
+        if (!chargeAnalysisWork(context, others.length + 1)) return;
+        this.values.set(name, [...others, value]);
       }
-      if (cursor < piece.text.length) output.push({ text: piece.text.slice(cursor), taint: null });
+      return;
     }
-    if (argIndex === startArg) break;
-  } while (argIndex < argPiecesList.length && budget.remaining > 0);
-
-  return output;
-}
-
-function commandBaseName(word) {
-  if (word === undefined || word === null || word.type !== 'word') return null;
-  if (!word.parts.every((part) => part.kind === 'literal')) return null;
-  const text = word.parts.map((part) => part.text).join('');
-  return text.split('/').pop();
-}
-
-function dropFdPrefix(words, operatorToken) {
-  const last = words[words.length - 1];
-  if (last === undefined || last.end !== operatorToken.start) return null;
-  if (last.parts.every((part) => part.kind === 'literal')) {
-    const text = last.parts.map((p) => p.text).join('');
-    if (/^[0-9]+$/.test(text)) {
-      words.pop();
-      return text;
-    }
-  }
-  return null;
-}
-
-function isStdoutWriteRedir(redir) {
-  // `<>` alone opens stdin for read/write; only `1<>` writes to stdout.
-  if (redir.operator === '<>') return redir.fd === '1' && isGithubOutputTarget(redir.word);
-  return OUTPUT_WRITE_REDIRS.has(redir.operator) && (redir.fd === null || redir.fd === '1') && isGithubOutputTarget(redir.word);
-}
-
-const COMPOUND_OPENERS = new Set(['if', 'for', 'while', 'until', 'select', 'case']);
-const COMPOUND_CLOSERS = new Set(['fi', 'done', 'esac']);
-
-function isStaticWord(word, set) {
-  if (word === undefined || word === null || word.type !== 'word') return false;
-  if (word.hadQuote || word.hadEscape) return false;
-  if (!word.parts.every((part) => part.kind === 'literal')) return false;
-  return set.has(word.parts.map((part) => part.text).join(''));
-}
-
-function parseStepScript(step, diagnostics) {
-  if (step.run === null || step.duplicateRun || step.duplicateEnv) return null;
-  if (!GITHUB_OUTPUT_RE.test(step.run.text)) return null;
-  const { shell, reader, explicit } = shellScope(step);
-  if (reader !== 'posix') return null;
-
-  const expressions = findExpressions(step.run.text);
-  const mask = maskExpressions(step.run.text, expressions);
-  const lexMasked = maskHeredocBodiesForOutputs(mask.masked);
-  const shellName = shell ?? (explicit || step.inContainer ? 'sh' : 'bash');
-  const lexBudget = { remaining: MAX_SHELL_BUDGET };
-  const tokens = lexShell(lexMasked, 0, 0, diagnostics, lexBudget, { doubleBrackets: DOUBLE_BRACKET_SHELLS.has(shellName) });
-
-  const commands = [];
-  let current = { words: [], redirs: [], conditional: false };
-  let pendingRedir = null;
-  let nextConditional = false;
-  let compoundDepth = 0;
-
-  function finishCommand(separator) {
-    if (current.words.length > 0 || current.redirs.length > 0) {
-      let opened = 0;
-      let closed = 0;
-      for (const word of current.words) {
-        if (isStaticWord(word, COMPOUND_OPENERS)) opened += 1;
-        else if (isStaticWord(word, COMPOUND_CLOSERS)) closed += 1;
-        else if (!isStaticWord(word, RESERVED_PREFIXES)) break;
-      }
-      if (closed > 0) compoundDepth = Math.max(0, compoundDepth - closed);
-      current.conditional = nextConditional || compoundDepth > 0 || opened > 0;
-      commands.push(current);
-      if (opened > 0) compoundDepth += opened;
-    }
-    nextConditional = separator !== null && CONDITIONAL_SEPARATORS.has(separator);
-    current = { words: [], redirs: [], conditional: nextConditional };
-    pendingRedir = null;
+    // Any other way to change a name is followed by the shell reader alone.
+    if (commandName === 'eval' || commandName === 'source' || commandName === '.') this.values.clear();
+    const isLoop = /^(?:for|select)$/.test(staticWordText(words[prefixEnd - 1]) ?? '');
+    if (isLoop || NAME_READERS.has(commandName)) for (const word of words) this.values.delete(staticWordText(word));
   }
 
-  for (const token of tokens) {
-    if (token.type === 'operator' && REDIRECTION_OPERATORS.has(token.operator)) {
-      const fd = dropFdPrefix(current.words, token);
-      pendingRedir = { operator: token.operator, fd };
-      continue;
+  /** What a command prints, as segments with the conditions for it and the place of the command. */
+  printed(item, call, conditions) {
+    const { command, words, context, state } = item;
+    const { candidates, identityCertain } = command.classification;
+    if (candidates.length === 0) return [];
+    const [candidate] = candidates;
+    const start = words[candidate.effectiveIndex].start;
+    const { exits } = this;
+    const segment = (pieces) => [{ pieces: joined(pieces), conditions, exits, start }];
+    // Text from an earlier command that this one prints.
+    const again = (segments, own = conditions) => segments.map((given) => ({ ...given, conditions: [...new Set([...given.conditions, ...own])], exits, start: given.start ?? start }));
+    if (candidates.length > 1 || identityCertain !== true) return segment([unknownText(), '\n']);
+    const args = words.slice(candidate.effectiveIndex + 1);
+    if (context.functionNames.has(candidate.commandName)) return this.called(candidate.commandName, args, item, conditions, call);
+    if (candidate.commandName === 'echo') return segment(this.echoed(args, item, call));
+    if (candidate.commandName === 'printf') return /^-v/.test(staticWordText(args[0]) ?? '') ? [] : segment(this.formatted(args, item, call));
+
+    const kind = commandOutputKind(command, words, context, new Map(), state);
+    if (kind === 'plain') return segment([unknownText(), '\n']);
+    if (candidate.baseName === 'tee' || (candidate.baseName === 'cat' && catCopiesStdin(words, candidate.effectiveIndex))) return again(this.input(item, call));
+    const fromFiles = kind === 'input' ? args.filter((word) => !(staticWordText(word) ?? '').startsWith('-')).map((word) => this.files.get(this.fileName(fileKey(word)))) : [];
+    if (candidate.baseName === 'cat' && fromFiles.length > 0 && fromFiles.every((text) => text !== undefined)) return again(fromFiles.flat());
+
+    if (leavesSafeText(command, words)) return segment([unknownText(), '\n']);
+    const fromArguments = arriving(strongestUse(args.flatMap((word) => word.parts), this.view(item, call), context, 0).found);
+    // A filter can leave lines out, but those that stay keep their key.
+    if (FILTERS.has(candidate.baseName) && fromArguments.length === 0) {
+      const lines = [...this.input(item, call), ...fromFiles.flatMap((text) => text ?? [])];
+      if (lines.length > 0) return again(lines, [...conditions, command]);
     }
-    if (token.type === 'word') {
-      if (pendingRedir !== null) {
-        current.redirs.push({ operator: pendingRedir.operator, fd: pendingRedir.fd, word: token });
-        pendingRedir = null;
-      } else {
-        current.words.push(token);
-      }
-      continue;
-    }
-    if (token.type === 'operator' && COMMAND_SEPARATORS.has(token.operator)) {
-      finishCommand(token.operator);
-    }
+    if (kind !== 'input' && !printsItsText(command)) return segment([unknownText(), '\n']);
+    return segment([unknownText([...fromArguments, ...arriving(fileInputUse(command, words, state, context)), ...sourcesIn(this.input(item, call).flatMap(({ pieces }) => pieces))]), '\n']);
   }
-  finishCommand(null);
 
-  return { mask, commands };
-}
+  /** The text on the standard input of a command. */
+  input(item, call) {
+    const { command, context, inputUse } = item;
+    let found = command.pipedFrom === null ? null : this.piped;
+    for (const [index, { type, token, word, operator }] of command.entries()) {
+      if (type === 'redirection-operator' && redirectionFdBefore(command, index) === 0) {
+        const heredoc = context.heredocsByOperator.get(token.start);
+        if (heredoc !== undefined) found = [{ pieces: this.heredocText(heredoc, item, call), conditions: [] }];
+      }
+      if (type !== 'redirection-target' || operator !== '<') continue;
+      if (isHereStringTarget(command, index, command[index])) found = [{ pieces: [...this.textOf(word.parts, item, call), '\n'], conditions: [] }];
+      else if (redirectionFdBefore(command, index - 1) === 0) found = this.files.get(this.fileName(fileKey(word))) ?? null;
+    }
+    return found ?? [{ pieces: [unknownText(arriving(inputUse)), '\n'], conditions: [] }];
+  }
 
-function collectStepOutputWrites(step, parsedScript, stepId, initialTaint, resolveExpr, budget, diagnostics) {
-  const writes = [];
-  if (parsedScript === null) return writes;
-  const { mask, commands } = parsedScript;
+  heredocText({ bodyStart, contentEnd, parts, expands, stripTabs }, item, call) {
+    const { script } = item.context;
+    const result = [];
+    let cursor = bodyStart;
+    const addFixed = (end) => {
+      let text = script.slice(cursor, end);
+      if (stripTabs) text = text.replace(/(?<=\n)\t+/g, '').replace(/^\t+/, (tabs) => (cursor === bodyStart ? '' : tabs));
+      result.push(...this.pieces(expands ? text.replace(/\\(?:\n|([$`\\]))/g, '$1') : text));
+    };
+    for (const part of parts) {
+      // The word in ${NAME:-word} stands inside the part before it.
+      if (part.start > cursor) addFixed(part.start);
+      result.push(...this.textOf([part], item, call));
+      cursor = Math.max(cursor, part.end);
+    }
+    addFixed(contentEnd);
+    return joined(result);
+  }
 
-  const exprCache = new Map();
-  const exprTaint = (found) => {
-    if (exprCache.has(found)) return exprCache.get(found);
-    const resolved = resolveExpr(found);
-    let taint = null;
-    if (resolved !== null) {
-      const pos = sourcePositionAt(step.run.source, found.start);
-      taint = resolved.record !== null
-        ? {
-          kind: 'output-ref',
-          prev: resolved.record,
-          refLabel: resolved.refLabel,
-          line: pos.line,
-          column: pos.column,
-          multiline: resolved.record.multiline,
+  echoed(args, item, call) {
+    let readsEscapes = !item.context.bashArrays;
+    let end = '\n';
+    let first = 0;
+    for (; /^-[neE]+$/.test(staticWordText(args[first]) ?? ''); first += 1) {
+      const option = staticWordText(args[first]);
+      if (option.includes('n')) end = '';
+      if (/[eE]/.test(option)) readsEscapes = option.lastIndexOf('e') > option.lastIndexOf('E');
+    }
+    const pieces = args.slice(first).flatMap((word, index) => [index > 0 ? ' ' : '', ...this.textOf(word.parts, item, call, true)]);
+    return [...(readsEscapes ? pieces.map((piece) => (typeof piece === 'string' ? readEscapes(piece) : piece)) : pieces), end];
+  }
+
+  formatted(args, item, call) {
+    const [format, ...values] = (staticWordText(args[0]) === '--' ? args.slice(1) : args).map((word) => this.textOf(word.parts, item, call, true));
+    const result = [];
+    let next = 0;
+    let before;
+    // The format is used again for the values that are left.
+    do {
+      before = next;
+      for (const piece of format ?? []) {
+        if (typeof piece !== 'string') {
+          result.push(piece);
+          continue;
         }
-        : {
-          kind: 'expr',
-          text: found.text.replace(/\s+/g, ' ').trim(),
-          line: pos.line,
-          column: pos.column,
-          multiline: resolved.multiline === true,
-        };
-    }
-    exprCache.set(found, taint);
-    return taint;
-  };
-
-  const localVars = new Map(initialTaint);
-
-  for (const command of commands) {
-    if (!spend(budget)) {
-      noteOutputLimit(diagnostics, budget);
-      break;
-    }
-    let idx = 0;
-    while (idx < command.words.length && isStaticWord(command.words[idx], RESERVED_PREFIXES)) idx += 1;
-    const inlineAssignments = [];
-    while (idx < command.words.length) {
-      const info = parseAssignmentWord(command.words[idx]);
-      if (info === null) break;
-      inlineAssignments.push({ word: command.words[idx], info });
-      idx += 1;
-    }
-    if (idx >= command.words.length) {
-      for (const { word, info } of inlineAssignments) {
-        const taint = firstTaintOfPieces(valuePiecesOfAssignment(word, info, localVars, mask, exprTaint, budget));
-        if (taint !== null) localVars.set(info.name, taint);
-        else if (!info.appends && !command.conditional) localVars.delete(info.name);
-      }
-      continue;
-    }
-
-    let name = commandBaseName(command.words[idx]);
-    if (name === 'command') {
-      idx += 1;
-      while (idx < command.words.length && command.words[idx].parts.every((p) => p.kind === 'literal') && command.words[idx].parts.map((p) => p.text).join('').startsWith('-')) {
-        idx += 1;
-      }
-      name = commandBaseName(command.words[idx]);
-    }
-
-    if (name !== null && ASSIGNMENT_BUILTINS.has(name)) {
-      for (let argIdx = idx + 1; argIdx < command.words.length; argIdx += 1) {
-        const info = parseAssignmentWord(command.words[argIdx]);
-        if (info === null) continue;
-        const taint = firstTaintOfPieces(valuePiecesOfAssignment(command.words[argIdx], info, localVars, mask, exprTaint, budget));
-        if (taint !== null) localVars.set(info.name, taint);
-        else if (!info.appends && !command.conditional) localVars.delete(info.name);
-      }
-      continue;
-    }
-
-    const writesGithubOutput = command.redirs.some(isStdoutWriteRedir);
-    if (!writesGithubOutput) continue;
-
-    // Inline assignments only apply for this single command.
-    const cmdVars = inlineAssignments.length === 0 ? localVars : new Map(localVars);
-    for (const { word, info } of inlineAssignments) {
-      const taint = firstTaintOfPieces(valuePiecesOfAssignment(word, info, cmdVars, mask, exprTaint, budget));
-      if (taint !== null) cmdVars.set(info.name, taint);
-      else if (!info.appends) cmdVars.delete(info.name);
-    }
-
-    const args = command.words.slice(idx + 1);
-    let parsedList = [];
-    if (name === 'echo') {
-      let argIdx = 0;
-      while (argIdx < args.length && args[argIdx].parts.every((p) => p.kind === 'literal') && ECHO_FLAGS.has(args[argIdx].parts.map((p) => p.text).join(''))) {
-        argIdx += 1;
-      }
-      const pieces = [];
-      for (let pos = argIdx; pos < args.length; pos += 1) {
-        if (pos > argIdx) pieces.push({ text: ' ', taint: null });
-        pieces.push(...wordPieces(args[pos], cmdVars, mask, exprTaint, budget));
-      }
-      parsedList = extractAllKeyAndValueTaints(pieces);
-    } else if (name === 'printf') {
-      let argIdx = 0;
-      if (argIdx < args.length && args[argIdx].parts.every((p) => p.kind === 'literal') && args[argIdx].parts.map((p) => p.text).join('') === '--') {
-        argIdx += 1;
-      }
-      if (argIdx < args.length) {
-        const formatPieces = wordPieces(args[argIdx], cmdVars, mask, exprTaint, budget);
-        const argPiecesList = args.slice(argIdx + 1).map((word) => wordPieces(word, cmdVars, mask, exprTaint, budget));
-        parsedList = extractAllKeyAndValueTaints(expandPrintfPieces(formatPieces, argPiecesList, budget));
-      }
-    }
-
-    if (parsedList.length === 0) continue;
-    const origOffset = mask.toOriginal(command.words[idx].start);
-    const pos = sourcePositionAt(step.run.source, origOffset);
-    const truncated = command.redirs.some((redir) => redir.operator === '>' && (redir.fd === null || redir.fd === '1') && isGithubOutputTarget(redir.word));
-    for (const parsed of parsedList) {
-      writes.push({
-        stepId,
-        outputName: parsed.key,
-        lowerName: parsed.key.toLowerCase(),
-        line: pos.line,
-        column: pos.column,
-        taint: parsed.taint,
-        conditional: command.conditional,
-        truncated,
-      });
-    }
-  }
-
-  return writes;
-}
-
-function readNeeds(node, budget) {
-  const needs = new Set();
-  for (const entry of mapEntries(node, 'needs')) {
-    if (!spend(budget)) return needs;
-    const value = resolveNode(entry.value);
-    if (value === null) continue;
-    if (value.kind === 'scalar') {
-      const text = value.value.trim().toLowerCase();
-      if (text !== '') needs.add(text);
-    } else if (value.kind === 'seq') {
-      for (const item of value.items) {
-        if (!spend(budget)) return needs;
-        const scalar = scalarNode(item);
-        const text = scalar?.value.trim().toLowerCase() ?? '';
-        if (text !== '') needs.add(text);
-      }
-    }
-  }
-  return needs;
-}
-
-function readJobOutputs(yaml, node, budget) {
-  const outputs = [];
-  for (const entry of mapEntries(node, 'outputs')) {
-    if (!spend(budget)) return outputs;
-    const map = resolveNode(entry.value);
-    if (map === null || map.kind !== 'map') continue;
-    for (const outputEntry of map.entries) {
-      if (!spend(budget)) return outputs;
-      const key = scalarNode(outputEntry.key);
-      const value = scalarNode(outputEntry.value);
-      if (key === null || key.value === '' || value === null) continue;
-      const pos = yaml.position(outputEntry.key.start);
-      outputs.push({
-        name: key.value,
-        lowerName: key.value.toLowerCase(),
-        value: value.value,
-        node: value,
-        line: pos.line,
-        column: pos.column,
-      });
-    }
-  }
-  return outputs;
-}
-
-/**
- * Pair model.steps with their YAML step id, job needs and job outputs by
- * walking model.yaml in the same order workflow-steps.mjs uses.
- */
-function readJobsStructure(model, budget, diagnostics) {
-  const { yaml } = model;
-  const jobs = [];
-  const seenJobMaps = new Set();
-  let stepCursor = 0;
-
-  function takeSteps(entries) {
-    const paired = [];
-    for (const entry of entries) {
-      if (!spend(budget)) {
-        noteOutputLimit(diagnostics, budget);
-        return paired;
-      }
-      const list = resolveNode(entry.value);
-      if (list === null || list.kind !== 'seq') continue;
-      for (const item of list.items) {
-        if (!spend(budget)) {
-          noteOutputLimit(diagnostics, budget);
-          return paired;
-        }
-        const stepMap = resolveNode(item);
-        if (stepMap === null || stepMap.kind !== 'map') continue;
-        const modelStep = model.steps[stepCursor];
-        if (modelStep === undefined) break;
-        const itemLine = yaml.position(item.start).line;
-        if (modelStep.startLine !== itemLine) continue;
-        stepCursor += 1;
-        const idEntries = mapEntries(stepMap, 'id');
-        const idNode = idEntries.length === 0 ? null : scalarNode(idEntries[idEntries.length - 1].value);
-        const stepId = idNode === null ? null : idNode.value.trim();
-        paired.push({
-          model: modelStep,
-          id: stepId === '' ? null : stepId,
-          lowerId: stepId === null || stepId === '' ? null : stepId.toLowerCase(),
-        });
-      }
-    }
-    return paired;
-  }
-
-  for (const root of [...yaml.documents, ...yaml.strays]) {
-    if (root.kind !== 'map') continue;
-    for (const jobsEntry of mapEntries(root, 'jobs')) {
-      if (!spend(budget)) {
-        noteOutputLimit(diagnostics, budget);
-        return jobs;
-      }
-      const jobsNode = resolveNode(jobsEntry.value);
-      if (jobsNode === null || jobsNode.kind !== 'map' || seenJobMaps.has(jobsNode)) continue;
-      seenJobMaps.add(jobsNode);
-      for (const jobEntry of jobsNode.entries) {
-        if (!spend(budget)) {
-          noteOutputLimit(diagnostics, budget);
-          return jobs;
-        }
-        const jobName = scalarNode(jobEntry.key)?.value ?? '';
-        const jobBody = resolveNode(jobEntry.value);
-        if (jobBody === null || jobBody.kind !== 'map') continue;
-        jobs.push({
-          name: jobName,
-          lowerId: jobName.toLowerCase(),
-          needs: readNeeds(jobBody, budget),
-          outputs: readJobOutputs(yaml, jobBody, budget),
-          steps: takeSteps(mapEntries(jobBody, 'steps')),
-        });
-      }
-    }
-    for (const runs of mapEntries(root, 'runs')) {
-      const steps = takeSteps(mapEntries(runs.value, 'steps'));
-      if (steps.length > 0) jobs.push({ name: '', lowerId: '', needs: new Set(), outputs: [], steps });
-    }
-    const rootSteps = takeSteps(mapEntries(root, 'steps'));
-    if (rootSteps.length > 0) jobs.push({ name: '', lowerId: '', needs: new Set(), outputs: [], steps: rootSteps });
-  }
-
-  return jobs;
-}
-
-/**
- * Walk a taint record chain backwards and return deduplicated related evidence
- * in chronological order (origin -> writes -> job outputs).
- */
-export function buildOutputEvidence(record, filePath) {
-  const chain = [];
-  const visited = new Set();
-  let current = record;
-  let hops = 0;
-
-  while (current !== null && current !== undefined && hops < MAX_EVIDENCE_LINKS) {
-    if (visited.has(current)) break;
-    visited.add(current);
-    hops += 1;
-
-    if (current.kind === 'job-output') {
-      chain.push({
-        file: filePath,
-        line: current.line,
-        column: current.column,
-        message: `job output "${current.jobId}.${current.outputName}" forwarding evidence`,
-        kind: 'actions/job-output',
-      });
-      current = current.source;
-    } else if (current.kind === 'step-output') {
-      chain.push({
-        file: filePath,
-        line: current.writeLine,
-        column: current.writeColumn,
-        message: `step output "${current.outputName}" written to GITHUB_OUTPUT`,
-        kind: 'actions/output-write',
-      });
-      current = current.source;
-    } else if (current.kind === 'env-from-output') {
-      chain.push({
-        file: filePath,
-        line: current.line,
-        column: current.column,
-        message: 'step env assignment evidence',
-        kind: 'actions/env-assignment',
-      });
-      current = current.prev;
-    } else if (current.kind === 'output-ref') {
-      current = current.prev;
-    } else if (current.kind === 'env') {
-      chain.push({
-        file: filePath,
-        line: current.line,
-        column: current.column,
-        message: 'step env assignment evidence',
-        kind: 'actions/env-assignment',
-      });
-      break;
-    } else if (current.kind === 'expr') {
-      chain.push({
-        file: filePath,
-        line: current.line,
-        column: current.column,
-        message: 'untrusted expression input evidence',
-        kind: 'actions/untrusted-input',
-      });
-      break;
-    } else {
-      break;
-    }
-  }
-
-  chain.reverse();
-  const seen = new Set();
-  return chain.filter((entry) => {
-    const key = `${entry.kind}|${entry.line}|${entry.column}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-}
-
-function resolveEnvOutputTaint(step, stepOutputs, jobOutputs, allowedNeeds, budget) {
-  const envOutputTaint = new Map();
-  const envOutputList = [];
-  const seen = new Set();
-  const emptyEnv = new Map();
-  for (const entry of step.env) {
-    const lowerName = entry.name.toLowerCase();
-    if (seen.has(lowerName)) continue;
-    seen.add(lowerName);
-    if (step.scope.get(lowerName)?.untrusted) continue;
-    const refs = findExpressions(entry.value);
-    for (const found of refs) {
-      // A step env block cannot read sibling keys from the same mapping.
-      const resolved = resolveOutputTaint(found.text, step.scope, stepOutputs, jobOutputs, allowedNeeds, emptyEnv, budget);
-      if (resolved !== null && resolved.record !== null) {
-        const record = {
-          kind: 'env-from-output',
-          name: entry.name,
-          line: entry.line,
-          column: entry.column,
-          prev: resolved.record,
-          refLabel: resolved.refLabel,
-          multiline: resolved.record.multiline,
-        };
-        envOutputTaint.set(lowerName, record);
-        envOutputList.push({ entry, record });
-        break;
-      }
-    }
-  }
-  return { envOutputTaint, envOutputList };
-}
-
-function stepInitialShellTaint(step, envOutputTaint) {
-  const initial = new Map();
-  for (const entry of step.env) {
-    const lowerName = entry.name.toLowerCase();
-    if (initial.has(entry.name)) continue;
-    if (step.scope.get(lowerName)?.untrusted) {
-      const desc = findExpressions(entry.value).map((found) => describeExpression(found.text, step.scope));
-      initial.set(entry.name, {
-        kind: 'env',
-        name: entry.name,
-        line: entry.line,
-        column: entry.column,
-        multiline: desc.some((item) => item.multiline),
-      });
-    } else if (envOutputTaint.has(lowerName)) {
-      initial.set(entry.name, envOutputTaint.get(lowerName));
-    }
-  }
-  return initial;
-}
-
-function analyzeJobSteps(job, jobOutputs, parsedScripts, budget, diagnostics, recordStep) {
-  const stepOutputs = new Map();
-  let stepOutputCount = 0;
-  for (const paired of job.steps) {
-    const step = paired.model;
-    const { envOutputTaint, envOutputList } = resolveEnvOutputTaint(step, stepOutputs, jobOutputs, job.needs, budget);
-    if (recordStep !== null) recordStep(paired, stepOutputs, envOutputTaint, envOutputList);
-
-    if (paired.lowerId === null) continue;
-    let parsedScript = parsedScripts.get(step);
-    if (parsedScript === undefined) {
-      parsedScript = parseStepScript(step, diagnostics);
-      parsedScripts.set(step, parsedScript);
-    }
-    if (parsedScript === null) continue;
-    const initialTaint = stepInitialShellTaint(step, envOutputTaint);
-    const writes = collectStepOutputWrites(
-      step,
-      parsedScript,
-      paired.id,
-      initialTaint,
-      (found) => resolveOutputTaint(found.text, step.scope, stepOutputs, jobOutputs, job.needs, envOutputTaint, budget),
-      budget,
-      diagnostics,
-    );
-    if (writes.length === 0) continue;
-
-    let map = stepOutputs.get(paired.lowerId);
-    if (map === undefined) {
-      map = new Map();
-      stepOutputs.set(paired.lowerId, map);
-    }
-    for (const write of writes) {
-      if (write.taint === null) {
-        if (write.truncated && !write.conditional) map.delete(write.lowerName);
-        continue;
-      }
-      if (!map.has(write.lowerName)) {
-        if (stepOutputCount >= MAX_TAINTED_OUTPUTS) {
-          noteOutputLimit(diagnostics, budget);
-          break;
-        }
-        stepOutputCount += 1;
-      }
-      map.set(write.lowerName, {
-        kind: 'step-output',
-        stepId: write.stepId,
-        outputName: write.outputName,
-        writeLine: write.line,
-        writeColumn: write.column,
-        source: write.taint,
-        multiline: write.taint.multiline === true,
-      });
-    }
-  }
-  return stepOutputs;
-}
-
-/**
- * Analyze step and job outputs for a workflow model.
- *
- * Uses bounded monotone fixed-point iteration so circular `needs` graphs
- * terminate deterministically in at most MAX_PROPAGATION_PASSES passes.
- */
-export function analyzeWorkflowOutputs(model, filePath) {
-  const diagnostics = [];
-  const budget = { remaining: MAX_OUTPUT_WORK, truncated: false };
-  const parsedScripts = new WeakMap();
-  let jobOutputCount = 0;
-  const jobs = readJobsStructure(model, budget, diagnostics);
-  const jobOutputs = new Map();
-  const hasAnyJobOutputs = jobs.some((job) => job.outputs.length > 0 && job.lowerId !== '');
-  const maxPasses = hasAnyJobOutputs ? Math.min(jobs.length + 1, MAX_PROPAGATION_PASSES) : 0;
-
-  for (let pass = 0; pass < maxPasses; pass += 1) {
-    let changed = false;
-    for (const job of jobs) {
-      if (!spend(budget)) {
-        noteOutputLimit(diagnostics, budget);
-        break;
-      }
-      const stepOutputs = analyzeJobSteps(job, jobOutputs, parsedScripts, budget, diagnostics, null);
-      if (job.lowerId === '' || job.outputs.length === 0) continue;
-
-      let outMap = jobOutputs.get(job.lowerId);
-      for (const output of job.outputs) {
-        if (outMap?.has(output.lowerName)) continue;
-        for (const found of findExpressions(output.value)) {
-          const resolved = resolveOutputTaint(found.text, model.scope, stepOutputs, jobOutputs, job.needs, new Map(), budget);
-          if (resolved === null) continue;
-          if (jobOutputCount >= MAX_TAINTED_OUTPUTS) {
-            noteOutputLimit(diagnostics, budget);
-            break;
+        let cursor = 0;
+        for (const { 0: conversion, 1: width, 2: precision, 3: letter, index } of piece.matchAll(PRINTF_RE)) {
+          result.push(readEscapes(piece.slice(cursor, index)));
+          cursor = index + conversion.length;
+          if (conversion === '%%') {
+            result.push('%');
+            continue;
           }
-          if (outMap === undefined) {
-            outMap = new Map();
-            jobOutputs.set(job.lowerId, outMap);
-          }
-          const source = resolved.record !== null
-            ? resolved.record
-            : {
-              kind: 'expr',
-              text: found.text.replace(/\s+/g, ' ').trim(),
-              line: model.yaml.position(scalarOffset(output.node, found.start)).line,
-              column: model.yaml.position(scalarOffset(output.node, found.start)).column,
-              multiline: resolved.multiline === true,
-            };
-          outMap.set(output.lowerName, {
-            kind: 'job-output',
-            jobId: job.name,
-            outputName: output.name,
-            line: output.line,
-            column: output.column,
-            source,
-            multiline: source.multiline === true,
-          });
-          jobOutputCount += 1;
-          changed = true;
-          break;
+          next += (width === '*') + (precision === '*');
+          const value = values[next] ?? [];
+          next += 1;
+          // The other conversions print a number or a single character.
+          if (letter === 's' || letter === 'q') result.push(...value);
+          else if (letter === 'b') result.push(...value.map((given) => (typeof given === 'string' ? readEscapes(given) : given)));
+          else result.push(unknownText());
         }
+        result.push(readEscapes(piece.slice(cursor)));
       }
-    }
-    if (!changed || budget.truncated) break;
-    if (pass === maxPasses - 1 && hasAnyJobOutputs) {
-      noteOutputLimit(diagnostics, budget);
-    }
+    } while (next > before && next < values.length && chargeAnalysisWork(item.context, format.length) && result.length <= MAX_PIECES);
+    return result;
   }
 
-  // Final pass with converged jobOutputs collects consumer env taint and direct
-  // run: output interpolation findings.
-  const envTaintByStep = new WeakMap();
-  const runFindings = [];
-  const seenRunOffsets = new Set();
+  /** Run a function of the script with these arguments. */
+  called(name, args, item, conditions, outer) {
+    const items = this.functions.get(name)?.items;
+    if (items === undefined || this.calls.filter((active) => active === name).length >= MAX_ROUNDS) return [];
+    if (this.calls.length >= MAX_CALLS) this.isCut = true;
+    if (this.isCut || !chargeAnalysisWork(item.context, items.length + this.calls.length)) return [];
+    const call = {
+      conditions, printed: [], locals: [], loops: [], args: new Map(), list: [],
+      setArguments(list) {
+        const all = list.flatMap((pieces, index) => (index === 0 ? pieces : [' ', ...pieces]));
+        this.list = list;
+        this.args = new Map([...list.slice(0, 9).map((pieces, index) => [String(index + 1), pieces]), ['@', all], ['*', all]]);
+      },
+    };
+    call.setArguments(args.map((word) => this.textOf(word.parts, item, outer)));
+    const { piped } = this;
+    this.calls.push(name);
+    for (const inner of items) this.read({ ...inner, state: item.state }, call);
+    this.calls.pop();
+    this.piped = piped;
+    for (const [local, value] of call.locals.reverse()) {
+      if (value === undefined) this.values.delete(local);
+      else this.values.set(local, value);
+    }
+    return call.printed;
+  }
 
-  for (const job of jobs) {
-    analyzeJobSteps(job, jobOutputs, parsedScripts, budget, diagnostics, (paired, stepOutputs, envOutputTaint, envOutputList) => {
-      const step = paired.model;
-      if (envOutputList.length > 0) envTaintByStep.set(step, envOutputList);
-      if (step.run === null || step.duplicateRun) return;
-      const expressions = findExpressions(step.run.text);
-      if (expressions.length === 0) return;
-      const lines = step.run.node.lines ?? scriptLines(step.run.text);
-      step.run.node.lines = lines;
-      let lineCursor = 0;
-
-      for (const found of expressions) {
-        while (lineCursor + 1 < lines.length && lines[lineCursor + 1].start <= found.start) lineCursor += 1;
-        // Skip direct untrusted expressions owned by actions/script-injection.
-        if (describeExpression(found.text, step.scope).untrusted) continue;
-        const refs = extractOutputRefs(found.text, budget);
-        let matched = null;
-        for (const ref of refs) {
-          if (ref.kind === 'step') {
-            const record = resolveWildcard(stepOutputs.get(ref.stepId), ref.outputName);
-            if (record !== null) {
-              matched = { record, label: `steps.${record.stepId}.outputs.${record.outputName}` };
-              break;
-            }
-          } else if (ref.kind === 'job' && job.needs.has(ref.jobId)) {
-            const record = resolveWildcard(jobOutputs.get(ref.jobId), ref.outputName);
-            if (record !== null) {
-              matched = { record, label: `needs.${record.jobId}.outputs.${record.outputName}` };
-              break;
-            }
-          } else if (ref.kind === 'env') {
-            const envRecord = resolveWildcard(envOutputTaint, ref.name);
-            if (envRecord !== null) {
-              matched = { record: envRecord, label: `env.${ref.name}` };
-              break;
-            }
-          }
-        }
-        if (matched === null) continue;
-        if (lines[lineCursor].comment && !matched.record.multiline) continue;
-        const offset = scalarOffset(step.run.node, found.start);
-        if (seenRunOffsets.has(offset)) continue;
-        seenRunOffsets.add(offset);
-        const startPos = model.yaml.position(offset);
-        const endPos = model.yaml.position(scalarOffset(step.run.node, found.end));
-        const related = buildOutputEvidence(matched.record, filePath);
-        related.push({
-          file: filePath,
-          line: startPos.line,
-          column: startPos.column,
-          message: `unsafe use of "${matched.label}" evidence`,
-          kind: 'actions/unsafe-use',
-        });
-        runFindings.push({
-          line: startPos.line,
-          column: startPos.column,
-          endLine: endPos.line,
-          endColumn: endPos.column,
-          message: `Untrusted output "${matched.label}" is interpolated directly into a shell script. Assign it to env: and use the quoted shell variable instead.`,
-          related,
-        });
+  /**
+   * The outputs with untrusted text, read the way the runner reads the file: lines
+   * with KEY=VALUE, and KEY<<END with the lines up to END. The last value counts,
+   * so a value from before only stays when the later write may not have run.
+   * @returns {{name: string, start: number, from: string[], unknown: boolean}[]}
+   */
+  outputs() {
+    const found = new Map();
+    const store = (key, value, { conditions, exits, start }) => {
+      const name = key.toLowerCase();
+      const write = { name: key, start, conditions, exits, from: sourcesIn(value), unknown: value.some((piece) => piece.from?.length === 0) };
+      found.set(name, [...(found.get(name) ?? []).filter((earlier) => !covers(write, earlier)), write]);
+    };
+    let block = null;
+    let line = [];
+    let place = null;
+    const endLine = () => {
+      const pieces = joined(line);
+      const [text] = pieces;
+      if (block !== null) {
+        if (place !== null) block.place = { ...block.place, conditions: [...new Set([...block.place.conditions, ...place.conditions])] };
+        if (isSameText(pieces, block.end)) {
+          store(block.key, block.value, block.place);
+          block = null;
+        } else block.value.push(...pieces);
+      } else if (typeof text === 'string') {
+        const sign = /=|<</.exec(text);
+        const value = sign === null ? [] : joined([text.slice(sign.index + sign[0].length), ...pieces.slice(1)]);
+        const key = text.slice(0, sign?.index ?? 0);
+        if (key !== '' && sign[0] === '=') store(key, value, place);
+        else if (key !== '' && value.length > 0) block = { key, end: value, value: [], place };
       }
+      line = [];
+      place = null;
+    };
+    for (const segment of this.files.get(OUTPUT_FILE) ?? []) {
+      for (const piece of segment.pieces) {
+        const lines = typeof piece === 'string' ? piece.split('\n') : [piece];
+        for (const [index, text] of lines.entries()) {
+          if (index > 0) endLine();
+          if (text === '') continue;
+          line.push(text);
+          place = place === null ? segment : { ...place, conditions: [...new Set([...place.conditions, ...segment.conditions])] };
+        }
+      }
+    }
+    if (line.length > 0) endLine();
+    return [...found.values()].flatMap((writes) => {
+      const last = writes.findLast(({ from }) => from.length > 0);
+      return last === undefined ? [] : [{ ...last, from: [...new Set([...last.from, ...writes.flatMap(({ from }) => from)])], unknown: writes.some(({ unknown }) => unknown) }];
     });
   }
+}
 
-  runFindings.sort((left, right) => left.line - right.line || left.column - right.column);
-  return {
-    diagnostics,
-    runFindings,
-    stepEnvTaint(step) {
-      return envTaintByStep.get(step) ?? [];
-    },
-  };
+const shorten = (text) => {
+  const line = text.replace(/\s+/g, ' ').trim();
+  return line.length > 70 ? `${line.slice(0, 70)}...` : line;
+};
+
+const withPlace = (places, place) => (place === null || places.length >= MAX_PLACES ? places : [...places, place]);
+
+/** Jobs behind the ones they need. GitHub runs no workflow with a circle, so its jobs come last. */
+function inOrder(flows) {
+  const waiting = new Map(flows.map((flow) => [flow, new Set(flow.needs)]));
+  const byName = new Map(flows.map((flow) => [flow.name.toLowerCase(), flow]));
+  const next = new Map();
+  for (const [flow, needs] of waiting) {
+    for (const name of needs) {
+      if (!byName.has(name)) needs.delete(name);
+      else next.set(name, [...(next.get(name) ?? []), flow]);
+    }
+  }
+  const ready = flows.filter((flow) => waiting.get(flow).size === 0);
+  for (const flow of ready) {
+    const name = flow.name.toLowerCase();
+    for (const later of next.get(name) ?? []) if (waiting.get(later).delete(name) && waiting.get(later).size === 0) ready.push(later);
+  }
+  return [...new Set([...ready, ...flows])];
+}
+
+/**
+ * Finds the output that a path such as `steps.meta.outputs.title` reads.
+ * Only the first `count` steps have run, so the outputs behind them are empty.
+ */
+function lookup(groups, count, [, id, what, name], isWhole) {
+  if (what !== undefined && what !== 'outputs') return undefined;
+  if (name === undefined && !isWhole) return undefined;
+  // toJSON(steps) and `steps.*.outputs.title` read every one of them.
+  const isAny = (text) => text === undefined || text === '*';
+  for (const group of isAny(id) ? groups.values() : [groups.get(id)]) {
+    if (group === undefined || group.place >= count) return undefined;
+    const record = isAny(name) ? group.outputs.values().next().value : group.outputs.get(name);
+    if (record !== undefined) return record;
+  }
+  return undefined;
+}
+
+/**
+ * Follow untrusted text through the outputs of a workflow or composite action.
+ *
+ * @param {object} model From readWorkflow.
+ * @param {{isClean: (value: object, scope: object) => boolean, shellOf: (step: object) => object, report: (code: string, message: string) => void}} options
+ * @returns {Map<object, object>} The scope of each step that can read such an output.
+ */
+export function followOutputs(model, { file, isClean, shellOf, report }) {
+  const scopes = new Map();
+  if (!model.steps.some(({ run }) => run !== null && OUTPUT_RE.test(run.text))) return scopes;
+  const needed = new Map();
+  let left = MAX_FOLLOWED_CHARACTERS;
+
+  /** What is known about one untrusted value, with the way it took so far. */
+  const sourceOf = (value, text, place, message, kind) => ({
+    ...joinSources([value]),
+    multiline: value.multiline,
+    root: value.origin?.root ?? shorten(text),
+    way: value.origin?.way,
+    related: withPlace(value.origin?.related ?? [], place === null ? null : { file, ...place, message, kind }),
+  });
+
+  function outputsOf(step, scope) {
+    const found = new Map();
+    if (step.id === null || step.run === null || step.duplicateRun || step.duplicateEnv || !OUTPUT_RE.test(step.run.text) || shellScope(step).reader !== 'posix') return found;
+    const sources = new Map();
+    for (const entry of step.env) {
+      const value = scope.get(entry.name.toLowerCase());
+      if (value?.untrusted !== true || isClean(value, scope)) continue;
+      const expression = entry.expressions.find(({ text }) => describeExpression(text, scope).prints);
+      sources.set(entry.name, sourceOf(value, expression?.text ?? entry.name, { line: entry.line, column: entry.column }, 'step env assignment evidence', 'actions/env-assignment'));
+    }
+    const { text } = step.run;
+    const marks = new Map();
+    let masked = '';
+    let cursor = 0;
+    const plain = (until) => text.slice(cursor, until).replace(MARKS_RE, (others) => '?'.repeat(others.length));
+    for (const [index, expression] of findExpressions(text).entries()) {
+      if (FIRST_MARK + index > LAST_MARK) break;
+      const value = describeExpression(expression.text, scope);
+      const mark = String.fromCharCode(FIRST_MARK + index);
+      const source = value.prints && !isClean(value, scope) ? `expression ${index}` : undefined;
+      if (source !== undefined) {
+        const place = value.origin === undefined ? sourcePositionAt(step.run.source, expression.start) : null;
+        sources.set(source, sourceOf(value, expression.text, place, 'untrusted expression input evidence', 'actions/untrusted-input'));
+      }
+      marks.set(mark, { source, text: expression.text.trim() });
+      masked += plain(expression.start) + mark.repeat(expression.end - expression.start);
+      cursor = expression.end;
+    }
+    masked += plain(undefined);
+    if (sources.size === 0) return found;
+    left -= text.length;
+    if (left < 0) {
+      report('workflow-output-work-limit', 'the scripts that write step outputs are too long together; the outputs of later steps were not followed');
+      return found;
+    }
+
+    const reader = new OutputReader(marks);
+    const names = [...sources.keys()].filter((name) => !name.startsWith('expression ')).map((name) => ({ name, sourceEnv: name }));
+    const { diagnostics } = analyzeShellTaint(masked, names, { ...shellOf(step), outputs: reader });
+    for (const { code, message } of diagnostics) report(code, message);
+    if (reader.isCut) report('workflow-output-work-limit', 'functions in a script that writes step outputs are too deep; some of its outputs were not followed');
+    for (const { name, start, from, unknown } of reader.outputs()) {
+      const values = from.map((source) => sources.get(source));
+      const place = sourcePositionAt(step.run.source, start);
+      const record = {
+        ...joinSources([...values, { outsider: false, unknown }]),
+        untrusted: true,
+        multiline: values.some((value) => value.multiline),
+        label: `steps.${step.id}.outputs.${name}`,
+        root: values[0].root,
+        way: values[0].way ?? `line ${place.line} writes to GITHUB_OUTPUT`,
+        related: withPlace(values[0].related, { file, ...place, message: `step output "${name}" written to GITHUB_OUTPUT`, kind: 'actions/output-write' }),
+      };
+      found.set(name.toLowerCase(), { ...record, origin: record });
+    }
+    return found;
+  }
+
+  for (const flow of inOrder(model.flows)) {
+    const steps = new Map();
+    const needs = new Map(flow.needs.filter((name) => needed.has(name)).map((name) => [name, needed.get(name)]));
+    const withKnown = (parent) => {
+      if (steps.size === 0 && needs.size === 0) return parent;
+      const { size } = steps;
+      return withOutputs(parent, (path, isWhole) => (path[0] === 'steps' ? lookup(steps, size, path, isWhole) : lookup(needs, 1, path, isWhole)));
+    };
+    for (const step of flow.steps) {
+      let { scope } = step;
+      const parent = withKnown(step.env.length === 0 ? scope : scope.parent);
+      if (parent.outputs !== undefined) {
+        scope = nestScope(parent, step.env);
+        scopes.set(step, scope);
+      }
+      const found = outputsOf(step, scope);
+      if (found.size > 0 && !steps.has(step.id)) steps.set(step.id, { outputs: found, place: steps.size });
+    }
+    const scope = withKnown(flow.scope);
+    const outputs = new Map();
+    for (const { name, value, line, column, expressions } of flow.outputs) {
+      for (const { text } of value.includes('${{') ? expressions : []) {
+        const described = describeExpression(text, scope);
+        if (!described.prints || isClean(described, scope)) continue;
+        const record = {
+          ...sourceOf(described, text, { line, column }, `job output "${flow.name}.${name}" forwarding evidence`, 'actions/job-output'),
+          untrusted: true,
+          label: `needs.${flow.name}.outputs.${name}`,
+        };
+        record.way ??= `line ${line} makes an output of the job`;
+        outputs.set(name.toLowerCase(), { ...record, origin: record });
+        break;
+      }
+    }
+    if (outputs.size > 0) needed.set(flow.name.toLowerCase(), { outputs, place: 0 });
+  }
+  return scopes;
 }

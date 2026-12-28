@@ -310,13 +310,13 @@ test('actions/expression-dataflow terminates cleanly on circular needs graphs', 
     '',
   ].join('\n');
 
+  // GitHub does not run a workflow with such a circle.
   const taintedResult = await scanTree(t, { [WORKFLOW]: taintedCycle });
-  const findings = byRule(taintedResult, RULE);
-  assert.equal(findings.length, 1);
-  assert.equal(findings[0].line, 14);
+  assert.equal(byRule(taintedResult, RULE).length, 0);
+  assert.equal(taintedResult.diagnostics.length, 0);
 });
 
-test('actions/expression-dataflow ignores documented uncovered GITHUB_OUTPUT write forms and single-line comments', async (t) => {
+test('actions/expression-dataflow reads here-documents and groups, and ignores single-line comments', async (t) => {
   const yaml = [
     'on: pull_request',
     'permissions: {}',
@@ -341,7 +341,7 @@ test('actions/expression-dataflow ignores documented uncovered GITHUB_OUTPUT wri
   ].join('\n');
 
   const result = await scanTree(t, { [WORKFLOW]: yaml });
-  assert.equal(byRule(result, RULE).length, 0);
+  assert.deepEqual(byRule(result, RULE).map((finding) => finding.line), [18, 19]);
 });
 
 test('actions/expression-dataflow reports multiline tainted output even inside a comment line', async (t) => {
@@ -532,7 +532,7 @@ test('actions/expression-dataflow terminates on deeply nested and wide expressio
   ].join('\n');
 
   const result = await scanTree(t, { [WORKFLOW]: yaml });
-  assert.equal(byRule(result, RULE).length, 0);
+  assert.deepEqual(byRule(result, RULE).map((finding) => finding.line), [11]);
 });
 
 test('actions/expression-dataflow propagates across an 8-job chain with large scripts without hitting work limits', async (t) => {
@@ -571,9 +571,9 @@ test('actions/expression-dataflow propagates across an 8-job chain with large sc
   assert.equal(result.diagnostics.filter((entry) => entry.code === 'shell-parser-work-limit').length, 0);
 });
 
-test('actions/expression-dataflow enforces MAX_TAINTED_OUTPUTS limit cleanly', async (t) => {
+test('actions/expression-dataflow follows many outputs and says when the scripts are too long', async (t) => {
   const writes = Array.from({ length: 520 }, (_, index) => `          echo "k${index}=$B" >> "$GITHUB_OUTPUT"`);
-  const yaml = [
+  const makeYaml = (filler) => [
     'on: pull_request',
     'permissions: {}',
     'jobs:',
@@ -585,12 +585,18 @@ test('actions/expression-dataflow enforces MAX_TAINTED_OUTPUTS limit cleanly', a
     '          B: ${{ github.event.pull_request.title }}',
     '        run: |',
     ...writes,
-    '      - run: echo ${{ steps.t.outputs.k0 }}',
+    `          echo ${filler}`,
+    '      - run: echo ${{ steps.t.outputs.k519 }}',
     '',
   ].join('\n');
 
-  const result = await scanTree(t, { [WORKFLOW]: yaml });
-  assert.ok(result.diagnostics.some((entry) => entry.code === 'workflow-output-work-limit'));
+  const result = await scanTree(t, { [WORKFLOW]: makeYaml('ok') });
+  assert.equal(byRule(result, RULE).length, 1);
+  assert.equal(result.diagnostics.length, 0);
+
+  const long = await scanTree(t, { [WORKFLOW]: makeYaml('ok '.repeat(20_000)) });
+  assert.equal(byRule(long, RULE).length, 0);
+  assert.ok(long.diagnostics.some((entry) => entry.code === 'workflow-output-work-limit'));
 });
 
 test('actions/expression-dataflow handles arithmetic bitshifts, ANSI-C quoting and nested compound branches', async (t) => {
@@ -643,4 +649,211 @@ test('actions/expression-dataflow handles arithmetic bitshifts, ANSI-C quoting a
   assert.equal(findings.length, 2);
   assert.match(findings[0].message, /steps\.t\.outputs\.real/);
   assert.match(findings[1].message, /steps\.t\.outputs\.kept2/);
+});
+
+/** The outputs of one script that reach a later script, with `$B` as the untrusted value. */
+async function reached(t, script, { value = '${{ github.event.pull_request.title }}', on = 'pull_request', keys = ['k', 'other'], shell = 'bash' } = {}) {
+  const yaml = [
+    `on: ${on}`,
+    'permissions: {}',
+    'jobs:',
+    '  a:',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      - id: t',
+    `        shell: ${shell}`,
+    '        env:',
+    `          B: ${value}`,
+    '        run: |',
+    ...script.split('\n').map((line) => `          ${line}`),
+    ...keys.map((key) => `      - run: 'echo \${{ steps.t.outputs.${key} }}'`),
+    '',
+  ].join('\n');
+  const result = await scanTree(t, { [WORKFLOW]: yaml });
+  const messages = byRule(result, RULE).filter((finding) => finding.message.includes('steps.t.outputs')).map((finding) => finding.message);
+  return { result, found: keys.filter((key) => messages.some((message) => message.includes(`steps.t.outputs.${key}"`))).join(' ') };
+}
+
+/** Each entry has a script and the names of the outputs that hold the untrusted value behind it. */
+async function check(t, cases, options) {
+  for (const [script, expected] of cases) assert.equal((await reached(t, script, options)).found, expected, script);
+}
+
+const OUT = '>> "$GITHUB_OUTPUT"';
+
+test('actions/expression-dataflow reads values of several lines between a delimiter', async (t) => {
+  await check(t, [
+    [`echo "k<<EOF" ${OUT}\necho "line $B" ${OUT}\necho "EOF" ${OUT}`, 'k'],
+    [`{\n  echo 'k<<EOF'\n  echo "$B"\n  echo EOF\n} ${OUT}`, 'k'],
+    [`D=$(openssl rand -hex 8)\necho "k<<$D" ${OUT}\necho "$B" ${OUT}\necho "$D" ${OUT}`, 'k'],
+    [`D=$(uuidgen)\nprintf '%s\\n' "k<<ghadelimiter_$D" "$B" "ghadelimiter_$D" | tee -a "$GITHUB_OUTPUT"`, 'k'],
+    [`cat <<TEXT ${OUT}\nk<<EOF\n$B\nEOF\nother=done\nTEXT`, 'k'],
+    // The value stands behind the end of the block, in a block of another key, or nowhere.
+    [`echo "k<<EOF" ${OUT}\necho "fixed" ${OUT}\necho "EOF" ${OUT}\necho "other=$B" ${OUT}`, 'other'],
+    [`echo "k<<EOF" ${OUT}\necho "other=$B" ${OUT}\necho "EOF" ${OUT}`, 'k'],
+    [`echo "k<<EOF" ${OUT}\ngit log -1 --format=%h ${OUT}\necho "EOF" ${OUT}\necho "$B"`, ''],
+    // The runner refuses a block without an end.
+    [`echo "k<<EOF" ${OUT}\necho "$B" ${OUT}`, ''],
+  ]);
+});
+
+test('actions/expression-dataflow keeps checksums, counts, numbers and slugs clean', async (t) => {
+  await check(t, [
+    [`echo "k=$(echo -n "$B" | sha256sum | cut -d' ' -f1)" ${OUT}`, ''],
+    [`echo "k=$(echo "$B" | md5sum | awk '{print $1}')" ${OUT}`, ''],
+    [`cat <<TEXT ${OUT}\nk=$(echo "$B" | sha256sum | cut -c1-8)\nother=$(echo "$B")\nTEXT`, 'other'],
+    [`echo "k=$(echo "$B" | wc -c)" ${OUT}\necho "other=$(echo "$B" | grep -c fix)" ${OUT}`, ''],
+    [`echo "k=$(echo "$B" | cut -d' ' -f1)" ${OUT}`, 'k'],
+    [`echo "k=$(echo "$B" | grep fix)" ${OUT}`, 'k'],
+    [`echo "k=$(echo "$B" | sha256sum; echo "$B")" ${OUT}`, 'k'],
+    ...['d', 'i', 'u', 'x', 'o', 'c'].map((letter) => [`printf 'k=%${letter}\\nother=%s\\n' "$B" "$B" ${OUT}`, 'other']),
+    [`echo "k=$(echo "$B" | sed 's/[^a-zA-Z0-9]/-/g' | cut -c1-40)" ${OUT}`, ''],
+    [`echo "k=$(echo "$B" | tr -cd 'a-z0-9-')" ${OUT}\necho "other=\${B//[^a-zA-Z0-9]/-}" ${OUT}`, ''],
+    [`echo "k=$(echo "$B" | grep -oE '[0-9]+' | head -n 1)" ${OUT}`, ''],
+    [`echo "k=$(echo "$B" | sed 's/[^a-z0-9;]/-/g')" ${OUT}\necho "other=$(echo "$B" | tr -d ';')" ${OUT}`, 'k other'],
+    [`echo "k=$(echo "$B" | sed 's/[^a-z]/-/')" ${OUT}\necho "other=\${B/[^a-z]/-}" ${OUT}`, 'k other'],
+    [`echo "k=$(echo "$B" | grep -oE '[0-9]+.*')" ${OUT}`, 'k'],
+    // Nothing is known about what this program prints.
+    [`echo "k=$(./next-version "$B")" ${OUT}`, ''],
+  ]);
+});
+
+test('actions/expression-dataflow knows which write to a key counts', async (t) => {
+  await check(t, [
+    [`echo "k=$B" ${OUT}\necho "k=safe" ${OUT}`, ''],
+    [`echo "k=safe" ${OUT}\necho "k=$B" ${OUT}`, 'k'],
+    [`echo "k=$B" ${OUT}\nif [ -n "$X" ]; then echo "k=safe" ${OUT}; fi`, 'k'],
+    [`echo "k=$B" ${OUT}\n[ -n "$X" ] && echo "k=safe" ${OUT}`, 'k'],
+    [`if [ -n "$X" ]; then\n  echo "k=$B" ${OUT}\n  echo "k=safe" ${OUT}\nfi`, ''],
+    [`case "$X" in\n  1) echo "k=$B" ${OUT} ;;\n  *) echo "k=safe" ${OUT} ;;\nesac`, 'k'],
+    [`echo "k=$B" ${OUT}\nexit 0\necho "k=safe" ${OUT}`, 'k'],
+    [`echo "k=$B" ${OUT}\n[ -n "$X" ] && exit 0\necho "k=safe" ${OUT}`, 'k'],
+    [`echo "k=$B" ${OUT}\n[ -n "$X" ] && exit 1\necho "k=safe" ${OUT}`, ''],
+    // A single > empties what the step wrote before.
+    [`echo "k=$B" ${OUT}\necho "other=safe" > "$GITHUB_OUTPUT"`, ''],
+    [`echo "k=$B" ${OUT}\necho "other=$B" | tee "$GITHUB_OUTPUT"`, 'other'],
+    [`echo "k=$B" ${OUT}\n[ -n "$X" ] && echo "other=safe" > "$GITHUB_OUTPUT"`, 'k'],
+    [`echo "k=$B" ${OUT}\necho "other=safe" > other.txt`, 'k'],
+  ]);
+});
+
+test('actions/expression-dataflow reads redirections, groups, functions and names like the shell', async (t) => {
+  await check(t, [
+    ['echo "k=$B" 1<> "$GITHUB_OUTPUT"', 'k'],
+    ['echo "k=$B" <> "$GITHUB_OUTPUT"', ''],
+    [`LINE="k=$B"\necho "$LINE" ${OUT}`, 'k'],
+    [`LINE="k=\${{ github.event.pull_request.title }}"\necho "$LINE" ${OUT}`, 'k'],
+    [`KEY=k\necho "$KEY=$B" ${OUT}`, 'k'],
+    ['OUT="$GITHUB_OUTPUT"\necho "k=$B" >> "$OUT"', 'k'],
+    ['exec 3>> "$GITHUB_OUTPUT"\necho "k=$B" >&3\necho "other=$B" >&2', 'k'],
+    [`echo "k=$B" > part.txt\necho "other=1" >> part.txt\ncat part.txt ${OUT}`, 'k'],
+    [`{ echo "k=$B"; echo "other=1"; } | tee -a "$GITHUB_OUTPUT"`, 'k'],
+    [`set_output() { echo "$1=$2" ${OUT}; }\nset_output k "$B"\nset_output other fixed`, 'k'],
+    [`set_output() { echo "$1=$2" ${OUT}; }\nset_output other "$B" > /dev/null`, 'other'],
+    [`never() { echo "k=$B" ${OUT}; }`, ''],
+    [`while read -r line; do echo "k=$line" ${OUT}; done <<< "$B"`, 'k'],
+    [`for i in 1 2; do\n  echo "k=$X" ${OUT}\n  echo "other=$Y" ${OUT}\n  X="$B"\n  Y=fixed\ndone`, 'k'],
+    [`for i in 1 2; do\n  echo "k=$X" ${OUT}\n  read -r X <<< "$B"\ndone`, 'k'],
+    [`X="$B"\nif [ -n "$C" ]; then X=fixed; fi\necho "k=$X" ${OUT}`, 'k'],
+    [`if [ "$B" = yes ]; then X=1; else X=2; fi\necho "k=$X" ${OUT}`, ''],
+    [`echo "k=$B" >> "$GITHUB_ENV"\necho "other=$B" >> "$GITHUB_STEP_SUMMARY"`, ''],
+    ['echo "k=${{ github.event.pull_request.title }}" >> ${{ github.output }}', 'k'],
+  ]);
+  assert.equal((await reached(t, '"k=$env:B" >> $env:GITHUB_OUTPUT', { shell: 'pwsh' })).found, '');
+});
+
+test('actions/expression-dataflow says where the value of an output came from', async (t) => {
+  const { result } = await reached(t, `X="$B"\necho "k=$X" ${OUT}`, { keys: ['k'] });
+  const [finding] = byRule(result, RULE);
+  assert.match(finding.message, /^Untrusted output "steps\.t\.outputs\.k" is interpolated directly into a shell script\. /);
+  assert.match(finding.message, /holds "\$\{\{ github\.event\.pull_request\.title \}\}", which line 13 writes to GITHUB_OUTPUT\./);
+
+  const yaml = (use) => [
+    'on: pull_request',
+    'permissions: {}',
+    'jobs:',
+    '  a:',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      - id: t',
+    '        env:',
+    '          B: ${{ github.head_ref }}',
+    '        run: echo "k=$B" >> "$GITHUB_OUTPUT"',
+    '      - env:',
+    '          C: ${{ steps.t.outputs.k }}',
+    '          D: ${{ github.head_ref }}',
+    `        run: ${use}`,
+    '',
+  ].join('\n');
+  const [through] = byRule(await scanTree(t, { [WORKFLOW]: yaml('echo $C') }), RULE);
+  assert.match(through.message, /"C" assigned from an untrusted output/);
+  assert.match(through.message, /holds "\$\{\{ github\.head_ref \}\}", which line 10 writes to GITHUB_OUTPUT/);
+  const [plain] = byRule(await scanTree(t, { [WORKFLOW]: yaml('echo $D') }), RULE);
+  assert.match(plain.message, /"D" assigned from an untrusted GitHub event expression/);
+  assert.doesNotMatch(plain.message, /output/i);
+});
+
+test('actions/expression-dataflow treats an output like the value in it', async (t) => {
+  const inputs = '{workflow_dispatch: {inputs: {name: {type: string}, flag: {type: boolean}}}}';
+  const script = `echo "k=$B" ${OUT}`;
+  const byHand = await reached(t, script, { on: inputs, value: '${{ inputs.name }}' });
+  assert.deepEqual(byRule(byHand.result, RULE).map((finding) => finding.severity), ['warning']);
+  assert.equal((await reached(t, script, { on: inputs, value: '${{ inputs.flag }}' })).found, '');
+  assert.equal((await reached(t, script, { value: '${{ github.event.pull_request.number }}' })).found, '');
+  assert.deepEqual(byRule((await reached(t, script)).result, RULE).map((finding) => finding.severity), ['error']);
+});
+
+test('actions/expression-dataflow reports a comment line with a multi-line output beside a single-line value', async (t) => {
+  const yaml = (field) => [
+    'on: pull_request',
+    'permissions: {}',
+    'jobs:',
+    '  a:',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      - id: t',
+    '        env:',
+    `          B: \${{ github.event.pull_request.${field} }}`,
+    '        run: echo "body=$B" >> "$GITHUB_OUTPUT"',
+    '      - run: |',
+    '          # echo ${{ steps.t.outputs.body }}',
+    '          # echo ${{ steps.t.outputs.body || github.event.pull_request.title }}',
+    '',
+  ].join('\n');
+  const lines = async (field) => byRule(await scanTree(t, { [WORKFLOW]: yaml(field) }), RULE).map((finding) => finding.line);
+  assert.deepEqual(await lines('body'), [12, 13]);
+  assert.deepEqual(await lines('title'), []);
+});
+
+test('actions/expression-dataflow does not know an output before the step that writes it', async (t) => {
+  const yaml = [
+    'on: pull_request',
+    'permissions: {}',
+    'jobs:',
+    '  a:',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      - run: echo ${{ steps.t.outputs.k }}',
+    '      - id: t',
+    '        env:',
+    '          B: ${{ github.head_ref }}',
+    '        run: echo "k=$B" >> "$GITHUB_OUTPUT"',
+    '      - run: echo ${{ toJSON(steps) }}',
+    '',
+  ].join('\n');
+  assert.deepEqual(byRule(await scanTree(t, { [WORKFLOW]: yaml }), RULE).map((finding) => finding.line), [12]);
+});
+
+test('actions/expression-dataflow says when functions are too deep to follow', async (t) => {
+  const chain = (depth) => `f0() { echo "k=$B"; }\n${Array.from({ length: depth }, (_, index) => `f${index + 1}() { f${index}; }\n`).join('')}f${depth} ${OUT}`;
+  const near = await reached(t, chain(20));
+  assert.equal(near.found, 'k');
+  assert.equal(near.result.diagnostics.length, 0);
+  const deep = await reached(t, chain(60));
+  assert.equal(deep.found, '');
+  assert.ok(deep.result.diagnostics.some((entry) => entry.code === 'workflow-output-work-limit'));
+  // A function that calls itself says nothing new in a later round.
+  const itself = await reached(t, `f() { echo "k=$B" ${OUT}; f; }\nf`);
+  assert.equal(itself.found, 'k');
+  assert.equal(itself.result.diagnostics.length, 0);
 });

@@ -156,8 +156,9 @@ an entry under `strategy.matrix.include` can print that text. Accessing a
 specific property keeps fixed sibling properties clean. The same key in
 another job is checked with that job's own matrix.
 
-Not covered: `defaults.run.shell`, step outputs, and a whole matrix or
-`include` list built by an expression. The `script:` input of
+Not covered: `defaults.run.shell`, and a whole matrix or `include` list built by
+an expression. Untrusted text in an output of a step or job is reported by
+[`actions/expression-dataflow`](#values-that-pass-through-an-output). The `script:` input of
 `actions/github-script` has its own rule, below.
 
 [`--fix`](configuration.md#fixing-findings) can repair many findings of this rule.
@@ -394,39 +395,67 @@ variables, files, values changed in a pipe, or copies through `set /p` and
 full grammar of a child script. Unread constructs and analysis limits give a
 diagnostic.
 
-The rule is deterministic and also follows untrusted values written to
-`$GITHUB_OUTPUT` across steps in the same job (or composite action) and across
-jobs through `outputs:` and `needs.<job>.outputs`. For output writes, the rule
-currently covers POSIX-like `echo` and `printf` commands redirected (`>`, `>>`,
-`>|`, `<>`) directly to `$GITHUB_OUTPUT` or `${GITHUB_OUTPUT}`, including simple
-local variable copies (`X="$B"`). Job output propagation uses a bounded
-fixed-point pass so circular `needs` graphs always terminate.
+### Values that pass through an output
 
-Direct interpolation of a tainted `steps.<id>.outputs.<name>` or
-`needs.<job>.outputs.<name>` expression into `run:` is reported here (not by
-`actions/script-injection`), and passing a tainted output through a consumer
-step's `env:` is analyzed with the same quoting and sink rules as direct step
-env values. Outputs written from constants, commit SHAs (`github.sha`,
-`git rev-parse HEAD`), or boolean/hash expressions stay clean.
+An untrusted value that a step writes to `$GITHUB_OUTPUT` is followed into later
+steps of the job or composite action, and through `outputs:` and `needs` into
+other jobs. A `${{ steps.ID.outputs.NAME }}` or `${{ needs.JOB.outputs.NAME }}` that holds
+it is reported here when it stands in `run:`, and an `env` value made from it is
+judged like any other. The message names the first value and the line that wrote it:
 
-The rule does not model these output forms yet: heredoc writes
-(`cat <<EOF >> "$GITHUB_OUTPUT"`), grouped redirections
-(`{ echo "k=$V"; } >> "$GITHUB_OUTPUT"`), `tee -a "$GITHUB_OUTPUT"`, subshell
-or pipeline writes, copying `$GITHUB_OUTPUT` into another variable, dynamic
-output key names (`echo "$K=$V" >> "$GITHUB_OUTPUT"`), conditional writes that
-overwrite an earlier value, or PowerShell/cmd output syntax. It also does not
-model job or workflow env propagation, matrix, artifact or cache handoff,
-composite input propagation, PowerShell or cmd parsing, the full shell grammar
-or control flow, the arguments of functions, or cross-step file dataflow.
-Direct untrusted `${{ ... }}` interpolation in `run:` remains owned by
+```yaml
+- id: pr
+  env:
+    BODY: ${{ github.event.pull_request.body }}
+  run: |
+    {
+      echo "body<<$DELIMITER"
+      echo "$BODY"
+      echo "$DELIMITER"
+    } >> "$GITHUB_OUTPUT"
+- run: echo "${{ steps.pr.outputs.body }}"   # reported
+- run: echo "$BODY"                          # accepted
+  env:
+    BODY: ${{ steps.pr.outputs.body }}
+```
+
+The rule reads what `echo`, `printf`, `cat`, `tee`, here-documents, filters such as
+`sed` and functions of the script write there, also through a block, a pipe, a descriptor, a
+file or a variable. Text that is not known keeps its place, so a key is found behind
+`echo "$LINE"` and a block ends at `"$DELIMITER"`. As on GitHub:
+
+- `KEY<<END` takes the lines up to `END`, and a block without an end writes nothing.
+- The last value of a key counts, and a single `>` empties what the step wrote
+  before. An earlier value stays when the later write may be skipped, as in an `if`,
+  in a loop or behind `&&`.
+- `echo "k=$V" 1<> "$GITHUB_OUTPUT"` writes, and `<>` without the `1` does not.
+
+These outputs are clean: a checksum or count such as `$(echo "$V" | sha256sum | cut -c1-8)`,
+`wc` or `grep -c`, a number from `printf '%d'`, a fixed word from an `if` or `case`,
+and text that keeps only letters, digits and signs without a meaning in a shell, as with
+`tr -cd 'a-z0-9-'`, `sed 's/[^a-z0-9]/-/g'`, `grep -oE '[0-9]+'` or `${V//[^a-z0-9]/-}`.
+With several lines in the value, each line behind `sed` or `grep` is still a line of its own.
+
+Not followed: values in `$GITHUB_ENV`, artifacts and caches, outputs of actions and
+reusable workflows, `core.setOutput`, the old `::set-output`, writes from PowerShell,
+cmd, Python and other languages and from text run by `eval` or `bash -c`, keys that are
+not known, and `BASH_REMATCH`. The
+output of a program that is not known to print its text, such as
+`$(./next-version "$V")`, is not reported either. When the scripts that write
+outputs have more than 50,000 characters in one file, the rest is not followed and
+the scan says so.
+
+The rule is deterministic. It does not model job or workflow env propagation,
+matrix, artifact or cache handoff, the full shell grammar or control flow, or
+cross-step file dataflow. Direct
+untrusted `${{ ... }}` interpolation in `run:` remains owned by
 `actions/script-injection` and is not double-counted here. If a here-document
 ending is shell dependent, the scan is marked incomplete instead of choosing one
 reading silently.
 
-Related evidence identifies the origin env assignment or untrusted expression,
-any `GITHUB_OUTPUT` write and job `outputs:` forwarding entry, the consumer env
-assignment, the first copy assignment when one is present, and up to four unsafe
-shell uses. Additional uses are omitted by the evidence cap and counted in the
+Related evidence identifies the env assignment, the writes to `GITHUB_OUTPUT` and job
+`outputs:` on the way, the first copy assignment when one is present, and up to four
+unsafe shell uses. Additional uses are omitted by the evidence cap and counted in the
 finding message.
 
 ## actions/unpinned-action
