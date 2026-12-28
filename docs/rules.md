@@ -1648,7 +1648,9 @@ and scanners read the file the same way.
 
 Reports a manifest that is not valid JSON after comments and trailing commas
 are accepted. The failure mode this prevents is subtle: a client and a scanner
-can disagree about a file, and the scanner silently reports nothing.
+can disagree about a file, and the scanner silently reports nothing. A manifest
+nested deeper than the reader's limit is reported as nested too deep to check
+rather than as invalid JSON, because reaching the limit is not a syntax error.
 
 ## chain/ci-to-agent-escalation
 

@@ -19,6 +19,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 - `mcp/unpinned-npx-package` says that a variable picks the package only when the variable stands in the package name. When the variable stands in the version, as in `some-server@${V:-a/b}` or `@scope/server@${V:-a@b}`, the message is the ordinary no-exact-version one again, like `some-server@${VERSION}` already got, instead of blaming the package name.
 - `mcp/unpinned-npx-package` no longer treats a spec whose variable is left unclosed, as in `some-server@${V:-${D}`, as a pinned version. A shell or the MCP client leaves such a variable unresolved, so the rule reports it; nested defaults, closed or not, are still read once however deep, and 200,000 nested characters take milliseconds.
 - `repo/committed-dotenv` reports a value with the shape of a US social security number, as in `ID=123-45-6789`, whatever the name of the setting says; before 0.18.0 such a line was a warning. Names that say TOTP or end in `_SEC` keep their warning, and durations such as `TIMEOUT_SEC=30` and `INTERVAL_SEC=5` stay quiet.
+- `mcp/invalid-config` says that a manifest nested deeper than the reader's limit was not checked, as in 600 open brackets, instead of reporting it as not valid JSON. Reaching the nesting limit is not a syntax error, so the message now says what is really the case.
 
 ## [0.18.0] - 2026-12-28
 
