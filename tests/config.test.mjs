@@ -28,7 +28,7 @@ test('the default config is frozen and documented', () => {
   assert.equal(Object.isFrozen(DEFAULT_CONFIG), true);
   assert.equal(DEFAULT_CONFIG.failOn, 'warning');
   assert.equal(DEFAULT_CONFIG.maxFileSize, 1048576);
-  assert.equal(DEFAULT_CONFIG.maxFiles, 20000);
+  assert.equal(DEFAULT_CONFIG.maxFiles, 100_000);
   assert.equal(CONFIG_FILE, '.sentinelrc.json');
 });
 
@@ -107,6 +107,27 @@ test('loadConfig returns defaults when no config file exists', async (t) => {
   assert.equal(result.path, null);
   assert.equal(result.config.failOn, 'warning');
   assert.deepEqual(result.warnings, []);
+});
+
+test('loadConfig treats a file root as having no discovered config', async (t) => {
+  const root = await makeTempDir(t);
+  const file = path.join(root, 'policy.tf');
+  await writeFile(file, '# empty\n');
+  const result = await loadConfig({ root: file, cwd: root });
+  assert.equal(result.path, null);
+  assert.equal(result.config.failOn, 'warning');
+  assert.deepEqual(result.warnings, []);
+});
+
+test('loadConfig rejects a discovered config with a symbolic link loop', async (t) => {
+  const root = await makeTempDir(t);
+  const configPath = path.join(root, CONFIG_FILE);
+  if (!await makeSymlink(t, CONFIG_FILE, configPath, 'file')) return;
+  await assert.rejects(() => loadConfig({ root, cwd: root }), (error) => {
+    assert.ok(error instanceof ConfigError);
+    assert.match(error.message, /could not resolve config file/);
+    return true;
+  });
 });
 
 test('loadConfig discovers .sentinelrc.json at the scan root', async (t) => {

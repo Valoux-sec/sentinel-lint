@@ -20,6 +20,7 @@
   <a href="docs/rules.md">Rules</a> |
   <a href="docs/GITHUB_ACTION.md">GitHub Action</a> |
   <a href="docs/configuration.md">Configuration</a> |
+  <a href="docs/agents.md">Coding agents</a> |
   <a href="docs/plugins.md">Plugins</a> |
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
@@ -30,7 +31,7 @@ Dockerfiles, Compose files, Kubernetes manifests, Helm charts and Terraform. It
 also finds committed credentials, such as cloud keys and database passwords. It
 tells you what is wrong, where it is and how to fix it.
 
-It ships **73 security rules**, runs offline and has no runtime dependencies.
+It ships **87 security rules**, scans offline and has no runtime dependencies.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/.github/assets/demo.png" width="820" alt="sentinel-lint scanning the bundled vulnerable example and reporting one critical, two error and one warning finding">
@@ -70,7 +71,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: draarivpatel-ui/sentinel-lint@v0.11.0
+      - uses: draarivpatel-ui/sentinel-lint@v0.17.0
         with:
           fail-on: high
 ```
@@ -81,24 +82,29 @@ request can change the plugins it loads. Never run it on `pull_request_target`.
 To see findings in the Security tab of your repository, follow the
 [code scanning setup](docs/GITHUB_ACTION.md#github-code-scanning).
 
+A coding agent can scan its own changes with `--format agent` and `--changed`,
+or drive the read only MCP server in a repository you do not trust; see
+[using sentinel-lint from a coding agent](docs/agents.md) and the shipped
+[agent skill](skills/sentinel-lint/SKILL.md).
+
 ## What it checks
 
 | Area | Rules | Examples |
 | ---- | ----- | -------- |
 | GitHub Actions | 10 | Script injection, unpinned actions, `write-all` tokens, fork code in `pull_request_target`, self-hosted runners on PRs |
 | AI agent instructions | 5 | Hidden Unicode, remote shell installers, instructions that leak keys |
-| Containers | 12 | Root users, privileged mode, host PID/IPC, dangerous `cap_add` capabilities, mounted Docker sockets, secrets in image layers, `curl` piped to a shell |
+| Containers | 13 | Root users, privileged mode, host PID/IPC, dangerous `cap_add` capabilities, mounted Docker sockets, secrets in image layers, `curl` piped to a shell |
 | Kubernetes | 14 | Privileged containers, root users, privilege escalation, unmasked `/proc`, dangerous capabilities, seccomp turned off, host namespaces and `hostPath` volumes in manifests and Helm charts |
 | CircleCI | 1 | Orbs on `volatile`, major-only or missing versions |
 | GitLab CI | 1 | Job images with no tag or on `latest` |
 | MCP manifests | 8 | Plaintext credentials, unpinned packages, whole-disk file access |
-| Source hygiene | 13 | Committed tokens and `.env` files, `eval`, unsafe HTML, shell injection, disabled TLS verification, Python `shell=True` |
+| Source hygiene | 16 | Committed tokens and `.env` files, `eval`, unsafe HTML, shell injection, disabled TLS verification, Python `shell=True` |
 | Supply chain | 6 | Risky install lifecycle scripts, git/HTTP/`file:`/shorthand dependencies in `package.json`, npm without TLS verification, pip `extra-index-url`, `trusted-host` or a plain `http://` index |
-| Terraform | 2 | S3 buckets with a public ACL or without public ACL blocking, EC2 instances and launch templates that allow IMDSv1 |
+| Terraform | 10 | S3 buckets with a public ACL or with public ACL blocking turned off, EBS volumes, RDS databases, DocumentDB, Neptune and Redshift clusters with encryption turned off, public RDS databases and Redshift clusters, security groups that open SSH, RDP or all ports to the internet, KMS keys with rotation turned off |
 | Attack chains | 1 | Weak CI combined with risky agent or MCP settings in one repository |
 
 <details>
-<summary><b>See all 73 rules</b></summary>
+<summary><b>See all 87 rules</b></summary>
 
 | Rule | Severity | Catches |
 | ---- | -------- | ------- |
@@ -129,6 +135,7 @@ To see findings in the Security tab of your repository, follow the
 | [`container/compose-cap-add-dangerous`](docs/rules.md#containercompose-cap-add-dangerous) | error | Compose service adds a dangerous Linux capability via `cap_add` |
 | [`container/compose-pid-ipc-host`](docs/rules.md#containercompose-pid-ipc-host) | error | Compose service sets `pid: host` or `ipc: host` |
 | [`container/compose-apparmor-unconfined`](docs/rules.md#containercompose-apparmor-unconfined) | error | Compose service disables AppArmor confinement via `security_opt` |
+| [`container/compose-user-root`](docs/rules.md#containercompose-user-root) | error | Compose service explicitly sets `user` to root or uid `0` |
 | [`k8s/privileged-container`](docs/rules.md#k8sprivileged-container) | critical | Kubernetes container sets `privileged: true` or passes `--privileged` |
 | [`k8s/host-network-enabled`](docs/rules.md#k8shost-network-enabled) | error | Kubernetes pod spec sets `hostNetwork`, `hostPID` or `hostIPC` to `true` |
 | [`k8s/share-process-namespace`](docs/rules.md#k8sshare-process-namespace) | warning | Kubernetes pod spec shares its process namespace across containers |
@@ -164,9 +171,12 @@ To see findings in the Security tab of your repository, follow the
 | [`repo/python-subprocess-shell-true`](docs/rules.md#repopython-subprocess-shell-true) | error | Python `subprocess` call with `shell=True` |
 | [`repo/python-marshal-loads`](docs/rules.md#repopython-marshal-loads) | error | Python `marshal.load` or `marshal.loads` deserialization |
 | [`repo/python-shelve-open`](docs/rules.md#repopython-shelve-open) | warning | Python `shelve.open` call, which reads values with `pickle` |
+| [`repo/python-xml-etree-unsafe`](docs/rules.md#repopython-xml-etree-unsafe) | warning | Python standard library call that reads XML and expands entities |
 | [`repo/python-tempfile-mktemp`](docs/rules.md#repopython-tempfile-mktemp) | warning | Python `tempfile.mktemp` call, which does not create the file |
 | [`repo/python-flask-debug-true`](docs/rules.md#repopython-flask-debug-true) | warning | Flask app started with `debug=True` |
 | [`repo/python-hashlib-weak-hash`](docs/rules.md#repopython-hashlib-weak-hash) | warning | Python `hashlib` call with MD5 or SHA-1 |
+| [`repo/python-ssl-unverified-context`](docs/rules.md#repopython-ssl-unverified-context) | error | Python `ssl._create_unverified_context` disables certificate verification |
+| [`repo/python-verify-false`](docs/rules.md#repopython-verify-false) | error | Python `requests` or `httpx` call with `verify=False` |
 | [`supply-chain/lifecycle-script`](docs/rules.md#supply-chainlifecycle-script) | error | Install lifecycle script runs risky command |
 | [`supply-chain/git-url-dependency`](docs/rules.md#supply-chaingit-url-dependency) | warning | Dependency resolved from a git URL, HTTP tarball, `file:` path or GitHub shorthand |
 | [`supply-chain/npmrc-strict-ssl-off`](docs/rules.md#supply-chainnpmrc-strict-ssl-off) | error | `.npmrc` disables TLS verification or sets a registry without HTTPS |
@@ -174,7 +184,17 @@ To see findings in the Security tab of your repository, follow the
 | [`supply-chain/pip-http-index-url`](docs/rules.md#supply-chainpip-http-index-url) | warning | pip package index uses plaintext HTTP |
 | [`supply-chain/pip-trusted-host`](docs/rules.md#supply-chainpip-trusted-host) | error | pip `trusted-host` turns off certificate checks for a package host |
 | [`terraform/public-bucket-acl`](docs/rules.md#terraformpublic-bucket-acl) | critical | S3 bucket ACL grants public access or public ACL blocking is disabled |
-| [`terraform/imds-v1-allowed`](docs/rules.md#terraformimds-v1-allowed) | error | EC2 instance or launch template allows IMDSv1 via `http_tokens = "optional"` |
+| [`terraform/unencrypted-ebs-volume`](docs/rules.md#terraformunencrypted-ebs-volume) | warning | EBS volume explicitly disables encryption at rest |
+| [`terraform/unencrypted-rds-instance`](docs/rules.md#terraformunencrypted-rds-instance) | warning | RDS instance or cluster explicitly disables storage encryption |
+| [`terraform/docdb-unencrypted-cluster`](docs/rules.md#terraformdocdb-unencrypted-cluster) | warning | DocumentDB cluster explicitly disables storage encryption |
+| [`terraform/neptune-unencrypted-cluster`](docs/rules.md#terraformneptune-unencrypted-cluster) | warning | Neptune cluster explicitly disables storage encryption |
+| [`terraform/rds-publicly-accessible`](docs/rules.md#terraformrds-publicly-accessible) | error | RDS instance gets a public address |
+| [`terraform/redshift-publicly-accessible`](docs/rules.md#terraformredshift-publicly-accessible) | error | Redshift cluster gets a public address |
+| [`terraform/redshift-unencrypted-cluster`](docs/rules.md#terraformredshift-unencrypted-cluster) | warning | Redshift cluster explicitly disables encryption at rest |
+| [`terraform/rds-global-cluster-unencrypted`](docs/rules.md#terraformrds-global-cluster-unencrypted) | warning | RDS global cluster explicitly disables storage encryption |
+| [`terraform/kms-key-rotation-disabled`](docs/rules.md#terraformkms-key-rotation-disabled) | warning | KMS key explicitly disables automatic key rotation |
+| [`terraform/open-security-group-ingress`](docs/rules.md#terraformopen-security-group-ingress) | critical | Security group ingress opens SSH, RDP or all ports to the internet |
+| [`terraform/imds-v1-allowed`](docs/rules.md#terraformimds-v1-allowed) | error | EC2 instance or launch template allows IMDSv1 |
 
 </details>
 
@@ -191,6 +211,8 @@ sentinel-lint scan . --write-baseline sentinel-baseline.json  # record old findi
 sentinel-lint scan . --baseline sentinel-baseline.json        # fail only on new ones
 sentinel-lint scan . --fix-dry-run                     # show repairs for script injection
 sentinel-lint scan . --fix                             # write them
+sentinel-lint pin .                                    # show actions pinned to commits
+sentinel-lint pin . --write                            # write them
 sentinel-lint rules                                    # list active rules
 sentinel-lint init .                                   # write .sentinelrc.json
 ```
@@ -207,9 +229,33 @@ Turn rules on or off, change their severity or ignore one line with the options
 in [docs/configuration.md](docs/configuration.md). Add rules for your own team
 with a [plugin](docs/plugins.md).
 
+### Pin actions to commits
+
+`actions/unpinned-action` is the most common finding in real projects.
+`sentinel-lint pin` looks up the commit behind each tag and shows the change:
+
+```console
+$ sentinel-lint pin .
+--- a/.github/workflows/release.yml
++++ b/.github/workflows/release.yml
+@@ -9 +9 @@
+-      - uses: docker/build-push-action@v6
++      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+sentinel-lint: would pin 1 place in 1 file, left 0, 1 request to api.github.com. Pass --write to change the files
+```
+
+Nothing else on the line changes, and Dependabot and Renovate can update this form.
+This is the **only command that uses the network**. It asks `api.github.com` about
+the owner, the repository and the ref of each action, and sends nothing else from
+your files. It works without a token, and `GITHUB_TOKEN` or `GH_TOKEN` raises the
+request limit.
+See [pinning actions](docs/configuration.md#pinning-actions) for branches, exit
+codes and what is left alone.
+
 ## How it works
 
-- **Offline.** The scanner and its built-in rules never use the network.
+- **Offline.** A scan and its built-in rules never use the network. Only `sentinel-lint pin`
+  does, when you start it.
 - **Predictable.** The same input gives the same findings in the same order.
 - **Contained.** Built-in rules receive text and never open files. One broken
   rule becomes a diagnostic and the scan continues. Plugins are ordinary code

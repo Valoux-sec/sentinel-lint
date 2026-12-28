@@ -421,15 +421,97 @@ test('suppressed findings, excluded files and a rule that is off are left alone'
   assert.notEqual(await readFile(path.join(root, '.github/workflows/other.yml'), 'utf8'), plain);
 });
 
-test('findings in a baseline are fixed, and their entries are not called stale', async (t) => {
-  const root = await makeTree(t, { ...repo(`${HEAD}      - run: echo "${TITLE}"\n      - run: eval "${TITLE}"\n`), 'gone.js': 'eval(x);\n' });
+test('findings that a baseline knows are not fixed, and only a missing one is stale', async (t) => {
+  const old = `${HEAD}      - run: echo "${TITLE}"\n`;
+  const root = await makeTree(t, { ...repo(old), 'gone.js': 'eval(x);\n' });
   await runCli(['scan', '.', '--write-baseline', 'baseline.json'], root);
   await writeFile(path.join(root, 'gone.js'), '\n');
+  await writeFile(path.join(root, FILE), `${old}      - run: echo "${ISSUE}"\n`);
+  const dry = await runCli(['scan', '.', '--fix-dry-run', '--baseline', 'baseline.json'], root);
+  assert.match(dry.stderr, /would fix 1 finding in 1 file, skipped 0/);
   const { code, stdout } = await runCli(['scan', '.', '--fix', '--baseline', 'baseline.json', '--json'], root);
   assert.equal(code, EXIT_CODES.ok);
+  assert.equal(await readFile(path.join(root, FILE), 'utf8'), `${old}      - env:\n          ISSUE_TITLE: ${ISSUE}\n        run: echo "$ISSUE_TITLE"\n`);
   const { baseline } = JSON.parse(stdout);
-  assert.equal(baseline.known, 1);
+  assert.deepEqual([baseline.known, baseline.new], [1, 0]);
   assert.deepEqual(baseline.stale.map((entry) => entry.file), ['gone.js']);
+});
+
+test('a new copy of a known finding is repaired with it, or both stay and the scan fails', async (t) => {
+  const old = `      - run: echo "${TITLE}"\n`;
+  const root = await makeTree(t, repo(HEAD + old));
+  await runCli(['scan', '.', '--write-baseline', 'baseline.json'], root);
+  const fix = (...more) => runCli(['scan', '.', '--baseline', 'baseline.json', ...more], root);
+  const now = () => readFile(path.join(root, FILE), 'utf8');
+
+  // --fix cannot repair the copy behind eval. With one copy less, the baseline would cover it.
+  const other = `      - run: echo "${ISSUE}"\n`;
+  for (const lines of [[old, old.replace('echo', 'eval')], [old.replace('echo', 'eval'), old]]) {
+    await writeFile(path.join(root, FILE), HEAD + lines.join('') + other);
+    const held = await fix('--fix');
+    assert.equal(held.code, EXIT_CODES.findings);
+    assert.match(held.stderr, /an equal finding in this file was left, and the baseline cannot tell which of them is new/);
+    assert.match(held.stderr, /the command that receives it can run its input as code/);
+    assert.match(held.stderr, /fixed 1 finding in 1 file, skipped 2/);
+    assert.ok((await now()).startsWith(HEAD + lines.join('')));
+    assert.equal((await fix()).code, EXIT_CODES.findings, 'the next scan fails too');
+  }
+
+  await writeFile(path.join(root, FILE), `${HEAD}      - run: echo "new ${TITLE}"\n${old}`);
+  const both = await fix('--fix');
+  assert.equal(both.code, EXIT_CODES.ok);
+  assert.match(both.stderr, /fixed 2 findings in 1 file, skipped 0/);
+  assert.equal((await now()).split('echo ')[1].startsWith('"new $PR_TITLE"'), true);
+});
+
+test('--fix says how many known findings it left, whatever the report is', async (t) => {
+  const text = `${HEAD}      - run: echo "${TITLE}"\n      - run: echo "${ISSUE}"\n`;
+  const root = await makeTree(t, repo(text));
+  await runCli(['scan', '.', '--write-baseline', 'baseline.json'], root);
+  const notice = 'sentinel-lint: left 2 known findings of actions/script-injection, run without --baseline to fix them\n';
+  for (const more of [['--fix'], ['--fix', '--quiet'], ['--fix-dry-run'], ['--fix', '--json'], ['--fix', '--sarif', '--output', 'out.sarif'], ['--fix', '--format', 'agent']]) {
+    const { code, stdout, stderr } = await runCli(['scan', '.', '--baseline', 'baseline.json', ...more], root);
+    assert.equal(code, EXIT_CODES.ok);
+    assert.ok(stderr.includes(notice), more.join(' '));
+    assert.ok(!stdout.includes('run without --baseline'));
+  }
+  for (const more of [['--baseline', 'baseline.json'], ['--fix-dry-run']]) assert.ok(!(await runCli(['scan', '.', ...more], root)).stderr.includes('known findings of'));
+  assert.equal(await readFile(path.join(root, FILE), 'utf8'), text);
+});
+
+test('copies of a finding that differ only in who writes the text are repaired together or both stay', async (t) => {
+  const input = '${{ inputs.name }}';
+  const head = 'on:\n  workflow_dispatch:\n    inputs:\n      name: {type: string}\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n';
+  const own = `      - run: echo "${input}"\n`;
+  const root = await makeTree(t, repo(head + own));
+  await runCli(['scan', '.', '--write-baseline', 'baseline.json'], root);
+  const go = (...more) => runCli(['scan', '.', '--baseline', 'baseline.json', ...more], root);
+  const now = () => readFile(path.join(root, FILE), 'utf8');
+  assert.equal((await go()).code, EXIT_CODES.ok);
+
+  // The new step also prints the output of a program, so it has the higher severity and another note.
+  const mixed = `      - run: echo "${input} $(cat out.txt)"\n`;
+  const text = `${head}${own}${mixed}`;
+  await writeFile(path.join(root, FILE), text);
+  const report = (await go('--format', 'agent')).stdout;
+  assert.match(report, /- critical `actions\/script-injection` at `[^`]*:11`/);
+  assert.match(report, /- warning \[known\] `actions\/script-injection` at `[^`]*:10`/);
+  assert.match(report, /note: `Only someone with write access/);
+  assert.match(report, /note: `Not known who writes all of this script: it uses the output of a command/);
+  assert.equal(report.match(/^ {2}fix: /gm).length, 1);
+  assert.match(report, /# repairs script injection \(2 findings\)/);
+  const both = await go('--fix');
+  assert.equal(both.code, EXIT_CODES.ok);
+  assert.match(both.stderr, /fixed 2 findings in 1 file, skipped 0/);
+
+  for (const order of [[own, mixed.replace('echo', 'eval')], [mixed.replace('echo', 'eval'), own]]) {
+    await writeFile(path.join(root, FILE), head + order.join(''));
+    const held = await go('--fix');
+    assert.equal(held.code, EXIT_CODES.findings);
+    assert.match(held.stderr, /skipped 2/);
+    assert.equal(await now(), head + order.join(''));
+    assert.equal((await go()).code, EXIT_CODES.findings, 'the next scan fails too');
+  }
 });
 
 test('a new baseline written with --fix holds only what is left', async (t) => {
@@ -461,6 +543,21 @@ test('one file or the .github folder can be fixed by path', async (t) => {
     await runCli(['scan', target, '--fix'], root);
     assert.match(await readFile(path.join(root, FILE), 'utf8'), /\$PR_TITLE/);
   }
+});
+
+test('a preview skips a workflow link just as --fix does', async (t) => {
+  const text = `${HEAD}      - run: echo "${TITLE}"\n`;
+  const root = await makeTree(t, { ...repo(text), 'templates/ci.txt': text });
+  const alias = '.github/workflows/shared.yml';
+  if (!(await makeSymlink(t, path.join(root, 'templates/ci.txt'), path.join(root, alias), 'file'))) return;
+  const preview = await runCli(['scan', root, '--fix-dry-run'], root);
+  assert.match(preview.stderr, /would fix 1 finding in 1 file, skipped 1/);
+  assert.match(preview.stderr, /skipped .*shared\.yml.*link/);
+  assert.ok(preview.stdout.includes(FILE));
+  assert.ok(!preview.stdout.includes(alias));
+  const applied = await runCli(['scan', root, '--fix'], root);
+  assert.match(applied.stderr, /fixed 1 finding in 1 file, skipped 1/);
+  assert.equal(await readFile(path.join(root, alias), 'utf8'), text);
 });
 
 test('a link to a workflow is never written through', async (t) => {
@@ -510,6 +607,24 @@ test('a file that changed after the scan is not written', async (t) => {
   assert.deepEqual([files, fixed], [[], []]);
   assert.match(skipped[0].reason, /changed after the scan/);
   assert.equal(await readFile(path.join(root, FILE), 'utf8'), 'on: push\n');
+});
+
+test('previews skip non-UTF-8 workflows but allow a literal replacement character', async (t) => {
+  const text = `# \ufffd\r\n${HEAD}      - run: echo "${TITLE}"`;
+  for (const bytes of [
+    Buffer.concat([Buffer.from('# '), Buffer.from([0xe9]), Buffer.from(text)]),
+    Buffer.from(`\ufeff${text}`, 'utf16le'),
+    Buffer.from(text, 'utf16le'),
+  ]) {
+    const root = await makeTree(t, repo(bytes));
+    const preview = await runCli(['scan', root, '--fix-dry-run'], root);
+    assert.equal(preview.stdout, '');
+    assert.match(preview.stderr, /not valid UTF-8/);
+    assert.match(preview.stderr, /would fix 0 findings in 0 files, skipped 1/);
+    assert.deepEqual(await readFile(path.join(root, FILE)), bytes);
+  }
+  const root = await makeTree(t, repo(`\ufeff${text}`));
+  assert.match((await runCli(['scan', root, '--fix-dry-run'], root)).stdout, /PR_TITLE/);
 });
 
 test('a file that is not valid UTF-8 is not written', async (t) => {
@@ -869,4 +984,12 @@ test('a value fed through a dynamic read target or a file descriptor is skipped'
     `cat <<< "${V}" > out\nexec 3< out\nbash <&3`,
     `exec {fd}<<< "${V}"\nbash <&$fd`,
   ], /later uses|as code|written to a file|not a fixed name|numbered file descriptor/);
+});
+
+test('an env value with padding or a final newline is not the expression alone', async (t) => {
+  for (const value of [`" ${TITLE} "`, `|\n            ${TITLE}`]) {
+    const result = await fixScript(t, `echo "${TITLE}"`, `        env:\n          LABEL: ${value}\n`);
+    assert.equal(result.run, 'echo "$PR_TITLE"');
+    assert.equal(result.env.PR_TITLE, TITLE);
+  }
 });

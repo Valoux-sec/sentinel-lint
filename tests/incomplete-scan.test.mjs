@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { promises } from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { chmod, link as hardLink, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildStepSummary, runGitHubAction } from '../bin/github-action.mjs';
@@ -67,6 +67,21 @@ test('workflows are read before other files when the file limit is small', async
   assert.ok(result.findings.some((finding) => finding.ruleId === 'actions/script-injection'));
   assert.equal(result.complete, false);
   assert.match(result.incomplete[0].message, /stopped after 1 files; 2 files were not read/);
+});
+
+test('rules get the lines of a file on demand', async (t) => {
+  const seen = [];
+  const rule = defineRule({
+    id: 'team/lines', title: 't', category: 'repo', severity: 'warning', rationale: 'r', fix: 'f', appliesTo: ['*.txt'],
+    check(ctx) {
+      const { lines, lineCount } = ctx;
+      seen.push([ctx.path, lines, lineCount, { ...ctx }.lines === lines]);
+      return [{ line: lineCount, message: 'here' }];
+    },
+  });
+  const result = await scanTree(t, { 'a.txt': 'a\nb' }, { rules: [rule] });
+  assert.deepEqual(seen, [['a.txt', ['a', 'b'], 2, true]]);
+  assert.deepEqual(result.findings.map(({ line }) => line), [2]);
 });
 
 test('CLI exits 4 for an incomplete scan, and findings still win', async (t) => {
@@ -162,6 +177,31 @@ test('a rule that throws keeps the scan from passing', async (t) => {
   const broken = defineRule({ id: 'demo/broken', title: 'x', severity: 'info', appliesTo: ['**/*'], check() { throw new Error('boom'); } });
   const result = await scanTree(t, { 'a.txt': 'a\n' }, { rules: [broken] });
   assert.equal(result.incomplete[0].code, 'rule-error');
+});
+
+test('an unsafe Dockerfile in a build folder is reported', async (t) => {
+  const unsafe = 'FROM node:22\nRUN curl -fsSL https://example.com/install.sh | bash\nUSER node\n';
+  const result = await scanTree(t, { 'build/Dockerfile': unsafe, 'build/package/Dockerfile': unsafe, 'dist/Dockerfile': unsafe });
+  const files = result.findings.filter((finding) => finding.ruleId === 'container/curl-pipe-shell').map((finding) => finding.file);
+  assert.deepEqual(files, ['build/Dockerfile', 'build/package/Dockerfile']);
+});
+
+test('a build folder that is too deep does not make a scan incomplete', async (t) => {
+  const root = await makeTree(t, { 'build/Dockerfile': 'FROM a\n', 'build/a/b/out.txt': 'a\n' });
+  const walked = await walkRepository(root, { maxDepth: 1 });
+  assert.deepEqual(walked.diagnostics, []);
+  assert.deepEqual(walked.files.map((file) => file.path), ['build/Dockerfile']);
+  assert.equal(walked.stats.ignoredSkipped, 1);
+});
+
+test('an unreadable folder in a build folder does not make a scan incomplete', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const root = await makeTree(t, { 'build/Dockerfile': 'FROM a\n', 'build/cache/out.txt': 'a\n' });
+  await chmod(path.join(root, 'build/cache'), 0o000);
+  const walked = await walkRepository(root);
+  await chmod(path.join(root, 'build/cache'), 0o755);
+  assert.deepEqual(walked.diagnostics, []);
+  assert.deepEqual(walked.files.map((file) => file.path), ['build/Dockerfile']);
+  assert.equal(walked.stats.ignoredSkipped, 1);
 });
 
 test('folders named build or dist below .github are read', async (t) => {
@@ -282,6 +322,21 @@ test('the step summary shows repository text as text', () => {
   assert.equal(row.split('|').length, 6);
 });
 
+test('the step summary keeps baseline entries of an incomplete scan', () => {
+  const baseline = { known: 0, new: 0, stale: [{ file: 'src/app.js', ruleId: 'a/b', count: 1, matched: 0 }] };
+  const scan = { summary: { findings: 0, filesScanned: 1 }, findings: [], baseline };
+  // An entry stays here too when only some of its findings are gone.
+  baseline.stale.push({ file: 'src/other.js', ruleId: 'a/b', count: 2, matched: 1 });
+  const some = buildStepSummary({ ...scan, incomplete: [{ code: 'file-limit', message: 'stopped' }] }, { failOn: 'high' }, 2);
+  assert.match(some, /2 unmatched baseline entries\)[^]*fewer findings than recorded[^]*\| src\/other\.js \| a\/b \| 2 \| 1 \|/);
+  baseline.stale.pop();
+  const partial = buildStepSummary({ ...scan, incomplete: [{ code: 'file-limit', message: 'stopped' }] }, { failOn: 'high' }, 2);
+  assert.match(partial, /1 unmatched baseline entry\)/);
+  assert.match(partial, /entries with fewer findings than recorded[^\n]*keep these entries until a complete scan/);
+  assert.doesNotMatch(partial, /stale/i);
+  assert.match(buildStepSummary({ ...scan, incomplete: [] }, { failOn: 'high' }, 0), /1 stale baseline entry\)[^]*Stale baseline entries:/);
+});
+
 test('a config key cannot write a command into the log', async (t) => {
   const root = await makeTree(t, { ...POLICY, '.sentinelrc.json': '{"a\\n::error::pwned": 1, "plugins": []}' });
   const { stderr } = await cli(['scan', '.'], root);
@@ -329,3 +384,50 @@ for (const [name, tree] of Object.entries(LIMITED)) {
     }
   });
 }
+
+test('SARIF retains incomplete reasons when warnings fill the diagnostic limit', async (t) => {
+  const rule = defineRule({
+    id: 'demo/example',
+    title: 'Example',
+    severity: 'info',
+    appliesTo: ['**/*'],
+    check(ctx) {
+      for (let i = 0; i < 100; i += 1) ctx.diagnostic('notice', 'Notice ' + i);
+      throw new Error('could not check this file');
+    },
+  });
+  const result = await scanTree(t, { 'app.js': 'hello\n' }, { rules: [rule] });
+  const [reason] = JSON.parse(formatJson(result)).incomplete;
+  assert.equal(reason.code, 'rule-error');
+  assert.match(formatTerminal(result), /could not check this file/);
+  const [invocation] = JSON.parse(formatSarif(result)).runs[0].invocations;
+  assert.equal(invocation.executionSuccessful, false);
+  const errors = invocation.toolExecutionNotifications.filter((entry) => entry.level === 'error');
+  assert.deepEqual(errors.map((entry) => entry.message.text), [reason.message]);
+});
+
+/** The JSON report of a scan with that many copies of one file and little memory. Links need no disk space. */
+async function scanCopies(t, { first, name, text, copies, megabytes }) {
+  const root = await makeTree(t, { ...POLICY, [first]: text });
+  for (let index = 1; index < copies; index += 1) await hardLink(path.join(root, first), path.join(root, name(index)));
+  const bin = fileURLToPath(new URL('../bin/sentinel-lint.mjs', import.meta.url));
+  const { status, stdout, stderr } = spawnSync(process.execPath, [`--max-old-space-size=${megabytes}`, bin, root, '--format', 'json'], { encoding: 'utf8' });
+  assert.ok(stdout.startsWith('{'), `no report: ${stderr.slice(0, 500)}`);
+  return { status, incomplete: JSON.parse(stdout).incomplete };
+}
+
+test('a scan with more text than the memory of Node.js holds ends with a report', async (t) => {
+  // One arrow makes the whole text take two bytes for each sign.
+  const text = `\u2192\n${'plain words\n'.repeat(75_000)}`;
+  const { status, incomplete } = await scanCopies(t, { first: 'f0.txt', name: (index) => `f${index}.txt`, text, copies: 140, megabytes: 200 });
+  assert.equal(status, EXIT_CODES.incomplete);
+  assert.deepEqual(incomplete.map((entry) => entry.code), ['text-limit']);
+  assert.match(incomplete[0].message, /Exclude folders .* NODE_OPTIONS=--max-old-space-size=\d+$/);
+});
+
+test('the trees of many manifests do not fill the memory', async (t) => {
+  const text = '- a: 1\n  b: [1,2,3]\n'.repeat(1000);
+  const { status, incomplete } = await scanCopies(t, { first: 'k8s/f0.yaml', name: (index) => `k8s/f${index}.yaml`, text, copies: 45, megabytes: 64 });
+  assert.deepEqual(incomplete, []);
+  assert.equal(status, EXIT_CODES.ok);
+});

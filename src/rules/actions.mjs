@@ -9,10 +9,13 @@
 
 import { defineRule } from '../rule-api.mjs';
 import { analyzeShellTaint } from './expression-taint.mjs';
-import { describeExpression, findExpressions, isUntrustedObject, isUntrustedPath } from './expressions.mjs';
+import { analyzeCmdTaint, startsWithDelayedExpansion } from './cmd-taint.mjs';
+import { describeExpression, findExpressions, isFixedPath, joinSources, isUntrustedObject, isUntrustedPath } from './expressions.mjs';
+import { judgeScript } from './input-sources.mjs';
+import { analyzePowerShellTaint } from './powershell-taint.mjs';
 import { collectShellUnits, scriptLines } from './run-script.mjs';
 import { mapEntries, resolveNode, scalarNode as yamlScalarNode, scalarOffset } from './yaml-reader.mjs';
-import { describeScript, posixShellScope, readWorkflow, reportWorkflowDiagnostics, sourcePositionAt } from './workflow-steps.mjs';
+import { describeScript, readWorkflow, reportWorkflowDiagnostics, shellScope, sourcePositionAt, startsWithNoclobber } from './workflow-steps.mjs';
 
 const WORKFLOW_GLOBS = [
   '.github/workflows/*.yml',
@@ -71,11 +74,11 @@ function scriptsOf(model) {
   for (const step of model.steps) {
     for (const node of step.runNodes) {
       owned.add(node);
-      scripts.push({ node, scope: step.scope });
+      scripts.push({ node, step, scope: step.scope });
     }
   }
   for (const run of model.runs) {
-    if (!owned.has(run.node)) scripts.push({ node: run.node, scope: model.scope });
+    if (!owned.has(run.node)) scripts.push({ node: run.node, step: null, scope: model.scope });
   }
   return scripts;
 }
@@ -96,33 +99,54 @@ function untrustedExpressions(node, scope) {
   });
 }
 
+/**
+ * Add a finding, once for each place. A script that several steps share is
+ * judged by the use that an outside contributor can reach.
+ */
+function addInjection(ctx, model, found, seen, offset, message, judge) {
+  const known = seen.get(offset);
+  if (known !== undefined && known.lesser !== true) return;
+  const judged = judge();
+  if (known !== undefined) {
+    if (judged.lesser !== true) Object.assign(known, { lesser: false, note: undefined }, judged);
+    return;
+  }
+  const finding = { ...model.yaml.position(offset), message, ...judged };
+  seen.set(offset, finding);
+  found.push(finding);
+}
+
+/** True when the text can only be true, false or a number, by the types of the inputs. */
+function printsConstrainedInputs({ outsider, inputs, unknown }, constrained) {
+  return !outsider && !unknown && inputs.length > 0 && inputs.every((name) => constrained.has(name));
+}
+
 const scriptInjection = defineRule({
   id: 'actions/script-injection',
   title: 'Untrusted GitHub context is interpolated into a shell script',
   category: 'actions',
   severity: 'critical',
+  lesserSeverity: 'warning',
   cwe: 'CWE-94',
   docsUrl: DOCS + 'actionsscript-injection',
   rationale:
-    'Pull request titles, issue bodies, commit messages and dispatch inputs are attacker controlled. Interpolating them into run: before the shell runs turns data into commands, a well documented Actions injection class.',
+    'Pull request titles, issue bodies and commit messages are attacker controlled, and an input is as safe as the workflow that passes it. Interpolating them into run: before the shell runs turns data into commands, a well documented Actions injection class.',
   fix: 'Put the value in an env: variable and reference the shell variable ("$TITLE"), which the shell treats as data. Never place ${{ github.event... }} directly in run:.',
   appliesTo: WORKFLOW_GLOBS,
   check(ctx) {
     const model = readWorkflow(ctx.text);
     reportWorkflowDiagnostics(ctx, model);
     const findings = [];
-    const seen = new Set();
-    for (const { node, scope } of scriptsOf(model)) {
+    const seen = new Map();
+    const constrained = constrainedWorkflowInputs(model, ctx.path);
+    for (const { node, step, scope } of scriptsOf(model)) {
       for (const found of untrustedExpressions(node, scope)) {
-        const offset = scalarOffset(node, found.start);
-        if (seen.has(offset)) continue;
-        seen.add(offset);
+        if (printsConstrainedInputs(found.described, constrained)) continue;
         const expression = found.text.trim();
         const snippet = expression.length > 70 ? `${expression.slice(0, 70)}...` : expression;
-        findings.push({
-          ...model.yaml.position(offset),
-          message: `Untrusted expression "\${{ ${snippet} }}" is interpolated directly into a shell script. Assign it to env: and use the shell variable instead.`,
-        });
+        addInjection(ctx, model, findings, seen, scalarOffset(node, found.start),
+          `Untrusted expression "\${{ ${snippet} }}" is interpolated directly into a shell script. Assign it to env: and use the shell variable instead.`,
+          () => judgeScript(ctx, found.described, { node, script: node.value, scope, reader: readerOf(step) }));
       }
     }
     return findings;
@@ -145,19 +169,17 @@ const githubScriptInjection = defineRule({
     const model = readWorkflow(ctx.text);
     reportWorkflowDiagnostics(ctx, model);
     const findings = [];
-    const seen = new Set();
+    const seen = new Map();
+    const constrained = constrainedWorkflowInputs(model, ctx.path);
     for (const step of model.steps) {
       for (const node of step.githubScripts) {
         for (const found of describeScript(node, step.scope)) {
-          const offset = scalarOffset(node, found.start);
-          if (!found.described.reaches || seen.has(offset)) continue;
-          seen.add(offset);
+          if (!found.described.reaches || printsConstrainedInputs(found.described, constrained)) continue;
           const text = found.text.trim();
           const snippet = text.length > 70 ? `${text.slice(0, 70)}...` : text;
-          findings.push({
-            ...model.yaml.position(offset),
-            message: `Untrusted expression "\${{ ${snippet} }}" is interpolated directly into JavaScript run by actions/github-script. Read it from context.payload, or assign it to env: and use process.env instead.`,
-          });
+          addInjection(ctx, model, findings, seen, scalarOffset(node, found.start),
+            `Untrusted expression "\${{ ${snippet} }}" is interpolated directly into JavaScript run by actions/github-script. Read it from context.payload, or assign it to env: and use process.env instead.`,
+            () => judgeScript(ctx, found.described, { node, script: node.value, scope: step.scope, reader: 'javascript' }));
         }
       }
     }
@@ -212,15 +234,68 @@ function constrainedInputPath(path, constrained) {
 }
 
 /** True when every untrusted path behind an env value is one of the constrained inputs. */
-function envOnlyReadsConstrainedInputs(entry, constrained) {
+function envOnlyReadsConstrainedInputs(entry, constrained, scope) {
   const paths = entry?.paths;
   if (!Array.isArray(paths) || paths.length === 0 || paths.length >= MAX_ENV_EVIDENCE_PATHS) return false;
   return paths.every((path) => {
     if (constrainedInputPath(path, constrained)) return true;
+    // The output of a step is no input. A variable has the paths behind it in this list.
+    if ((path[0] === 'steps' || path[0] === 'needs' || path[0] === 'github') && !isFixedPath(path)) return false;
+    if (path[0] === 'env' && scope.get(path[1]) === undefined) return false;
     // A serialized object such as toJSON(github.event) is untrusted even when
     // the object path itself is too short for isUntrustedPath.
     return !isUntrustedPath(path) && !isUntrustedObject(path);
   });
+}
+
+/** What goes wrong at one use in a PowerShell script. */
+function powerShellMessage({ kind, consumer, sourceEnv, copied, copyName }) {
+  const value = copied ? `PowerShell variable "${copyName}", a copy of step env variable "${sourceEnv}",` : `step env variable "${sourceEnv}"`;
+  if (kind === 'command-word') {
+    return copied
+      ? `Tainted ${value} controls which command PowerShell runs. Replace it with a fixed command and validated arguments.`
+      : `Tainted ${value} controls part of the shell command word even though command selection must not be attacker controlled. Replace it with a fixed command and validated arguments.`;
+  }
+  if (kind === 'shell-input') {
+    return `Text from ${value.replace(/,$/, '')} goes to the standard input of ${consumer}, which runs it as code. Pass the value as an argument or read it from the environment in the code.`;
+  }
+  if (kind === 'interpreter-code') {
+    return `Tainted ${value} is part of the code that ${consumer} gets on its command line. Quoting does not make that safe. Keep the code fixed and read ${sourceEnv} from the environment inside it.`;
+  }
+  return `Tainted ${value} is part of the text that ${consumer} runs as PowerShell code. Quoting does not make that safe. Keep the code fixed and use $env:${sourceEnv} in it as data.`;
+}
+
+/** GitHub runs a step without a shell setting in sh when the job has a container. */
+function shellNameOf(step) {
+  const { shell, reader, explicit } = shellScope(step);
+  return reader !== 'posix' ? reader : shell ?? (explicit || step.inContainer ? 'sh' : 'bash');
+}
+
+/** The reader for the script of a step, or null when an expression has a say in the shell. */
+const readerOf = (step) => (step === null || String(step.shell ?? step.jobShell ?? step.workflowShell ?? '').includes('${{') ? null : shellScope(step).reader);
+
+/** True when cmd reads !NAME! from the first line on. */
+const isDelayed = (step) => shellScope(step).reader === 'cmd' && startsWithDelayedExpansion(step.shell ?? step.jobShell ?? step.workflowShell);
+
+/** Unsafe uses of these variables in a script of the step. */
+function analyzeStep(step, script, names) {
+  const taint = names.map((name) => ({ name, sourceEnv: name }));
+  const { reader } = shellScope(step);
+  if (reader === 'powershell') return analyzePowerShellTaint(script, taint);
+  if (reader === 'cmd') return analyzeCmdTaint(script, taint, { delayed: isDelayed(step) });
+  return analyzeShellTaint(script, taint, { shell: shellNameOf(step), noclobber: startsWithNoclobber(step) });
+}
+
+function cmdMessage({ kind, consumer, sourceEnv, copied, copyName }) {
+  const value = copied ? `cmd variable "${copyName}" (a copy of step env variable "${sourceEnv}")` : `step env variable "${sourceEnv}"`;
+  const advice = `Use shell: pwsh or bash and pass "${sourceEnv}" as data in that shell.`;
+  if (kind === 'command-word') {
+    return `Tainted ${value} chooses the command that cmd runs. Name the command in the script. ${advice}`;
+  }
+  if (kind === 'interpreter-code') {
+    return `Tainted ${value} becomes part of the code that ${consumer} reads. Quoting in cmd cannot protect code passed to another parser. ${advice}`;
+  }
+  return `Tainted ${value} is expanded before ${consumer} parses the command line. Double quotes do not protect this expansion. ${advice}`;
 }
 
 const expressionDataflow = defineRule({
@@ -228,24 +303,25 @@ const expressionDataflow = defineRule({
   title: 'Untrusted step env data is expanded unsafely in a shell script',
   category: 'actions',
   severity: 'error',
+  lesserSeverity: 'warning',
   cwe: 'CWE-94',
   owasp: ['A03:2021-Injection'],
   docsUrl: DOCS + 'actionsexpression-dataflow',
   rationale:
-    'Assigning attacker controlled GitHub context to env is safe only while the shell keeps it as data. Unquoted expansion, command-position use, eval, source and shell -c turn that data back into shell syntax inside the same step.',
-  fix: 'Use the env variable only as a double-quoted data argument, or pass it to a non-shell API. Never use it as a command or feed it to eval, source or shell -c.',
+    'Assigning attacker controlled GitHub context to env is safe only while the shell keeps it as data. Unquoted expansion, command-position use, eval, source, shell -c and inline code such as python3 -c turn that data back into code inside the same step.',
+  fix: 'Use the env variable only as a double-quoted data argument, or pass it to a non-shell API. Never use it as a command or feed it to eval, source, shell -c or inline code such as python3 -c.',
   appliesTo: WORKFLOW_GLOBS,
   check(ctx) {
     const model = readWorkflow(ctx.text);
     reportWorkflowDiagnostics(ctx, model);
     const findings = [];
-    const analyzed = new Set();
+    const analyzed = new Map();
     const constrainedInputs = constrainedWorkflowInputs(model, ctx.path);
 
     for (const step of model.steps) {
       if (step.run === null || step.duplicateRun || step.duplicateEnv) continue;
-      const { shell, posix, explicit } = posixShellScope(step);
-      if (!posix) continue;
+      const { reader } = shellScope(step);
+      if (reader === null) continue;
 
       const tainted = [];
       const seenNames = new Set();
@@ -253,24 +329,30 @@ const expressionDataflow = defineRule({
         if (seenNames.has(entry.name)) continue;
         const scoped = step.scope.get(entry.name.toLowerCase());
         if (!scoped?.untrusted) continue;
-        if (envOnlyReadsConstrainedInputs(scoped, constrainedInputs)) continue;
+        if (envOnlyReadsConstrainedInputs(scoped, constrainedInputs, step.scope)) continue;
         seenNames.add(entry.name);
         tainted.push(entry);
       }
       if (tainted.length === 0) continue;
-      // GitHub runs a step without a shell setting in sh when the job has a container.
-      const shellName = shell ?? (explicit || step.inContainer ? 'sh' : 'bash');
+      const shellName = shellNameOf(step);
       // The same anchored script with the same env and shell gives the same answer.
-      const key = `${step.run.node.start}|${shellName}|${tainted.map((entry) => `${entry.name}@${entry.line}:${entry.column}`).join('|')}`;
-      if (analyzed.has(key)) continue;
-      analyzed.add(key);
+      const noclobber = startsWithNoclobber(step);
+      const key = `${step.run.node.start}|${shellName}|${noclobber}|${isDelayed(step)}|${tainted.map((entry) => `${entry.name}@${entry.line}:${entry.column}`).join('|')}`;
+      const judge = (sourceEnv) => judgeScript(ctx, step.scope.get(sourceEnv.toLowerCase()), { node: step.run.node, script: step.run.text, scope: step.scope, reader: readerOf(step) });
+      if (analyzed.has(key)) {
+        // The values can still come from somewhere else in this job.
+        for (const { finding, sourceEnv, related } of analyzed.get(key)) {
+          if (finding.lesser !== true) continue;
+          const judged = judge(sourceEnv);
+          if (judged.lesser !== true) Object.assign(finding, { lesser: false, note: undefined }, judged, { related: [...related, ...(judged.related ?? [])] });
+        }
+        continue;
+      }
+      const reported = [];
+      analyzed.set(key, reported);
 
       const source = step.run.source;
-      const analysis = analyzeShellTaint(
-        step.run.text,
-        tainted.map((entry) => ({ name: entry.name, sourceEnv: entry.name })),
-        { shell: shellName },
-      );
+      const analysis = analyzeStep(step, step.run.text, tainted.map((entry) => entry.name));
       for (const diagnostic of analysis.diagnostics) {
         ctx.diagnostic?.(diagnostic.code, diagnostic.message);
       }
@@ -298,7 +380,26 @@ const expressionDataflow = defineRule({
         const endPosition = sourcePositionAt(source, first.end);
         const copiedName = first.copied ? first.copyName ?? first.variableName : null;
         let message;
-        if (first.copied) {
+        if (reader === 'powershell') message = powerShellMessage(first);
+        else if (reader === 'cmd') message = cmdMessage(first);
+        else if (first.kind === 'interpreter-option') {
+          const text = first.copied ? `shell variable "${copiedName}", a copy of step env variable "${sourceEnv}",` : `step env variable "${sourceEnv}"`;
+          if (/^(?:lua|perl|rscript)/.test(first.consumer)) {
+            const [does, how] = first.consumer.startsWith('lua')
+              ? ['runs the first argument behind its inline code as a script', 'os.getenv']
+              : first.consumer.startsWith('perl')
+                ? ['reads an argument behind its inline code as an option when it starts with a dash, and can run it as a command when it opens it as a file', '%ENV']
+                : ['reads -e behind its inline code too, and then runs the next argument as code', 'Sys.getenv'];
+            message = `${first.consumer} ${does}, and here that is ${text.replace(/,$/, '')}. Read the value with ${how} in the code instead.`;
+          } else {
+            message = `${first.consumer} can read ${text} as one of its own options, so text that starts with a dash can change what runs. Put -- in front of the value, or read it from the environment in the code.`;
+          }
+        } else if (first.kind === 'array-splitting') {
+          message = `Bash can split text from step env variable "${sourceEnv}" into extra arguments and expand filename patterns when building "${copiedName}". Quoting the array here is too late. Quote the value in the assignment for one argument.`;
+          if (first.canUseMapfile) message += ` For one argument per line in Bash 4 or later, use mapfile -t ${copiedName} <<< "$${sourceEnv}".`;
+        } else if (first.scriptFile !== undefined) {
+          message = `Text from step env variable "${sourceEnv}" is written to ${first.scriptFile === null ? 'a script file' : `"${first.scriptFile}"`}, which the shell runs as code. Keep the script fixed and pass the value as an argument or in its environment.`;
+        } else if (first.copied) {
           message = `Tainted shell variable "${copiedName}" is derived from step env variable "${sourceEnv}" and is expanded unsafely in this shell script. Quote the original env use as data or remove the copy into shell code.`;
         } else if (first.kind === 'command-word') {
           message = `Tainted step env variable "${sourceEnv}" controls part of the shell command word even though command selection must not be attacker controlled. Replace it with a fixed command and validated arguments.`;
@@ -312,12 +413,15 @@ const expressionDataflow = defineRule({
           message = `Text from step env variable "${sourceEnv}" is in the output of a command that ${first.consumer} runs as code. Quoting does not make that safe. Pass the value to the script as an argument or in its environment.`;
         } else if (first.consumer === 'trap') {
           message = `Tainted step env variable "${sourceEnv}" is part of the command that trap runs later. Quoting does not make that safe. Put the trap command in single quotes and "$${sourceEnv}" inside it.`;
+        } else if (first.kind === 'interpreter-code') {
+          message = `Tainted step env variable "${sourceEnv}" is part of the code that ${first.consumer} gets on its command line. Quoting does not make that safe. Keep the code fixed and read ${sourceEnv} from the environment inside it.`;
         } else if (first.kind === 'dangerous-consumer' || first.kind === 'shell-fed-heredoc') {
           message = `Tainted step env variable "${sourceEnv}" is passed to eval, source or a shell -c command. Quoting does not make that safe because the consumer interprets the value as code.`;
         } else {
           message = `Tainted step env variable "${sourceEnv}" assigned from an untrusted GitHub event expression is expanded without double quotes in this shell script. Word splitting and globbing can alter command arguments or paths, so use "$${sourceEnv}" as data or pass it to a non-shell API.`;
         }
 
+        const judged = judge(sourceEnv);
         const related = [
           {
             file: ctx.path,
@@ -354,14 +458,17 @@ const expressionDataflow = defineRule({
           });
         }
 
-        findings.push({
+        const finding = {
           line: position.line,
           column: position.column,
           endLine: endPosition.line,
           endColumn: endPosition.column,
           message,
-          related,
-        });
+          ...judged,
+          related: [...related, ...(judged.related ?? [])],
+        };
+        findings.push(finding);
+        reported.push({ finding, sourceEnv, related });
       }
     }
 
@@ -928,6 +1035,9 @@ function isPinnedByActionsLock(spec, workflowPath, lock) {
   return dependency !== undefined && LOCKFILE_COMMIT_RE.test(dependency.commit ?? '');
 }
 
+// These workflows look at the tag that they are called with, and fail without one.
+export const NEEDS_TAG = /^slsa-framework\/slsa-github-generator\//i;
+
 export function assessUnpinnedActionReference(spec, workflowPath, config, lock) {
   if (spec.startsWith('./') || spec.startsWith('$/') || spec.startsWith('docker://')) return null;
   const at = spec.lastIndexOf('@');
@@ -1039,7 +1149,7 @@ export function collectPullRequestTargetCheckoutEvidence(input) {
       if (inputName !== 'ref' && inputName !== 'repository') continue;
       const paths = findExpressions(input.value).flatMap((found) => describeExpression(found.text, step.scope).paths);
       if (inputName === 'ref') {
-        if (!paths.some(isPullRequestHeadPath) && !(paths.length > 0 && /\brefs\/pull\//.test(input.value))) continue;
+        if (!paths.some(isPullRequestHeadPath) && !/\brefs\/pull\//.test(input.value)) continue;
         findings.push({
           line: input.valueLine,
           column: input.valueColumn,
@@ -1146,6 +1256,7 @@ const envFileInjection = defineRule({
   title: 'Untrusted GitHub context is written to GITHUB_ENV or GITHUB_PATH',
   category: 'actions',
   severity: 'critical',
+  lesserSeverity: 'warning',
   cwe: 'CWE-94',
   owasp: ['A03:2021-Injection'],
   docsUrl: DOCS + 'actionsenv-file-injection',
@@ -1157,11 +1268,12 @@ const envFileInjection = defineRule({
     const model = readWorkflow(ctx.text);
     reportWorkflowDiagnostics(ctx, model);
     const findings = [];
-    const seen = new Set();
+    const seen = new Map();
+    const constrained = constrainedWorkflowInputs(model, ctx.path);
 
-    for (const { node, scope } of scriptsOf(model)) {
+    for (const { node, step, scope } of scriptsOf(model)) {
       if (!GITHUB_FILE_TARGET_RE.test(node.value)) continue;
-      const untrusted = untrustedExpressions(node, scope);
+      const untrusted = untrustedExpressions(node, scope).filter((found) => !printsConstrainedInputs(found.described, constrained));
       if (untrusted.length === 0) continue;
       node.units ??= collectShellUnits(node.value, (text) => GITHUB_FILE_TARGET_RE.test(text));
       let cursor = 0;
@@ -1172,15 +1284,14 @@ const envFileInjection = defineRule({
         if (found.start >= unit.end) continue;
         const target = GITHUB_FILE_TARGET_RE.exec(unit.text);
         if (target === null) continue;
-        const offset = scalarOffset(node, found.start);
-        if (seen.has(offset)) continue;
-        seen.add(offset);
         const name = target.slice(1).find((group) => group !== undefined).toUpperCase();
         const snippet = found.text.replace(/\s+/g, ' ').trim();
-        findings.push({
-          ...model.yaml.position(offset),
-          message: `Untrusted expression "\${{ ${snippet} }}" is written to GITHUB_${name}. Runner command files must never receive pull request or issue controlled text.`,
-        });
+        // One finding stands for every value that this command writes.
+        const written = [];
+        for (let index = cursor; index < untrusted.length && untrusted[index].start < unit.end; index += 1) written.push(untrusted[index].described);
+        addInjection(ctx, model, findings, seen, scalarOffset(node, found.start),
+          `Untrusted expression "\${{ ${snippet} }}" is written to GITHUB_${name}. Runner command files must never receive pull request or issue controlled text.`,
+          () => judgeScript(ctx, joinSources(written), { node, script: node.value, scope, reader: readerOf(step) }));
       }
     }
     return findings;

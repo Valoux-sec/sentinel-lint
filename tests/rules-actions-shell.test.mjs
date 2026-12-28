@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { analyzeShellTaint } from '../src/rules/expression-taint.mjs';
+import { safeArrays, splitArrays } from './array-scripts.mjs';
 import { byRule, scanTree } from './helpers.mjs';
 
 const WORKFLOW = '.github/workflows/a.yml';
@@ -103,6 +104,109 @@ test('actions/expression-dataflow does not widen typed input suppression beyond 
   ].join('\n');
   const result = await scanTree(t, { [WORKFLOW]: mixed });
   assert.equal(byRule(result, 'actions/expression-dataflow').length, 1);
+});
+
+test('actions/expression-dataflow points from whole array arguments to the split assignment', async (t) => {
+  const script = 'files=($CHANGED_FILES)\ntar "${files[@]}"';
+  const result = await scanTree(t, { [WORKFLOW]: workflow(script).replace('T:', 'CHANGED_FILES:') });
+  const findings = byRule(result, 'actions/expression-dataflow');
+  assert.equal(findings.length, 1);
+  const [finding] = findings;
+  assert.equal(finding.line, 11);
+  assert.match(finding.message, /files/);
+  assert.match(finding.message, /mapfile -t files <<< "\$CHANGED_FILES"/);
+  assert.deepEqual(finding.related.map(({ line }) => line), [8, 10, 11]);
+});
+
+test('actions/expression-dataflow limits mapfile advice to a single unchanged value', async (t) => {
+  for (const assignment of [
+    'args=(--label bot $T)', 'args+=($T)', 'args=(prefix$T)', 'x="prefix$T"; args=($x)',
+    'readonly args=($T)', 'declare -a args=($T)', 'typeset -a args=($T)', 'local args=($T)',
+  ]) {
+    const result = await scanTree(t, { [WORKFLOW]: workflow('f() { ' + assignment + '; gh pr edit 1 "${args[@]}"; }; f') });
+    const [finding] = byRule(result, 'actions/expression-dataflow');
+    assert.match(finding.message, /Quote the value in the assignment/, assignment);
+    assert.doesNotMatch(finding.message, /mapfile/, assignment);
+  }
+});
+
+test('actions/expression-dataflow distinguishes split array arguments from stored data', async (t) => {
+  await reports(t, [
+    'x="$T"; y=($x); tar "${y[@]}"',
+    'files=(fixed "$T" ${T}); tar "${files[@]}"',
+    'files+=($T); tar "${files[@]}"',
+    'files=($T); files+=(fixed); tar "${files[@]}"',
+    'files=($T); args=("${files[@]}"); tar "${args[@]}"',
+    'files=($T); mapfile -O 1 files <<< fixed; tar "${files[@]}"',
+    'IFS=,; files=($T); tar "${files[@]}"',
+  ]);
+  await accepts(t, [
+    'files=($T)',
+    'files=("$T"); tar "${files[@]}"',
+    'files=($T); files=(fixed); tar "${files[@]}"',
+    'files=($T); files=("$T"); tar "${files[@]}"',
+    'files=($T); tar "${files[0]}" "${files[*]}"',
+    'files=([0]=$T); tar "${files[@]}"',
+    'IFS=""; files=($T); tar "${files[@]}"',
+    '[[ $T =~ ^[0-9]+$ ]] || exit 1\nfiles=($T); tar "${files[@]}"',
+    'n=$(gh api "x/$T" --jq .id); files=($n); tar "${files[@]}"',
+    'read -ra files <<< "$T"; tar "${files[@]}"',
+    'files=($T); read -ra files <<< "$T"; tar "${files[@]}"',
+    'mapfile -t files <<< "$T"; tar "${files[@]}"',
+    'files=($T); mapfile -t files <<< "$T"; tar "${files[@]}"',
+  ]);
+  await accepts(t, ['files=($T); tar "${files[@]}"'], { shell: 'zsh' });
+});
+
+test('actions/expression-dataflow clears split arrays in the block that replaces them', async (t) => {
+  await accepts(t, safeArrays);
+});
+
+test('actions/expression-dataflow keeps split arrays across optional or isolated replacements', async (t) => {
+  await reports(t, splitArrays);
+});
+
+test('actions/expression-dataflow keeps scalar typeset handling outside Bash arrays', () => {
+  const script = 'f() { typeset x=$T; echo "$x"; }; f';
+  const { events } = analyzeShellTaint(script, [{ name: 'T', sourceEnv: 'T' }]);
+  assert.deepEqual(events.map(({ kind, start }) => [kind, start]), [['unquoted', script.indexOf('$T')]]);
+});
+
+test('actions/expression-dataflow follows the split element rather than a quoted neighbor', () => {
+  const script = 'files=("$A" $B); tar "${files[@]}"';
+  const { events } = analyzeShellTaint(script, ['A', 'B'].map((name) => ({ name, sourceEnv: name })));
+  assert.deepEqual(events.map((event) => event.sourceEnv), ['B']);
+});
+
+test('actions/expression-dataflow keeps the array source when only one element changes', () => {
+  const script = 'files=($T); files[0]="$U"; tar "${files[@]}"';
+  const { events } = analyzeShellTaint(script, ['T', 'U'].map((name) => ({ name, sourceEnv: name })));
+  assert.deepEqual(events.map((event) => event.sourceEnv), ['T']);
+});
+
+test('actions/expression-dataflow reports each split array source once', async (t) => {
+  const script = 'files=($T $U); tar "${files[@]}"';
+  const yaml = workflow(script).replace('        run:', '          U: ${{ github.event.pull_request.body }}\n        run:');
+  const result = await scanTree(t, { [WORKFLOW]: yaml });
+  const findings = byRule(result, 'actions/expression-dataflow');
+  assert.equal(findings.length, 2);
+  assert.deepEqual(findings.map((finding) => finding.related[0].line).sort(), [8, 9]);
+  for (const finding of findings) assert.doesNotMatch(finding.message, /mapfile/);
+
+  const copied = 'files=("$A" $T $U $T); args=("${files[@]}"); tar "${args[@]}"';
+  const { events } = analyzeShellTaint(copied, ['A', 'T', 'U'].map((name) => ({ name, sourceEnv: name })));
+  assert.deepEqual(events.map((event) => event.sourceEnv), ['T', 'U']);
+});
+
+test('actions/expression-dataflow keeps one report for an already unsafe array use', () => {
+  for (const [use, kind] of [
+    ['"${files[@]}"', 'command-word'],
+    ['tar ${files[@]}', 'unquoted'],
+    ['eval "${files[@]}"', 'dangerous-consumer'],
+  ]) {
+    const { events } = analyzeShellTaint(`files=($T); ${use}`, [{ name: 'T', sourceEnv: 'T' }]);
+    assert.deepEqual(events.map((event) => event.kind), [kind], use);
+  }
 });
 
 test('actions/expression-dataflow keeps the strongest of several uses in a copy', async (t) => {
@@ -603,6 +707,216 @@ test('actions/expression-dataflow reports attacker text in arithmetic', async (t
   ]);
 });
 
+test('actions/expression-dataflow tells a command substitution with arithmetic in it from arithmetic', async (t) => {
+  await accepts(t, [
+    'x=$(echo "$T" $((1+1)))\necho "$x"',
+    'x=$(echo "$T" | wc -c; echo "$((1+1))")\necho "$x"',
+    'x=$((echo "$(echo "$T")"; echo $((1+1))); (echo two))\necho "$x"',
+  ]);
+  await reports(t, [
+    'x=$((echo "$T" $((1+1))); (echo two))\neval "$x"',
+    'x=$((echo "$(tar $T)"); (echo $((1+1))))',
+    'x=$(( $T + $((1+1)) ))',
+  ]);
+  const { events } = analyzeShellTaint('x=$(eval "$T"; echo $((1+1)))', [{ name: 'T', sourceEnv: 'T' }]);
+  assert.deepEqual(events.map((event) => event.kind), ['dangerous-consumer']);
+});
+
+test('actions/expression-dataflow reports text that a command copies into arithmetic', async (t) => {
+  await reports(t, [
+    'x=$((echo "$(printf %s "$T")"))',
+    'x="$((echo "`printf %s "$T"`"))"',
+    'x=$(( $(echo "$T") + 1 ))',
+    'x=$(( $(echo $T) + 1 ))',
+    'x=$(( $(echo "$T" | cat) + 1 ))',
+    '(( $(cat <<< "$T") > 3 ))',
+  ]);
+  await accepts(t, [
+    'x=$(( $(echo "$T" | wc -c) + 1 ))',
+    'x=$(( $(echo "$T" | grep -oE "^[0-9]+") + 1 ))',
+    'x=$(( $(printf %d "$T") + 1 ))',
+    'x=$(( $(printf "%.0f" "$T") + 1 ))',
+    'x=$(printf %.0f "$T")\ny=$(( x + 1 ))',
+    'x=$(( $(date -d "$T" +%s) - 60 ))',
+    'x=$(( $(gh pr view "$T" --json number --jq .number) + 1 ))',
+    'x=$(( $(echo "${#T}") + 1 ))',
+    'x=$(( $(echo "${T//[!0-9]/}") + 1 ))',
+    'x=$(( $(echo "${T//[^[:digit:]]/}") + 1 ))',
+    'x=$((echo "$(printf %s "$T")") )',
+  ]);
+});
+
+test('actions/expression-dataflow only counts output that reaches the substitution', async (t) => {
+  await accepts(t, [
+    'x=$(( $(echo "$T" >&2; echo 1) ))',
+    'x=$(( $(echo "$T" >/dev/null; echo 1) ))',
+    'x=$(( $(echo "$T" > file; echo 1) ))',
+    'x=$(( $(echo "$T" >> "$GITHUB_STEP_SUMMARY"; echo 1) ))',
+    'x=$(echo "$T" > file; echo 1); tar $x',
+    'x=$(echo "$T" > file; echo "$((N + 1))"); tar $x',
+  ]);
+  await reports(t, [
+    'x=$(( $(echo "$T" 2>/dev/null) ))',
+    'x=$(( $(echo "$T" >/dev/stdout) ))',
+    'x=$(echo "$T" > file; cat file); tar $x',
+    'x=$(echo "$T" > file; echo "$(cat file)"); tar $x',
+    'x=$(echo "$T" > file; echo "$(( $(cat file) ))"); tar $x',
+    'x=$(echo "$T" > file; printf "%s\\n" "$(< file)"); (( x > 1 ))',
+  ]);
+});
+
+test('actions/expression-dataflow distinguishes associative keys from arithmetic indexes', async (t) => {
+  await accepts(t, [
+    'declare -A m; m[$(echo "$T")]=1',
+    'declare -A m; m[$T]=1; m[$(echo "$T")]=2',
+    'declare -A m=(); m[$(echo "$T")]=1',
+  ]);
+  await reports(t, [
+    'declare -a m; m[$(echo "$T")]=1',
+    'declare -A m; m[$(echo $T)]=1',
+    'declare -A m; unset m; m[$(echo "$T")]=1',
+    'if false; then declare -A m; fi; m[$(echo "$T")]=1',
+  ]);
+});
+
+test('actions/expression-dataflow follows grouped output and substitutions in Bash arithmetic', async (t) => {
+  await reports(t, [
+    'x=$(( $( (echo "$T") ) ))',
+    'x=$(( $({ echo "$T"; }) ))',
+    'x=$(( $(if true; then echo "$T"; fi) ))',
+    '[[ $(echo "$T") -gt 0 ]]',
+    '[[ 5 -eq "$(echo "$T")" ]]',
+    'x=$[ $(echo "$T") + 1 ]',
+    'echo "$[ T + 1 ]"',
+  ]);
+  await accepts(t, [
+    'x=$(( $( (echo "$T") | wc -c) ))',
+    'x=$(( $({ echo "$T" >/dev/null; echo 1; }) ))',
+    'x=$(( $( (echo "$T") >/dev/null; echo 1) ))',
+    'x=$(( $( { echo "$T"; } >/dev/null; echo 1) ))',
+    'x=$(( $( if true; then echo "$T"; fi >/dev/null; echo 1) ))',
+    'echo "$[ $(echo "$T" | wc -c) ]"',
+    'x=$(( $(if [[ -n "$T" ]]; then echo 1; fi) ))',
+    '[[ $(echo "$T") == "2+3" ]]',
+    '[[ $(echo "$T" | wc -c) -gt 0 ]]',
+    'x=$[ $(echo 1) + 1 ]',
+    'echo \'$[ $(echo "$T") + 1 ]\'',
+  ]);
+});
+
+test('actions/expression-dataflow recognizes width, precision and length in numeric printf conversions', async (t) => {
+  await accepts(t, [
+    'x=$(( $(printf %lf "$T") ))',
+    'x=$(( $(printf %*f 4 "$T") ))',
+    'x=$(( $(printf %.*f 2 "$T") ))',
+    'x=$(( $(printf %ld "$T") ))',
+    'x=$(printf %ld "$T"); tar $x',
+  ]);
+  await reports(t, [
+    'x=$(( $(printf %*s 4 "$T") ))',
+    'x=$(( $(printf %.*s 2 "$T") ))',
+    'x=$(( $(printf "%ld %s" 1 "$T") ))',
+  ]);
+});
+
+test('actions/expression-dataflow accepts a last declaration word filtered to digits', async (t) => {
+  await accepts(t, [
+    'export N="${T//[!0-9]/}"; tar $_',
+    'export N="${T//[^[:digit:]]/}"; tar $_',
+  ]);
+  await reports(t, [
+    'export N="${T/[!0-9]/}"; tar $_',
+    'export N="${T//[!0-9]/}$T"; tar $_',
+    'export N="$T${T//[!0-9]/}"; tar $_',
+    'export N="${T//[!0-9]/}" M="$T"; tar $_',
+  ]);
+});
+
+test('actions/expression-dataflow follows the last word of a command into $_', async (t) => {
+  await reports(t, [
+    ': "$T"; eval "$_"',
+    ': a "$T"\ntar $_',
+    'mkdir -p "$T" && cd $_',
+    ': "$T"; x=$_\neval "$x"',
+    ': "$T"; x=$(echo "$_")\ntar ${x}',
+    ': "$T"; [[ -n a ]]; tar ${_}',
+    ': "$T"; if [[ -n a ]]; then tar $_; fi',
+    ': "$T"; : a | cat; tar $_',
+    ': "$T"; (: a); tar $_',
+    ': "$T"; f() { : a; }\ntar $_',
+    ': "$T" || : a; tar $_',
+    // Bash 5.2 keeps the whole x=... of a declaration.
+    'export x="$T"; tar $_',
+    'declare x="$T"\neval "$_"',
+    'f() { local x="$T"; tar $_; }\nf',
+    'f() { : a "$1"; }\nf "$T"\ntar $_',
+    'f() { set -- "$T"; : "$1"; tar $_; }\nf',
+  ]);
+  await accepts(t, [
+    'mkdir -p "$T" && cd "$_"',
+    ': "$T"; : a; eval "$_"',
+    ': "$T" a; tar $_',
+    ': "$T"; y=1; tar $_',
+    'x="$T"; tar $_',
+    ': "$T"; export y=1; tar $_',
+    'export x="$T" y; tar $_',
+    'declare -a x=("$T"); tar $_',
+    'export x="$T"; cd "$_"',
+    ': "$T"; true; tar $_',
+    ': "$T" | cat; tar $_',
+    '(: "$T"); tar $_',
+    '(: "$T"; : b); tar $_',
+    'x=$(: "$T"); tar $_',
+    'f() { : "$T"; }\nf a; tar $_',
+    ': "$T"; bash -c \'tar $_\'',
+    'x=$(echo "$T" | wc -c); : "$x"; tar $_',
+    'read -r x _ <<< "$T"\n: a; tar $_',
+    ': "$T"; for i in a b; do : "$i"; tar $_; done',
+  ]);
+  // dash does not set $_.
+  await accepts(t, [': "$T"; tar $_'], { shell: 'dash {0}' });
+});
+
+test('actions/expression-dataflow reads the body of a function with any name that Bash takes', async (t) => {
+  for (const name of ['my_f', 'my-f', 'ns::f', 'a.b-c', 'a:b', '1x', 'a+b', 'a/b']) {
+    await reports(t, [
+      `x="$T"\n${name}() { x=a; }\neval "$x"`,
+      `x="$T"\n${name} ()\n{\n  x=a\n}\neval "$x"`,
+      `x="$T"\nfunction ${name} { x=a; }\neval "$x"`,
+      `${name}() { bash; }\necho "$T" | ${name}`,
+    ]);
+    await accepts(t, [
+      `${name}() { tar $1; }\nset -- "$T"\n${name} a`,
+      `${name}() { cat; }\necho "$T" | ${name}`,
+      `x="$T"\n${name}() { :; }\nx=a\ntar $x`,
+    ]);
+  }
+  // An empty array and a group behind it are no function.
+  await accepts(t, ['x="$T"\ny=()\n{ x=a; }\ntar $x']);
+});
+
+test('actions/expression-dataflow reads function as a keyword only where a command starts', async (t) => {
+  await accepts(t, [
+    'x="$T"\necho function main {\nx=a\ntar $x',
+    'x="$T"\necho a function main { b\nx=a\ntar $x',
+    'x="$T"\n"function" main {\nx=a\ntar $x',
+    'x="$T"\necho a > function main {\nx=a\ntar $x',
+    'x="$T"\nfiles=(function main {)\nx=a\ntar $x',
+    'echo function cat\nx=$(echo "$T" | wc -c)\ntar $x',
+    'echo function wc\nx=$(echo "$T" | wc -c)\ntar $x',
+  ]);
+  await reports(t, [
+    'x="$T"\nfunction main {\nx=a\n}\neval "$x"',
+    'x="$T"\nif true; then function main { x=a; }; fi\neval "$x"',
+    'x="$T"\ntrue && function main { x=a; }\neval "$x"',
+    'x="$T"\n{ function main { x=a; }; }\neval "$x"',
+    'x="$T"\ncase a in a) function main { x=a; };; esac\neval "$x"',
+    'x="$T"\nf() { function main { x=a; }; }\neval "$x"',
+    'function wc { cat; }\nx=$(echo "$T" | wc -c)\ntar $x',
+    'if true; then function wc { cat; }; fi\nx=$(echo "$T" | wc -c)\ntar $x',
+  ]);
+});
+
 const NUMBER = '[[ $T =~ ^[0-9]+$ ]]';
 const USE = '[[ $(( $T )) -eq 1 ]]';
 
@@ -846,9 +1160,50 @@ test('actions/expression-dataflow accepts a here-document that is only counted',
   ]);
 });
 
+test('actions/expression-dataflow follows a script file through a variable with one fixed value', async (t) => {
+  const known = (rest, value = './f.sh') => `file=${value}\n${rest}`;
+  await reports(t, [
+    ...['"$file"', '$file', '. "$file"', 'source "$file"', 'bash "$file"', 'chmod +x "$file"\n"$file"', 'cat "$file" | bash'].map((run) => known(`echo "$T" > f.sh\n${run}`)),
+    ...['./f.sh', 'bash f.sh', '"$file"', 'bash "${file#./}"'].map((run) => known(`echo "$T" > "$file"\n${run}`)),
+    // These two read the file in this folder. A slash in front runs it.
+    ...['. "$file"', 'bash "$file"', '"./$file"', './f.sh'].map((run) => known(`echo "$T" > "$file"\n${run}`, 'f.sh')),
+    'dir=./x\necho "$T" > x/f.sh\n"$dir/f.sh"',
+    'dir=x\nfile=f.sh\necho "$T" > "$dir/$file"\nbash ./x/f.sh',
+    known('echo \'eval "$T"\' > f.sh\nbash "$file"'),
+    known('x=$(echo "$T" > "$file")\n./f.sh'),
+    // The value is known in only one of the two places.
+    known('x=$(echo "$T" > "$file")\neval "$CODE"\n"$file"'),
+    known('w() { echo "$T" > "$file"; }\nw\n"$file"\neval "$CODE"'),
+    known('echo "$T" > "$file"\neval \'bash "$file"\''),
+    // The value is not known, so the name stands for itself.
+    ...['read -r file', 'for file in *.sh; do :; done', '[ -f f.sh ] && file=f.sh', 'if [ -f f.sh ]; then file=f.sh; fi', '(file=f.sh)', 'file=f.sh | cat', 'g() { file=f.sh; }\ng', 'file=f.sh true', 'eval "$CODE"\nfile=f.sh', 'file=\n: "${file:=./f.sh}"'].map((first) => `${first}\necho "$T" > "$file"\n"$file"`),
+    // Another PATH can hold this folder.
+    'PATH=.:$PATH\nfile=f.sh\necho "$T" > "$file"\n"$file"',
+  ]);
+  await accepts(t, [
+    // Looked up on PATH.
+    known('echo "$T" > "$file"\n"$file"', 'f.sh'),
+    known('echo "$T" > "$dir$file"\n"$dir$file"', 'f.sh\ndir=x'),
+    known('echo "$T" > f.sh\nbash "$file"', './g.sh'),
+    known('echo "$T" > "$file"\necho ok > ./f.sh\n"$file"'),
+    known('echo "$T" > f.sh\necho ok > "$file"\n./f.sh'),
+    known('echo "$T" > "${file%.sh}"\n./f.sh'),
+    known('echo "$T" > "${file%.sh}.txt"\n./f.sh'),
+  ]);
+});
+
 test('actions/expression-dataflow says how the text reaches the shell', async (t) => {
   for (const [script, message] of [
     ['echo "$T" | bash', /"T" is in the output of a command that bash runs as code/],
+    ['echo "$T" > fixture.sh\n./fixture.sh', /"T" is written to "\.\/fixture\.sh", which the shell runs as code/],
+    ['value="$T"\necho "$value" > fixture.sh\n./fixture.sh', /"T" is written to "\.\/fixture\.sh", which the shell runs as code/],
+    ['echo "$T" > fixture.sh\nsudo "$PWD/fixture.sh"', /"T" is written to "\$PWD\/fixture\.sh", which the shell runs as code/],
+    // A name with other characters is left out.
+    ['echo "$T" > "./[a](b).sh"\n"./[a](b).sh"', /"T" is written to a script file, which the shell runs as code/],
+    ['d=/tmp/a\necho "$T" > "${d}_run.sh"\n"${d}_run.sh"', /"T" is written to a script file, which the shell runs as code/],
+    ['file=./f.sh\necho "$T" > f.sh\n"$file"', /"T" is written to "\$file", which the shell runs as code/],
+    // A baseline knows a finding by its message, so the one from before stays.
+    ['echo "$T" > fixture.sh\nbash fixture.sh', /"T" is in the output of a command that bash runs as code/],
     ['source <(echo "$T")', /"T" is in the output of a command that source runs as code/],
     ['trap "$T" EXIT', /"T" is part of the command that trap runs later/],
     ['(( T ))', /"T" is expanded in a shell test construct or in arithmetic/],
@@ -856,4 +1211,297 @@ test('actions/expression-dataflow says how the text reaches the shell', async (t
     const [finding] = byRule(await scanTree(t, { [WORKFLOW]: workflow(script) }), 'actions/expression-dataflow');
     assert.match(finding.message, message, script);
   }
+});
+
+test('actions/expression-dataflow reports untrusted text in inline code of other programs', async (t) => {
+  await reports(t, [
+    'python3 -c "$T"',
+    'python -c "print(\'$T\')"',
+    '/usr/bin/python3.12 -Ic "$T"',
+    'python3 -W ignore -X utf8 -c "$T"',
+    'python3 -c"$T"',
+    'python3 -Wonce -c "$T"',
+    'python3 -Ximporttime -c "$T"',
+    'python3 $OPTS -c "$T"',
+    'sudo env A=b python3 -c "$T"',
+    'x="$T"\npython3 -c "$x"',
+    'python3 -c "$(echo "$T")"',
+    'n=$(python3 -c "$T")',
+    'bash -c \'python3 -c "$T"\'',
+    'cmd=(python3 -c "$T")\n"${cmd[@]}"',
+    'perl -e "$T"',
+    'perl -lane "$T" file',
+    'perl -i.bak -pe "s/a/$T/" file',
+    'perl -e 1 -e "$T"',
+    'ruby -e "$T"',
+    'ruby -rjson -ne "$T"',
+    'node -e "$T"',
+    'node --eval "$T"',
+    'node --eval="$T"',
+    'node -r ./a.js -p "$T"',
+    'node --input-type=module -e "$T"',
+    'bun -e "$T"',
+    'deno eval "$T"',
+    'php -r "$T"',
+    'php -d a=b -r "$T"',
+    'Rscript -e "$T"',
+    'lua -e "$T"',
+    'osascript -l JavaScript -e "$T"',
+    'awk "$T" file',
+    'awk -F, "/$T/ { print }" file',
+    'awk -v a=b -- "$T" file',
+    'gawk -e "$T" file',
+  ]);
+  await accepts(t, [
+    'python3 script.py "$T"',
+    'python3 script.py -c "$T"',
+    'python3 - -c "$T" < a.py',
+    'python3 -mtool -c "$T"',
+    'python3 "$DIR/script.py" -c "$T"',
+    'python3 -m tool -c "$T"',
+    'python3 -c "import sys; print(sys.argv[1])" "$T"',
+    'python3 -c \'import os; print(os.environ["T"])\'',
+    'python3 -c "print(1)" -c "$T"',
+    'perl -e "print 1" -- "$T"',
+    'perl script.pl -e "$T"',
+    'ruby script.rb -e "$T"',
+    'node script.js -e "$T"',
+    'node -e "console.log(process.argv[1])" -- "$T"',
+    'deno run a.ts "$T"',
+    'php script.php -r "$T"',
+    'php -r "echo 1;" -- "$T"',
+    'awk -v a="$T" "{ print a }" file',
+    'awk "{ print }" "$T"',
+    'awk -f a.awk "$T"',
+    'gawk --file=a.awk "$T"',
+    'echo python3 -c "$T"',
+    // Only a number is left of the text.
+    'n=$(echo "$T" | wc -c)\npython3 -c "print($n)"',
+    '[[ $T =~ ^[0-9]+$ ]] || exit 1\npython3 -c "print($T)"',
+  ]);
+});
+
+test('actions/expression-dataflow reports text that a program can read as an option behind its inline code', async (t) => {
+  await reports(t, [
+    'node -e "console.log(process.argv[1])" "$T"',
+    'node --eval="run()" "$T"',
+    'node -p "1" --no-warnings "$T"',
+    'node -e "run()" "${T}.txt"',
+    'node -e "run()" "$OTHER" "$T"',
+    'p=--no-warnings\nnode -e "run()" "$p" "$T"',
+    'p=\nnode -e "run()" $p "$T"',
+    'bun -e "run()" "$T"',
+    'perl -e "print 1" "$T"',
+    'perl -pe "s/a/b/" "$T"',
+    'perl -e 1 -I lib "$T"',
+    'ruby -e "print 1" "$T"',
+    'php -r "echo 1;" "$T"',
+    'osascript -e "return 1" "$T"',
+    'lua -e "print(1)" "$T"',
+    'lua -e "print(1)" -- "$T"',
+    'cmd=(node -e "run()" "$T")\n"${cmd[@]}"',
+    'node -e "run()" "$(echo "$T")"',
+    'node -e "run()" $(echo "$T")',
+    'perl -ne "print" -- "$T"',
+    'perl -i.bak -pe "s/a/b/" first "./$T"',
+    'perl -n -e "print" -- "$(echo "$T")"',
+    'perl -a -e "print" -- "$T"',
+    'perl -F: -e "print" -- "$T"',
+    'perl -e "while (<>) { print }" -- "$T"',
+    'Rscript -e "f()" "$T" "$OTHER"',
+  ]);
+  await accepts(t, [
+    'node -e "run()" first "$T"',
+    'p=package.json\nnode -e "run()" "$p" "$T"',
+    'p=--\nnode -e "run()" "$p" "$T"',
+    'p=\nnode -e "run()" "$p" "$T"',
+    'node -e "run()" "" "$T"',
+    'cmd=(node -e "run()" "" "$T")\n"${cmd[@]}"',
+    'node -e "run()" "title: $T"',
+    'node -e "run()" -- "$T"',
+    'ruby -e "print 1" -- "$T"',
+    'node -e "run()" -- "$(echo "$T")"',
+    'node -e "run()" "title $(echo "$T")"',
+    'node -e "run()" "$(echo "$T" | wc -c)"',
+    'perl -e "print 1" -- "$T"',
+    'perl -e "while (<<>>) { print }" -- "$T"',
+    'perl -e "print \\$ENV{T}" -- fixed.txt',
+    'osascript -e "return 1" -- "$T"',
+    'perl -e "print 1" - "$T"',
+    'lua -e "print(1)" script.lua "$T"',
+    'lua -e "print(1)" -- script.lua "$T"',
+    'python3 -c "print(1)" "$T"',
+    'deno eval "run()" "$T"',
+    'Rscript -e "1" "$T"',
+    'n=$(echo "$T" | wc -c)\nnode -e "run()" "$n"',
+    'cmd=(node -e "run()" -- "$T")\n"${cmd[@]}"',
+  ]);
+  const messages = [];
+  for (const script of ['node -e "run()" "$T"', 'lua -e "print(1)" "$T"', 'perl -ne "print" -- "$T"', 'x="$T"\nnode -e "run()" "$x"']) {
+    const [finding] = byRule(await scanTree(t, { [WORKFLOW]: workflow(script) }), 'actions/expression-dataflow');
+    messages.push(finding.message);
+  }
+  assert.match(messages[0], /node can read step env variable "T" as one of its own options.*Put -- in front/);
+  assert.match(messages[1], /lua runs the first argument.*os\.getenv/);
+  assert.match(messages[2], /perl .*as a command.*step env variable "T"\. Read the value with %ENV/);
+  assert.match(messages[3], /shell variable "x", a copy of step env variable "T", as one of its own options/);
+});
+
+test('actions/expression-dataflow names the program that runs the text', async (t) => {
+  const result = await scanTree(t, { [WORKFLOW]: workflow('python3 -c "$T"') });
+  const [finding] = byRule(result, 'actions/expression-dataflow');
+  assert.match(finding.message, /"T" is part of the code that python3 gets on its command line/);
+});
+
+test('actions/expression-dataflow reads a long group of options in a short time', async (t) => {
+  const zeros = '0'.repeat(20_000);
+  const started = performance.now();
+  await accepts(t, [`perl -${zeros}x a.txt "$T"`, `ruby -${zeros}x a.txt "$T"`, `perl -l${zeros}x a.txt "$T"`]);
+  await reports(t, [`perl -${zeros}e "$T"`, `ruby -${zeros}e "$T"`]);
+  assert.ok(performance.now() - started < 10_000);
+});
+
+test('actions/expression-dataflow keeps an emptied script file when the shell starts with noclobber', async (t) => {
+  const script = 'echo "$T" > f.sh\n: > f.sh || true\nbash f.sh';
+  for (const shell of ['bash -C {0}', 'bash -eC {0}', 'bash -o noclobber {0}', 'env SHELLOPTS=noclobber bash {0}']) await reports(t, [script], { shell });
+  for (const shell of [null, 'bash', 'bash -e {0}', 'bash --noprofile --norc -eo pipefail {0}']) await accepts(t, [script], { shell });
+  const scan = async (text) => byRule(await scanTree(t, { [WORKFLOW]: text }), 'actions/expression-dataflow').length;
+  const base = workflow(script);
+  const atWorkflow = (value) => base.replace('jobs:', `env:\n  SHELLOPTS: ${value}\njobs:`);
+  assert.equal(await scan(base.replace('      - env:', '      - env:\n          SHELLOPTS: noclobber')), 1);
+  assert.equal(await scan(base.replace('    steps:', '    env:\n      SHELLOPTS: errexit:noclobber\n    steps:')), 1);
+  assert.equal(await scan(atWorkflow('noclobber')), 1);
+  assert.equal(await scan(atWorkflow('${{ vars.SHELL_OPTIONS }}')), 1);
+  assert.equal(await scan(atWorkflow('pipefail')), 0);
+  assert.equal(await scan(base.replace('jobs:', 'defaults:\n  run:\n    shell: bash -C {0}\njobs:')), 1);
+});
+
+// Bash 5.2 on Ubuntu 24.04 ran the text in every script of the first lists below, and in none of the second ones.
+const heldBy = (script) => analyzeShellTaint(script, [{ name: 'T', sourceEnv: 'T' }], { shell: 'bash' }).events.length;
+const runs = (scripts) => { for (const script of scripts) assert.ok(heldBy(script) > 0, script); };
+const runsNot = (scripts) => { for (const script of scripts) assert.equal(heldBy(script), 0, script); };
+
+test('text in a file is followed when a program copies the file', () => {
+  const file = 'echo "$T" > a.txt; ';
+  runs([
+    'cat a.txt > f.sh', 'cat a.txt >> f.sh', 'cat -- a.txt > f.sh', "echo 'echo hi' > h.sh; cat h.sh a.txt > f.sh", 'cat a.txt | tee f.sh >/dev/null', "sed 's/zz/y/' a.txt > f.sh", 'sed -n 1p a.txt > f.sh', 'head -n 5 a.txt > f.sh', 'tail -n +1 a.txt > f.sh', 'sort a.txt > f.sh',
+    'grep touch a.txt > f.sh', "awk '{print}' a.txt > f.sh", 'cp a.txt f.sh', 'install -m 444 a.txt f.sh', 'mv a.txt f.sh', 'ln -s a.txt f.sh',
+  ].map((copy) => `${file}${copy}; bash f.sh`));
+  runs(['printf "%s" "$T" | tee f.sh; X=$(sed s/x/y/ f.sh); echo "$X" > f.sh; bash f.sh']);
+  runs([`${file}X=$(cat a.txt); eval "$X"`, `${file}eval "$(sed 's/zz/y/' a.txt)"`, `${file}bash <(cat a.txt)`]);
+  runs(['cat a.sh > f.sh', 'cp a.sh f.sh'].map((copy) => `echo 'eval "$T"' > a.sh; ${copy}; bash f.sh`));
+  // A script with fixed text that names T, in the files of the copy.
+  const script = `echo 'eval $T' > a; echo 'echo hi' > h; `;
+  runs(['cat h a > f.sh', 'cat a h > f.sh', 'sed "s/zz/y/" a > f.sh', 'head -n 5 a > f.sh', 'grep -v "^#" a > f.sh', 'cat a >> f.sh', 'cat < a > f.sh', 'cat a | tee f.sh', 'cat a | sudo tee f.sh > /dev/null', 'cat h a | grep -v "^#" > f.sh', `echo 'eval "$T"' | tee f.sh`, 'tee f.sh < a'].map((copy) => `${script}${copy}; bash f.sh`));
+  runsNot(['cat h > f.sh', 'cat a | wc -l > f.sh', 'cat a; cat h | tee f.sh', 'cat a > g.sh; cat h > f.sh', 'cat h h > f.sh'].map((copy) => `${script}${copy}; bash f.sh`));
+  // A copy that may not run or not work leaves the old text.
+  const safe = `echo 'eval $T' > f.sh; echo 'ls' > h; `;
+  runs(['if [ -f nope ]; then cat h > f.sh; fi', 'test -f f.sh || cat h > f.sh', 'false && cat h > f.sh', 'set -C; cat h > f.sh', 'cat h >> f.sh', 'if x; then cp h f.sh; fi', 'x || cp h f.sh', 'for i in $L; do cat h > f.sh; done', 'cat h | grep x > g.sh'].map((copy) => `${safe}${copy}; bash f.sh`));
+  runsNot(['cat h > f.sh', 'cp h f.sh'].map((copy) => `${safe}${copy}; bash f.sh`));
+  // These keep a file that is there.
+  runs(['rsync -a --ignore-existing h f.sh', 'rsync -au h f.sh', 'rsync -an h f.sh', 'cp -n h f.sh', 'cp -u h f.sh', 'mv -n h f.sh'].map((copy) => `${safe}${copy}; bash f.sh`));
+  // Fixed text in the place of a file with the value.
+  const tainted = `echo "$T" > f.sh; echo 'ls' > h; `;
+  runsNot(['cp h f.sh', 'mv h f.sh', 'cat h > f.sh', 'cat h h > f.sh'].map((copy) => `${tainted}${copy}; bash f.sh`));
+  runs(['cat other > f.sh', 'cat h other > f.sh', 'x && cp h f.sh', 'cp -n h f.sh', 'cat h >> f.sh', 'x && echo ls > k; cp k f.sh', '(echo ls > k); mv k f.sh', 'rm -f h; cp h f.sh', 'x && rm h; cp h f.sh', 'mv h k; cp h f.sh', 'cp h f.sh; echo "$T" >> f.sh'].map((copy) => `${tainted}${copy}; bash f.sh`));
+  runs(['cp() { :; }; cp h f.sh; bash f.sh', 'if x; then cp() { :; }; fi; cp h f.sh; bash f.sh', `echo 'eval "$T"' > h; cat h > f.sh; bash < f.sh`, `echo 'eval "$T"' > h; cp h f.sh; bash < f.sh`].map((rest) => tainted + rest));
+  runsNot([`echo "$T" > f.sh; echo 'ls' > h; mkdir d; cp f.sh d/; cp h d/f.sh; bash d/f.sh`]);
+  // A here-document takes the place of the pipe.
+  runs(["echo hi | tee f.sh <<'EOF'\neval $T\nEOF\nbash f.sh"]);
+  runsNot(["echo 'eval $T' | tee f.sh <<'EOF'\nls\nEOF\nbash f.sh"]);
+  runsNot([
+    `${file}cat a.txt > f.sh; echo 'echo hi' > f.sh; bash f.sh`, `${file}wc -c a.txt > f.sh; bash f.sh`, `echo "$T" > a.txt; echo 'echo hi' > a.txt; cat a.txt > f.sh; bash f.sh`, `${file}cat other.txt > f.sh; bash f.sh`,
+    `${file}cat a.txt > /dev/null; echo 'echo hi' > f.sh; bash f.sh`, `${file}cat a.txt; cat a.txt >> "$GITHUB_STEP_SUMMARY"`, `echo 'echo "$T"' > a.sh; cat a.sh > f.sh; bash f.sh`,
+  ]);
+});
+
+test('a copy into a folder keeps the name of the file', () => {
+  const file = 'mkdir d; echo "echo $T" > f.sh; ';
+  runs([
+    'cp f.sh d/; bash d/f.sh', 'cp f.sh d; bash d/f.sh', 'mv f.sh d/; bash d/f.sh', "echo 'echo hi' > g.sh; cp f.sh g.sh d/; bash d/f.sh", "echo 'echo hi' > g.sh; cp g.sh f.sh d; bash d/f.sh", 'cp f.sh d/ && cd d && bash f.sh',
+    'cp f.sh d/; chmod +x d/f.sh; ./d/f.sh', 'cp f.sh "$PWD/d/"; bash "$PWD/d/f.sh"', 'install -m 755 f.sh d/; ./d/f.sh', 'cp f.sh d/; cd d; cp f.sh ..; cd ..; bash f.sh',
+  ].map((rest) => file + rest));
+  runsNot(["cp f.sh d/; echo 'echo hi' > d/f.sh; bash d/f.sh", "echo 'echo hi' > d/g.sh; cp f.sh d/; bash d/g.sh", "cp f.sh d/x.sh; echo 'echo hi' > d/f.sh; bash d/f.sh", 'cp f.sh d/; cat d/f.sh'].map((rest) => file + rest));
+});
+
+test('a copied folder and a name with a star bring their files along', () => {
+  const file = 'mkdir s d; echo "echo $T" > s/f.sh; ';
+  runs([
+    'cp -r s d; bash d/s/f.sh', 'cp -r s e; bash e/f.sh', 'cp -r s/ d/; bash d/s/f.sh', 'cp -R s/. d; bash d/f.sh', 'cp -r s/* d/; bash d/f.sh', 'cp -a s/. d/; bash d/f.sh', 'cp --recursive ./s ./e; bash e/f.sh', 'cp -r "$PWD/s" "$PWD/e"; bash e/f.sh', 'cp s/*.sh d/; bash d/f.sh', 'cp s/f.* d; bash d/f.sh',
+    'cp s/?.sh d/; bash d/f.sh', 'cp s/[a-g].sh d/; bash d/f.sh', 'cp */f.sh d/; bash d/f.sh', 'cp -t d s/f.sh; bash d/f.sh', 'cp --target-directory=d s/f.sh; bash d/f.sh', 'cp -r -t d s; bash d/s/f.sh', 'install -t d s/f.sh; bash d/f.sh', 'mv s e; bash e/f.sh', 'mv s/*.sh d/; bash d/f.sh', 'ln -s "$PWD/s" e; bash e/f.sh', 'rsync -a s/ d/; bash d/f.sh', 'rsync -a s d/; bash d/s/f.sh',
+    'cd s; cp -r . ../d; cd ..; bash d/f.sh', 'cd s; cp *.sh ../d/; cd ..; bash d/f.sh', 'mkdir s/u; cp s/f.sh s/u/; cp -r s e; bash e/u/f.sh', 'mkdir s/u; cp s/f.sh s/u/g.sh; cp -r s/* d/; bash d/u/g.sh',
+  ].map((rest) => file + rest));
+  runs([`mkdir s; echo 'eval "$T"' > s/f.sh; cp -r s e; bash e/f.sh`, `mkdir s d; echo 'eval "$T"' > s/f.sh; cp s/*.sh d/; bash d/f.sh`]);
+  runsNot([
+    'cp s d; bash d/f.sh', 'cp s/*.txt d/; bash d/f.sh', "cp -r s e; echo 'echo hi' > e/f.sh; bash e/f.sh", "echo 'echo hi' > d/g.sh; cp -r s d; bash d/g.sh", "echo 'echo hi' > s/g.sh; cp -r s e; bash e/g.sh", 'cp -r s e; cat e/f.sh', 'mkdir s/u; cp s/f.sh s/u/g.sh; cp s/* d/; bash d/u/g.sh', 'cp s/f*x.sh d/; bash d/f.sh',
+  ].map((rest) => file + rest));
+  runsNot([`mkdir s; echo 'echo "$T"' > s/f.sh; cp -r s e; bash e/f.sh`]);
+});
+
+test('a long list of copies does not end the reading of a script', () => {
+  const files = (count) => Array.from({ length: count }, (_, index) => `echo hi > s/f${index}\n`).join('');
+  const lines = (count, line) => Array.from({ length: count }, (_, index) => `${line(index)}\n`).join('');
+  for (const script of [
+    files(20) + lines(50, (index) => `cp -r s d${index}`), files(40) + lines(35, (index) => `cp -r s d${index}`), files(10) + lines(200, (index) => `cp -r s d${index}`), files(100) + lines(30, (index) => `cp s/*.sh d${index}/`),
+    lines(300, () => 'echo hi > f.tmp\nmv f.tmp f'), files(30) + lines(60, (index) => `(cp -r s d${index})`), files(10) + 'cp -r s s/t\n'.repeat(200),
+  ]) {
+    for (const [end, count] of [['eval "$T"', 1], ['echo "done: $T"', 0], [`echo 'eval $T' > r.sh\ncp -r s x\ncp x/f1 other\nbash r.sh`, 1]]) {
+      const { events, diagnostics } = analyzeShellTaint(script + end, [{ name: 'T', sourceEnv: 'T' }], { shell: 'bash' });
+      assert.equal(events.length, count, `${script.slice(-40)}${end}`);
+      assert.deepEqual(diagnostics, []);
+    }
+  }
+});
+
+test('a program that only starts another one does not hide it', () => {
+  const file = 'echo "echo $T" > f.sh; chmod +x f.sh; ';
+  runs([
+    'timeout 5 ./f.sh', 'timeout 5 bash f.sh', 'timeout -k 5 5 bash f.sh', 'timeout --signal=KILL 5s bash f.sh', 'timeout --foreground 5 sh f.sh', 'nohup ./f.sh', 'nohup bash f.sh > out.log 2>&1 & wait', 'setsid ./f.sh; sleep 1', 'stdbuf -oL -eL bash f.sh', 'echo x | xargs ./f.sh', 'echo x | xargs -n1 bash f.sh', 'echo x | xargs -rn 1 bash f.sh',
+    'if timeout 5 ./f.sh; then echo ok; fi',
+  ].map((rest) => file + rest));
+  runs([
+    'timeout 5 bash -c "echo $T"', "timeout 5 bash -c 'eval \"$T\"'", 'timeout -k 1 5 bash -c "echo $T"', 'timeout "$LIMIT" bash -c "echo $T"', 'timeout $((60 * 5)) bash -c "echo $T"', 'nohup sh -c "echo $T" > out.log 2>&1 & wait', 'stdbuf -oL bash -c "echo $T"', 'timeout 5 python3 -c "print(\'$T\')"',
+    'echo "$T" | timeout 5 bash', 'timeout 5 bash <<< "$T"', 'timeout 5 $T', 'timeout 5 "$T"', 'env timeout 5 bash -c "echo $T"', 'timeout 5 timeout 4 bash -c "echo $T"', 'timeout 60 bash -c "until echo $T; do sleep 1; done"',
+    'echo x | xargs -I{} bash -c "echo {} $T"', 'echo x | xargs -r -n 1 -P 4 sh -c "echo $T"', 'echo x | xargs -0rn 1 bash -c "echo $T"', 'echo x | xargs -rI {} bash -c "echo $T {}"', 'echo x | xargs -rn1 bash -c "echo $T"', "echo x | xargs -d '\\n' bash -c \"echo $T\"", 'echo x | xargs env A=1 bash -c "echo $T"', 'echo x | xargs timeout 5 bash -c "echo $T"', 'find . -maxdepth 0 -exec sh -c "echo $T" \\;',
+  ]);
+  runsNot([
+    'timeout 5 bash -c \'echo "$T"\'', 'timeout 60 bash -c \'until echo "$T"; do sleep 1; done\'', 'timeout 5 echo "$T"', 'timeout "$T" echo hi', 'timeout 5 bash -c \'echo "$1"\' _ "$T"', 'nohup echo "$T" > out.log 2>&1 & wait', `${file}timeout 5 cat f.sh`, `${file}echo f.sh | xargs cat`, 'echo \'echo hi\' > f.sh; timeout 5 bash f.sh "$T"',
+    'echo x | xargs bash -c \'echo "$T"\'', 'echo "$T" | xargs echo', 'echo "$T" | xargs -I{} echo {}', 'find . -maxdepth 0 -exec sh -c \'echo "$1"\' _ "$T" \\;', 'find . -name "$T" -exec bash -c \'echo hi\' \\;', 'find . -maxdepth 0 -exec echo "$T" \\;',
+  ]);
+});
+
+test('printf with a fixed format is read as the text that it writes', () => {
+  runs([
+    `printf 'eval %s\\n' '$T' > f.sh`, `printf 'eval "%s"\\n' '$T' > f.sh`, `printf '%s %s\\n' eval '$T' > f.sh`, `printf '#!/bin/bash\\n%s\\n' 'eval "$T"' > f.sh`, `printf '%s\\n' '#!/bin/bash' 'set -e' 'eval "$T"' > f.sh`, `printf 'echo 100%%\\neval "$T"\\n' > f.sh`, `printf 'echo %s\\n' "$T" > f.sh`,
+  ].map((write) => `${write}; bash f.sh`));
+  runsNot([`printf 'echo "%s"\\n' '$T' > f.sh`, `printf '%s\\n' '#!/bin/bash' 'set -e' 'echo "$T"' > f.sh`, `printf 'echo %q\\n' "$T" > f.sh`, `printf 'A="%s"\\n' '$T' > f.sh`].map((write) => `${write}; bash f.sh`));
+});
+
+test('a file with a name from a variable is emptied like any other', () => {
+  const file = 'file=f.sh; echo "$T" > "$file"; ';
+  runsNot([': > "$file"; bash "$file"', ': > "$file"; echo \'echo hi\' >> "$file"; bash "$file"', ': > f.sh; bash f.sh', ': > f.sh; echo "build & test"; grep "a & b" x.txt; bash f.sh'].map((rest) => file + rest));
+  runs(['set -o noclobber; : > "$file"; bash "$file"', 'file=g.sh; : > "$file"; file=f.sh; bash "$file"', 'x || : > "$file"; bash "$file"', '(file=g.sh; : > "$file"); bash "$file"', 'f() { local file=g.sh; : > "$file"; }; f; bash "$file"', 'cd x; : > "$file"; cd ..; bash "$file"', ': > "$other"; bash "$file"', `: > "$file"; echo "$T" >> "$file"; bash "$file"`].map((rest) => file + rest));
+  runs(['echo "$T" > "$RANDOM"; : > "$RANDOM"; bash "$RANDOM"', `echo "$T" > f.sh; cp f.sh s.sh; echo '(sleep 1; cp s.sh f.sh) &' | bash; : > f.sh; sleep 2; bash f.sh`]);
+});
+
+test('a value that sed writes into a script file is followed', () => {
+  const file = "echo 'echo x' > f.sh; ";
+  runs([
+    'sed -i "s|x|$T|" f.sh; bash f.sh', 'sed -i -e "s|x|$T|g" f.sh; bash f.sh', 'sed -i.bak "s|x|$T|" f.sh; bash f.sh', `sed -E -i 's|x|'"$T"'|' f.sh; bash f.sh`, 'sed "s|x|$T|" f.sh > g.sh; bash g.sh', 'sed "s|x|$T|" f.sh | bash', 'sed -i "1i $T" f.sh; bash f.sh', 'sed -i "/x/a $T" f.sh; bash f.sh',
+    'sed -n "s|x|$T|p" f.sh > g.sh; bash g.sh', 'sed -i "s|x|$T|; s|y|z|" f.sh; bash f.sh', `sed -i "s|x|$(printf '%s' "$T" | sed 's/[&|]/\\\\&/g')|" f.sh; bash f.sh`,
+  ].map((rest) => file + rest));
+  runs(['sed -i "s|VERSION|$T|" deploy.sh; chmod +x deploy.sh; ./deploy.sh']);
+  // An address stands in front of the command.
+  for (const address of ['/^hosts=/', '/images:/', '/a/,/tags/', '1,/paths/', '3', '$', '\\|s/a|', '/x/!', '/a\\/s\\/b/']) {
+    runs([`sed -i "${address.replaceAll('$', '\\$')}s/x/$T/" f.sh; bash f.sh`, `sed -i "${address.replaceAll('$', '\\$')}{s|a|b|;s|x|$T|}" f.sh; bash f.sh`]);
+    runsNot([`sed -i "${address.replaceAll('$', '\\$')}s/$T/latest/" f.sh; bash f.sh`]);
+  }
+  // A backslash in front of a mark, also in double quotes.
+  runs(['sed -i "s/a\\/b/$T/" f.sh; bash f.sh', 'sed -i "s|a\\|b|$T|" f.sh; bash f.sh', 'sed -i "s/a/b\\/$T/" f.sh; bash f.sh', 'sed -i "s/a\\\\/b/$T/" f.sh; bash f.sh', `sed -i 's/a\\/b/'"$T"'/' f.sh; bash f.sh`]);
+  runsNot(['sed -i "s/$T\\/b/c/" f.sh; bash f.sh', 'sed -i "s/a\\/$T/c/" f.sh; bash f.sh']);
+  runs(['sed "1,2a $T" a > f.sh; bash f.sh', 'sed "/x/aexport B=$T" a > f.sh; bash f.sh', 'sed -ne "s|x|$T|p" a > f.sh; bash f.sh', 'sed -i -e"s|x|$T|" f.sh; bash f.sh', `printf 's|x|%s|' "$T" > a.sed; sed -i -f a.sed f.sh; bash f.sh`]);
+  runsNot(['sed -i "s/a/b/;s/$T/y/" f.sh; bash f.sh', 'sed -i "/$T/s/a/b/" f.sh; bash f.sh', 'sed -i "/$T/d;s/a/b/" f.sh; bash f.sh', "sed -i -f a.sed f.sh; bash f.sh"]);
+  runsNot([
+    'sed -i "s|$T|x|" f.sh; bash f.sh', 'sed "/$T/d" f.sh > g.sh; bash g.sh', 'sed -i "s|x|$T|" f.sh; cat f.sh', `sed -i 's|x|y|' f.sh; bash f.sh "$T"`, 'sed -i "s|x|$(echo "$T" | wc -c)|" f.sh; bash f.sh', 'sed -i "s|x|$T|" config.yml; bash f.sh',
+  ].map((rest) => file + rest));
 });

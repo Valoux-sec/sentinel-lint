@@ -15,6 +15,7 @@ import {
   placeholderContext,
   positionAt,
   reportFindingLimit,
+  splitAnyLines,
   tryParseJson,
 } from './helpers.mjs';
 import { collectMcpCredentials } from './mcp-credentials.mjs';
@@ -33,6 +34,7 @@ function mayStartRegex(text, start) {
   let previous = start - 1;
   while (previous >= 0 && (text[previous] === ' ' || text[previous] === '\t')) previous -= 1;
   const lineStart = previous < 0 || text[previous] === '\n';
+  if (text[previous] === '>' && text[previous - 1] === '=') return true;
   // "a++ / 2" and "a-- / 2" are divisions.
   if ((text[previous] === '+' || text[previous] === '-') && text[previous - 1] === text[previous]) return false;
   return lineStart || REGEX_BEFORE.has(text[previous]) || REGEX_KEYWORD.test(text.slice(Math.max(0, previous - 11), previous + 1));
@@ -46,6 +48,11 @@ const PYTHON_LINE_END = /[\n\r]/g;
 function lineEndAfter(text, start, lineEnd) {
   lineEnd.lastIndex = start;
   return lineEnd.exec(text)?.index ?? text.length;
+}
+
+// In both JavaScript and Python a backslash continues across the whole CRLF.
+function afterStringEscape(text, index) {
+  return index + (text.startsWith('\r\n', index + 1) ? 3 : 2);
 }
 
 /**
@@ -158,7 +165,9 @@ export function maskJsSource(text, options = {}) {
     } else if ((char === '"' || char === "'") && index >= openUntil[char]) {
       const start = index + 1;
       index = start;
-      while (index < text.length && text[index] !== char && text[index] !== '\n' && text[index] !== '\r') index += text[index] === '\\' ? 2 : 1;
+      while (index < text.length && text[index] !== char && text[index] !== '\n' && text[index] !== '\r') {
+        index = text[index] === '\\' ? afterStringEscape(text, index) : index + 1;
+      }
       if (text[index] !== char) {
         // No string stays open at the end of a line, so this is an apostrophe in JSX text.
         openUntil[char] = index;
@@ -214,6 +223,16 @@ export function maskHtmlComments(text) {
   return chars.join('');
 }
 
+/**
+ * True when the text has all of the words. A mask blanks parts of a text and never adds to it,
+ * so a word that a rule looks for in masked text has to be in the file. Most files do not have
+ * it, and asking takes a small part of the time that the mask takes.
+ * When a rule learns to find something new, its words belong into this check as well.
+ */
+function hasWords(text, ...words) {
+  return words.every((word) => text.includes(word));
+}
+
 function isMarkupFile(file) {
   return /\.(?:html?|vue|svelte)$/i.test(file.name ?? '');
 }
@@ -263,6 +282,17 @@ const hardcodedToken = defineRule({
   },
 });
 
+// The two sinks in text that is not masked yet. Only a whole comment, or the inside of a
+// string, a template or a regular expression is blanked. So what stands next to a name is
+// the same as in masked text, or the start or the end of a comment.
+const EVAL_WORD_RE = /(?<![\w.$])eval[\s(/<]/;
+const FUNCTION_WORD_RE = /[\s/>]Function[\s(/<]/;
+
+/** False when no mask of the text can leave a call of eval or new Function. */
+function mayRunText(text) {
+  return (text.includes('eval') && EVAL_WORD_RE.test(text)) || (text.includes('Function') && FUNCTION_WORD_RE.test(text));
+}
+
 const dangerousEval = defineRule({
   id: 'repo/dangerous-eval',
   title: 'Code uses a dynamic code execution sink',
@@ -275,6 +305,7 @@ const dangerousEval = defineRule({
   fix: 'Parse data with JSON.parse, a schema validator or a lookup table. If a rule engine truly needs dynamic behavior, expose a fixed set of operations instead of JavaScript source.',
   appliesTo: [...JS_GLOBS, ...MARKUP_GLOBS],
   check(ctx) {
+    if (!mayRunText(ctx.text)) return [];
     const component = ctx.file.ext === '.vue' || ctx.file.ext === '.svelte';
     const masked = component
       ? maskJsSource(maskHtmlComments(ctx.text), { strings: true })
@@ -309,23 +340,119 @@ const dangerousEval = defineRule({
   },
 });
 
-// Match a single string or null at the start of the right-hand side, and the space behind it.
-const PLAIN_HTML_VALUE = /\s*(?:"(?:[^"\\\r\n\u2028\u2029]|\\(?:\r\n|[\s\S]))*"|'(?:[^'\\\r\n\u2028\u2029]|\\(?:\r\n|[\s\S]))*'|`(?:[^`\\$]|\\[\s\S]|\$(?!\{))*`|null)(\s*)/y;
+// One fixed string: a quoted string, or a template without interpolation.
+const PLAIN_HTML_STRING = /(?:"(?:[^"\\\r\n\u2028\u2029]|\\(?:\r\n|[\s\S]))*"|'(?:[^'\\\r\n\u2028\u2029]|\\(?:\r\n|[\s\S]))*'|`(?:[^`\\$]|\\[\s\S]|\$(?!\{))*`)/y;
 const EXPRESSION_CONTINUATION = /(?:[.([`?=!<>+*/%&|^:-]|(?:in|instanceof|as|satisfies)\b)/y;
 
+/**
+ * True when the whole right-hand side is fixed: fixed strings joined with
+ * "+", or a single fixed string or null, with brackets allowed around the
+ * value or around a joined piece. One variable among the pieces, or any
+ * other operator, keeps the finding. Null only counts on its own, never as
+ * a joined piece. The scan is iterative, so deep brackets cannot overflow
+ * the call stack.
+ */
 function isPlainHtmlAssignment(text, start) {
-  PLAIN_HTML_VALUE.lastIndex = start;
-  const match = PLAIN_HTML_VALUE.exec(text);
-  if (match === null) return false;
+  // One frame per open bracket, plus the top level. A frame remembers
+  // whether it joined pieces with "+" and whether its whole content so
+  // far is null, so "(null) + name" and '"a" + (null)' stay reported.
+  const stack = [{ joined: false, nullOnly: false, hasOperand: false }];
+  let expectOperand = true;
+  let operandNull = false;
+  let index = start;
 
-  const end = PLAIN_HTML_VALUE.lastIndex;
-  if (end === text.length || ';,)]}'.includes(text[end])) return true;
-  // A line break can terminate the assignment, unless the next token can
-  // extend the value, such as a binary operator or property access.
-  if (!/[\r\n\u2028\u2029]/.test(match[1])) return false;
-  EXPRESSION_CONTINUATION.lastIndex = end;
-  return !EXPRESSION_CONTINUATION.test(text);
+  while (true) {
+    let lineBreak = false;
+    while (index < text.length && /\s/.test(text[index])) {
+      if (/[\r\n\u2028\u2029]/.test(text[index])) lineBreak = true;
+      index += 1;
+    }
+    if (index >= text.length) return !expectOperand && stack.length === 1;
+
+    const frame = stack[stack.length - 1];
+    const char = text[index];
+
+    if (expectOperand) {
+      if (char === '(') {
+        stack.push({ joined: false, nullOnly: false, hasOperand: false });
+        index += 1;
+        continue;
+      }
+      PLAIN_HTML_STRING.lastIndex = index;
+      if (PLAIN_HTML_STRING.exec(text) !== null) {
+        frame.hasOperand = true;
+        operandNull = false;
+        expectOperand = false;
+        index = PLAIN_HTML_STRING.lastIndex;
+        continue;
+      }
+      if (text.startsWith('null', index) && !/[\w$]/.test(text[index + 4] ?? '')) {
+        if (frame.joined || frame.hasOperand) return false;
+        frame.hasOperand = true;
+        frame.nullOnly = true;
+        operandNull = true;
+        expectOperand = false;
+        index += 4;
+        continue;
+      }
+      return false;
+    }
+
+    if (char === ')') {
+      if (stack.length === 1) return true;
+      const closed = stack.pop();
+      const parent = stack[stack.length - 1];
+      if (closed.nullOnly && parent.joined) return false;
+      if (closed.nullOnly && !parent.hasOperand) parent.nullOnly = true;
+      parent.hasOperand = true;
+      operandNull = closed.nullOnly;
+      index += 1;
+      continue;
+    }
+    if (char === '+' && text[index + 1] !== '+' && text[index + 1] !== '=') {
+      if (operandNull || frame.nullOnly) return false;
+      frame.joined = true;
+      expectOperand = true;
+      index += 1;
+      continue;
+    }
+    if (stack.length > 1) return false;
+    if (';,]}'.includes(char)) return true;
+    // A line break can terminate the assignment, unless the next token can
+    // extend the value, such as a binary operator or property access.
+    if (!lineBreak) return false;
+    EXPRESSION_CONTINUATION.lastIndex = index;
+    return !EXPRESSION_CONTINUATION.test(text);
+  }
 }
+
+// The places where "props.dangerouslySetInnerHTML" or its "__html" is surely only
+// looked at: "x == ...", "... == x", also with typeof, and "if (x)".
+const HTML_PART = String.raw`^(?:\s*\??\.\s*__html\b)?\s*`;
+const COMPARED_BEHIND_RE = new RegExp(HTML_PART + String.raw`[!=]==?(?!=)`);
+const VALUE_ENDS_RE = new RegExp(HTML_PART + String.raw`(?:[);,:}\]]|&&(?!=)|\|\|(?!=)|\?(?![.?]))`);
+const CONDITION_ENDS_RE = new RegExp(HTML_PART + String.raw`\)`);
+const COMPARED_BEFORE_RE = /[!=]==?\s*(?:typeof\s+)?$/;
+const CONDITION_STARTS_RE = /(?<![.$\w])if\s*\(\s*!*$/;
+const LOOK_AROUND = 100;
+
+/**
+ * True when the property between `start` and `end` is only compared or is the
+ * whole condition of an "if". Every other use can write the HTML or hand it on.
+ */
+function onlyLooksAtHtml(code, start, end) {
+  // Not the name alone and not "...dangerouslySetInnerHTML".
+  if (code[start - 1] !== '.' || code[start - 2] === '.') return false;
+  const behind = code.slice(end, end + LOOK_AROUND);
+  if (COMPARED_BEHIND_RE.test(behind)) return true;
+  let at = start - 1;
+  // A "?" belongs to the name only in "a?.b", not in "x?a.b:c".
+  while (at > 0 && start - at < LOOK_AROUND && (/[\w$.]/.test(code[at - 1]) || (code[at - 1] === '?' && code[at] === '.'))) at -= 1;
+  const before = code.slice(Math.max(0, at - LOOK_AROUND), at);
+  return (COMPARED_BEFORE_RE.test(before) && VALUE_ENDS_RE.test(behind)) || (CONDITION_STARTS_RE.test(before) && CONDITION_ENDS_RE.test(behind));
+}
+
+const HTML_SINK_WORD_RE = /dangerouslySetInnerHTML|\.(?:inn|out)erHTML|document\.write/;
 
 const dangerousHtmlSink = defineRule({
   id: 'repo/dangerous-html-sink',
@@ -339,6 +466,7 @@ const dangerousHtmlSink = defineRule({
   fix: 'Use textContent, a templating engine that escapes by default, or a maintained sanitizer such as DOMPurify before assigning HTML.',
   appliesTo: [...JS_GLOBS, ...MARKUP_GLOBS],
   check(ctx) {
+    if (!HTML_SINK_WORD_RE.test(ctx.text)) return [];
     const source = isMarkupFile(ctx.file) ? maskHtmlComments(ctx.text) : ctx.text;
     let masked;
     if (ctx.file.ext === '.vue' || ctx.file.ext === '.svelte') {
@@ -349,7 +477,7 @@ const dangerousHtmlSink = defineRule({
       masked = maskJsSource(source, { strings: true });
     }
 
-    const assignment = { name: 'innerHTML or outerHTML assignment', regex: /\.(?:inner|outer)HTML\s*=/g };
+    const assignment = { name: 'innerHTML or outerHTML assignment', regex: /\.(?:inner|outer)HTML\s*(?:\+|\?\?|\|\||&&)?=(?!=)/g };
     const sinks = [
       { name: 'dangerouslySetInnerHTML', regex: /\bdangerouslySetInnerHTML\b/g },
       assignment,
@@ -370,7 +498,7 @@ const dangerousHtmlSink = defineRule({
             continue;
           }
         }
-        if (!seen.has(match.index)) {
+        if (!seen.has(match.index) && !(sink === sinks[0] && onlyLooksAtHtml(masked, match.index, sink.regex.lastIndex))) {
           seen.add(match.index);
           const { line, column } = positionAt(masked, match.index);
           findings.push({
@@ -426,6 +554,113 @@ export function readCallArgument(text, openParenIndex, onRead = () => {}) {
 // Calls can be nested, so reading every argument in full is quadratic.
 const MAX_ARGUMENT_CHARACTERS = 20_000_000;
 
+// `const NAME = /.../flags` or `const NAME = new RegExp(`. In masked code the contents
+// of a regular expression are blank, so two slashes with only spaces between are one.
+const REGEX_CONST_RE =
+  /\bconst\s+(?<name>[A-Za-z_$][\w$]*)\s*(?::[^=;\n]{1,100})?=\s*(?:\/ +\/[a-z]*|(?:new\s+)?RegExp\s*(?<call>\())/g;
+const NAME_RE = /[\p{ID_Start}$_][\p{ID_Continue}$\u200c\u200d]*/gu;
+const MAX_REGEXP_CALL_LENGTH = 1000;
+
+/** The offset of the last character at or before `at` that is not a blank, or -1. */
+function skipBlanksBack(code, at) {
+  while (at >= 0 && /\s/.test(code[at])) at -= 1;
+  return at;
+}
+
+/** True when the statement or this declaration ends at `index`. */
+function valueEndsAt(code, index) {
+  let lineBreak = false;
+  while (index < code.length && /\s/.test(code[index])) {
+    if (/[\r\n\u2028\u2029]/.test(code[index])) lineBreak = true;
+    index += 1;
+  }
+  if (index >= code.length || ';,}'.includes(code[index])) return true;
+  if (!lineBreak) return false;
+  EXPRESSION_CONTINUATION.lastIndex = index;
+  return !EXPRESSION_CONTINUATION.test(code);
+}
+
+/** The offset after the ")" that closes the "(" at `open`, or -1. */
+function closingBracket(code, open) {
+  const limit = Math.min(code.length, open + MAX_REGEXP_CALL_LENGTH);
+  let depth = 0;
+  for (let index = open; index < limit; index += 1) {
+    if (code[index] === '(') depth += 1;
+    else if (code[index] === ')') {
+      depth -= 1;
+      if (depth === 0) return index + 1;
+    }
+  }
+  return -1;
+}
+
+/** True when the name at `start` only reads a value: `NAME.x` or `text.match(NAME)`. */
+function onlyReadsName(code, start, end) {
+  let next = end;
+  while (next < code.length && /\s/.test(code[next])) next += 1;
+  if (code[next] === '.' || (code[next] === '?' && code[next + 1] === '.')) return true;
+  if (code[next] !== ',' && code[next] !== ')') return false;
+  let at = skipBlanksBack(code, start - 1);
+  if (code[at] !== '(') return false;
+  at = skipBlanksBack(code, at - 1);
+  const last = at;
+  while (at >= 0 && /[\w$]/.test(code[at])) at -= 1;
+  return at < last && code[skipBlanksBack(code, at)] === '.';
+}
+
+/**
+ * Names that are a regular expression everywhere in the file, read from code with
+ * blank strings. The same name can be a parameter, an import or another variable
+ * elsewhere, so a name counts only when every other use of it just reads it.
+ */
+function regexConstantNames(code) {
+  const names = new Set();
+  const declared = new Set();
+  for (const match of code.matchAll(REGEX_CONST_RE)) {
+    const { name, call } = match.groups;
+    const end = match.index + match[0].length;
+    const valueEnd = call === undefined ? end : closingBracket(code, end - 1);
+    if (valueEnd === -1 || !valueEndsAt(code, valueEnd)) continue;
+    names.add(name);
+    declared.add(code.indexOf(name, match.index + 'const'.length));
+  }
+  if (names.size === 0) return names;
+
+  for (const { 0: name, index } of code.matchAll(NAME_RE)) {
+    if (!names.has(name) || declared.has(index) || code[index - 1] === '#') continue;
+    const before = skipBlanksBack(code, index - 1);
+    // A property such as `tool.NAME`, but not the rest parameter `...NAME`.
+    if (code[before] === '.' && code[before - 1] !== '.') continue;
+    if (!onlyReadsName(code, index, index + name.length)) names.delete(name);
+  }
+  return names;
+}
+
+/** True when the exec call at `callStart` is a method of a regular expression, not a shell command. */
+function isRegexExec(code, regexNames, callStart) {
+  let at = skipBlanksBack(code, callStart - 1);
+  if (code[at] !== '.') return false;
+  at -= 1;
+  if (code[at] === '?') at -= 1;
+  at = skipBlanksBack(code, at);
+
+  const end = at + 1;
+  while (at >= 0 && /[\p{ID_Continue}$]/u.test(code[at])) at -= 1;
+  const name = code.slice(at + 1, end);
+  if (code[at] === '/' && /^[a-z]*$/.test(name)) {
+    // A literal: only blanks up to the other slash.
+    let open = at - 1;
+    while (code[open] === ' ') open -= 1;
+    return open < at - 1 && code[open] === '/';
+  }
+  if (!regexNames.has(name) || code[at] === '#') return false;
+  return code[skipBlanksBack(code, at)] !== '.';
+}
+
+// The module name as require and import write it. This is read from the raw text,
+// so a load that the comment mask takes for a comment still counts.
+const CHILD_PROCESS_SPECIFIER = /(?:["']|\(\s*`)(?:node:)?child_process\b/;
+
 const childProcessInjection = defineRule({
   id: 'repo/child-process-injection',
   title: 'Shell command is built from an interpolated value',
@@ -440,12 +675,20 @@ const childProcessInjection = defineRule({
   match: (file) => file.text.includes('child_process'),
   check(ctx) {
     const masked = maskJsSource(ctx.text);
+    // A comment that only mentions the module does not load it.
+    if (!masked.includes('child_process') && !CHILD_PROCESS_SPECIFIER.test(ctx.text)) return [];
+    const code = maskJsSource(ctx.text, { strings: true });
+    const regexNames = regexConstantNames(code);
     const findings = [];
-    const regex = /\b(?:exec|execSync)\s*\(/g;
+    const regex = /\b(exec|execSync)\s*\(/g;
     let match = regex.exec(masked);
 
     let scanned = 0;
     while (match !== null) {
+      if (match[1] === 'exec' && isRegexExec(code, regexNames, match.index)) {
+        match = regex.exec(masked);
+        continue;
+      }
       const openParen = regex.lastIndex - 1;
       if (scanned > MAX_ARGUMENT_CHARACTERS) {
         ctx.diagnostic?.('call-scan-work-limit', `${ctx.path}: too many nested exec calls; later calls were not checked`);
@@ -523,6 +766,10 @@ function isDotenvPlaceholder(rawValue) {
   if (/^\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)$/.test(value)) {
     return true;
   }
+  // A masked value is only asterisks or only the letter x, as in "*****" or "xxxxxxxx".
+  if (/^(?:\*+|x+)$/i.test(value)) return true;
+  // A known key prefix followed by "..." is an example cut short, as in "sk-..." or "sb_publishable_...".
+  if (/^(?:sk-|sb_publishable_)\.\.\.$/.test(value)) return true;
   if (isObviousNonSecret(value)) return true;
 
   return false;
@@ -557,7 +804,7 @@ const committedDotenv = defineRule({
       const text = ctx.read(filePath);
       if (text === null) continue;
 
-      const lines = text.split(/\r?\n/);
+      const { lines, starts } = splitAnyLines(text);
 
       for (let index = 0; index < lines.length; index += 1) {
         const match = lines[index].match(
@@ -568,8 +815,7 @@ const committedDotenv = defineRule({
 
         findings.push({
           file: filePath,
-          line: index + 1,
-          column: 1,
+          ...positionAt(text, starts[index]),
           message:
             'Dotenv file contains a non-placeholder value that may expose sensitive configuration. Review the file before committing it.',
         });
@@ -609,6 +855,7 @@ const tlsRejectUnauthorizedFalse = defineRule({
   appliesTo: [...JS_GLOBS, ...MARKUP_GLOBS],
   check(ctx) {
     if (/\.test-d\.tsx?$/.test(ctx.file.name)) return [];
+    if (!hasWords(ctx.text, 'rejectUnauthorized') && !hasWords(ctx.text, 'NODE_TLS_REJECT_UNAUTHORIZED')) return [];
     const component = ctx.file.ext === '.vue' || ctx.file.ext === '.svelte';
     const noComments = component
       ? maskJsSource(maskHtmlComments(ctx.text))
@@ -666,16 +913,16 @@ const tlsRejectUnauthorizedFalse = defineRule({
   },
 });
 
-// One pass over a Python file: its subprocess imports, every call opening,
-// any other bracket, or shell=True. Import names are read from the masked
-// text, so an import in a comment or string does not count, and a bracketed
-// import may run over several lines. An import from another module is
-// consumed whole so its names are never read as a plain `import`, and
-// `def run(cmd, shell=True)` declares a function and calls nothing.
-const PYTHON_CALL_PART_RE =
-  /(?<![\w.])(?:from\s+subprocess\s+import\s+(?:\((?<fromBracket>[^()]*)\)|(?<fromLine>(?:[^\n;\\]|\\(?:\r?\n|.))*))|from\s+(?:[A-Za-z_][\w.]*|\.+[A-Za-z_][\w.]*|\.+)\s+import\s+(?:\([^()]*\)|(?:[^\n;\\]|\\(?:\r?\n|.))*)|import\s+(?<imports>(?:[^\n;\\]|\\(?:\r?\n|.))*)|def\s+[A-Za-z_]\w*\s*\(|(?<name>[A-Za-z_]\w*)\s*(?:\.\s*(?<attribute>[A-Za-z_]\w*)\s*)?\()|[()]|(?<![\w.])shell\s*=\s*True\b/g;
+// One pass over a Python file: its imports of the given modules, every call
+// opening, any other bracket, or the argument (such as shell=True). Import
+// names are read from the masked text, so an import in a comment or string
+// does not count, and a bracketed import may run over several lines. An import
+// from another module is consumed whole so its names are never read as a plain
+// `import`, and `def run(cmd, shell=True)` declares a function and calls
+// nothing.
+const pythonCallPartRe = (modules, argument) => new RegExp(
+  String.raw`(?<![\w.])(?:from\s+(?<fromModule>${modules.join('|')})\s+import\s+(?:\((?<fromBracket>[^()]*)\)|(?<fromLine>(?:[^\n;\\]|\\(?:\r?\n|.))*))|from\s+(?:[A-Za-z_][\w.]*|\.+[A-Za-z_][\w.]*|\.+)\s+import\s+(?:\([^()]*\)|(?:[^\n;\\]|\\(?:\r?\n|.))*)|import\s+(?<imports>(?:[^\n;\\]|\\(?:\r?\n|.))*)|def\s+[A-Za-z_]\w*\s*\(|(?<lambda>lambda)\b|(?<name>[A-Za-z_]\w*)\s*(?:\.\s*(?<attribute>[A-Za-z_]\w*)\s*)?\()|[()[\]{},]|:(?!=)|(?<![\w.])(?<argument>${argument})\b`, 'g');
 
-const SUBPROCESS_FUNCTIONS = new Set(['run', 'Popen', 'call', 'check_call', 'check_output']);
 const PYTHON_IMPORT_NAME_RE = /^([A-Za-z_]\w*|\*)(?:\s+as\s+([A-Za-z_]\w*))?$/;
 const PYTHON_MODULE_NAME_RE = /^([A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*)(?:\s+as\s+([A-Za-z_]\w*))?$/;
 
@@ -710,7 +957,7 @@ function maskPythonSource(text) {
       index = start;
       while (index < text.length) {
         if (text[index] === '\\') {
-          index += 2;
+          index = afterStringEscape(text, index);
           continue;
         }
         if (triple) {
@@ -732,56 +979,107 @@ function maskPythonSource(text) {
   return out.join('');
 }
 
-/** Where a subprocess call starts that has shell=True as an argument of its own, not of a call inside it. */
-function shellTrueCalls(masked) {
-  // `subprocess.run(...)` is reported with or without its import, as before.
-  const moduleNames = new Set(['subprocess']);
-  const functionNames = new Set();
-  const candidates = new Map();
-  const open = [];
-  for (const match of masked.matchAll(PYTHON_CALL_PART_RE)) {
-    const { fromBracket, fromLine, imports, name, attribute } = match.groups;
-    if (fromBracket !== undefined || fromLine !== undefined) {
-      for (const entry of (fromBracket ?? fromLine).replace(/\\\r?\n/g, ' ').split(',')) {
-        const imported = PYTHON_IMPORT_NAME_RE.exec(entry.trim());
-        if (!imported) continue;
-        if (imported[1] === '*') {
-          for (const fn of SUBPROCESS_FUNCTIONS) functionNames.add(fn);
-        } else if (SUBPROCESS_FUNCTIONS.has(imported[1])) {
-          functionNames.add(imported[2] ?? imported[1]);
+/**
+ * Finds calls of module functions that have an argument such as shell=True of
+ * their own, not of a call inside them. `functions` maps each module to the
+ * names of its functions. The result gives the start of each call in a masked
+ * text, with the module and function that it names. `strict` also needs the
+ * argument to stand where one can start, which leaves out a parameter default
+ * of a lambda. Without it, a bracket left over from a string that the mask
+ * cannot read, such as a nested f-string, does not hide the argument.
+ */
+function pythonCallFinder(functions, argument, strict) {
+  const partRe = pythonCallPartRe([...functions.keys()], argument);
+  return (masked) => {
+    // `subprocess.run(...)` is reported with or without its import, as before.
+    const moduleNames = new Map([...functions.keys()].map((module) => [module, module]));
+    const functionNames = new Map();
+    const candidates = new Map();
+    const open = [];
+    const argumentSpace = /(?:\s|\\\r?\n)*/y;
+    const nextArgument = (offset) => {
+      argumentSpace.lastIndex = offset;
+      argumentSpace.exec(masked);
+      return argumentSpace.lastIndex;
+    };
+    for (const match of masked.matchAll(partRe)) {
+      const { fromModule, fromBracket, fromLine, imports, name, attribute } = match.groups;
+      if (fromModule !== undefined) {
+        const known = functions.get(fromModule);
+        for (const entry of (fromBracket ?? fromLine).replace(/\\\r?\n/g, ' ').split(',')) {
+          const imported = PYTHON_IMPORT_NAME_RE.exec(entry.trim());
+          if (!imported) continue;
+          if (imported[1] === '*') {
+            for (const fn of known) functionNames.set(fn, [fromModule, fn]);
+          } else if (known.has(imported[1])) {
+            functionNames.set(imported[2] ?? imported[1], [fromModule, imported[1]]);
+          }
+        }
+      } else if (imports !== undefined) {
+        for (const entry of imports.replace(/\\\r?\n/g, ' ').split(',')) {
+          const imported = PYTHON_MODULE_NAME_RE.exec(entry.trim());
+          if (!imported) continue;
+          const module = imported[1].replace(/\s+/g, '');
+          const boundModule = imported[2] === undefined ? module.split('.', 1)[0] : module;
+          if (functions.has(boundModule)) moduleNames.set(imported[2] ?? boundModule, boundModule);
+        }
+      } else if (name !== undefined) {
+        open.push({
+          index: match.index,
+          name,
+          attribute,
+          argumentStart: nextArgument(match.index + match[0].length),
+          lambdaHeaders: 0,
+        });
+      } else if (match[0].endsWith('(') || (strict && /^[[{]$/.test(match[0]))) {
+        open.push(null);
+      } else if (match[0] === ')' || (strict && /^[\]}]$/.test(match[0]))) {
+        open.pop();
+      } else {
+        const call = open.at(-1);
+        if (!call) continue;
+        // Commas in a lambda's parameter list do not start call arguments.
+        if (match.groups.lambda !== undefined) {
+          call.lambdaHeaders += 1;
+        } else if (match[0] === ':' && call.lambdaHeaders > 0) {
+          call.lambdaHeaders -= 1;
+        } else if (match[0] === ',' && call.lambdaHeaders === 0) {
+          call.argumentStart = nextArgument(match.index + 1);
+        } else if (match.groups.argument !== undefined && (!strict || match.index === call.argumentStart)) {
+          // Resolve the candidate after collecting imports from the whole file.
+          candidates.set(call.index, call);
         }
       }
-    } else if (imports !== undefined) {
-      for (const entry of imports.replace(/\\\r?\n/g, ' ').split(',')) {
-        const imported = PYTHON_MODULE_NAME_RE.exec(entry.trim());
-        if (!imported) continue;
-        const module = imported[1].replace(/\s+/g, '');
-        if (module === 'subprocess') moduleNames.add(imported[2] ?? 'subprocess');
-        else if (!imported[2] && module.startsWith('subprocess.')) moduleNames.add('subprocess');
-      }
-    } else if (name !== undefined) {
-      open.push({ index: match.index, name, attribute });
-    } else if (match[0].endsWith('(')) {
-      open.push(null);
-    } else if (match[0] === ')') {
-      open.pop();
-    } else if (match[0].startsWith('shell')) {
-      // shell=True belongs to the innermost open call, if there is one. The
-      // call is only a candidate until the imports of the whole file are
-      // known, which they are once this single pass ends.
-      const call = open.at(-1);
-      if (call) candidates.set(call.index, call);
     }
-  }
-  return [...candidates.values()]
-    .filter(({ name, attribute }) =>
-      attribute === undefined
-        ? functionNames.has(name)
-        : moduleNames.has(name) && SUBPROCESS_FUNCTIONS.has(attribute)
-    )
-    .map(({ index }) => index)
-    .sort((left, right) => left - right);
+    const calls = [];
+    for (const { index, name, attribute } of candidates.values()) {
+      if (attribute === undefined) {
+        const imported = functionNames.get(name);
+        if (imported) calls.push({ index, module: imported[0], fn: imported[1] });
+      } else {
+        const module = moduleNames.get(name);
+        if (functions.get(module)?.has(attribute)) calls.push({ index, module, fn: attribute });
+      }
+    }
+    return calls.sort((left, right) => left.index - right.index);
+  };
 }
+
+const shellTrueCalls = pythonCallFinder(
+  new Map([['subprocess', new Set(['run', 'Popen', 'call', 'check_call', 'check_output'])]]),
+  String.raw`shell\s*=\s*True`,
+  false,
+);
+
+const verifyFalseCalls = pythonCallFinder(
+  new Map([
+    ['requests', new Set(['get', 'post', 'put', 'delete', 'patch', 'head', 'options', 'request'])],
+    ['httpx', new Set(['get', 'post', 'Client', 'AsyncClient'])],
+  ]),
+  // Only the whole value False: `verify=False or True` checks certificates.
+  String.raw`verify\s*=\s*False\b(?=(?:\s|\\\r?\n)*(?:[,)]|$))`,
+  true,
+);
 
 const pythonSubprocessShellTrue = defineRule({
   id: 'repo/python-subprocess-shell-true',
@@ -795,13 +1093,14 @@ const pythonSubprocessShellTrue = defineRule({
   fix: 'Pass the command and arguments as a list with shell=False (the default) instead of shell=True.',
   appliesTo: ['**/*.py'],
   check(ctx) {
+    if (!hasWords(ctx.text, 'subprocess', 'shell', 'True')) return [];
     const findings = [];
-    for (const start of shellTrueCalls(maskPythonSource(ctx.text))) {
+    for (const { index } of shellTrueCalls(maskPythonSource(ctx.text))) {
       if (findings.length >= MAX_TOKENS_PER_FILE) {
         reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
         break;
       }
-      const { line, column } = positionAt(ctx.text, start);
+      const { line, column } = positionAt(ctx.text, index);
       findings.push({
         line,
         column,
@@ -866,6 +1165,7 @@ const pythonTempfileMktemp = defineRule({
   fix: 'Use tempfile.NamedTemporaryFile or tempfile.mkstemp, which create the file when they choose its name.',
   appliesTo: ['**/*.py'],
   check(ctx) {
+    if (!hasWords(ctx.text, 'mktemp')) return [];
     const findings = [];
     for (const start of mktempCalls(maskPythonSource(ctx.text))) {
       if (findings.length >= MAX_TOKENS_PER_FILE) {
@@ -971,6 +1271,7 @@ const pythonFlaskDebugTrue = defineRule({
   fix: 'Remove debug=True. Use flask run --debug on your own machine, and a production server such as gunicorn for deployments.',
   appliesTo: ['**/*.py'],
   check(ctx) {
+    if (!hasWords(ctx.text, 'flask', 'debug', 'True')) return [];
     const findings = [];
     for (const start of flaskDebugCalls(maskPythonSource(ctx.text))) {
       if (findings.length >= MAX_TOKENS_PER_FILE) {
@@ -1111,6 +1412,7 @@ const pythonHashlibWeakHash = defineRule({
   fix: 'Use hashlib.sha256 or a stronger algorithm, and a password hash such as hashlib.scrypt for passwords. If MD5 or SHA-1 is only a checksum with no security purpose, pass usedforsecurity=False to say so.',
   appliesTo: ['**/*.py'],
   check(ctx) {
+    if (!hasWords(ctx.text, 'hashlib')) return [];
     const masked = maskPythonSource(ctx.text);
     const calls = weakHashCalls(masked, ctx.text, () => {
       ctx.diagnostic?.('call-scan-work-limit', `${ctx.path}: too many nested hashlib calls; later calls were not checked`);
@@ -1184,6 +1486,7 @@ const pythonMarshalLoads = defineRule({
   fix: 'Use a data-only format such as JSON for untrusted input; only deserialize marshal data from trusted sources.',
   appliesTo: ['**/*.py'],
   check(ctx) {
+    if (!hasWords(ctx.text, 'marshal')) return [];
     const findings = [];
     for (const start of importedCalls(maskPythonSource(ctx.text), 'marshal', ['load', 'loads'])) {
       if (findings.length >= MAX_TOKENS_PER_FILE) {
@@ -1213,6 +1516,7 @@ const pythonShelveOpen = defineRule({
   fix: 'Use sqlite3 or a JSON file for data that can come from outside; only open shelve files that the program wrote itself.',
   appliesTo: ['**/*.py'],
   check(ctx) {
+    if (!hasWords(ctx.text, 'shelve')) return [];
     const findings = [];
     for (const start of importedCalls(maskPythonSource(ctx.text), 'shelve', ['open'])) {
       if (findings.length >= MAX_TOKENS_PER_FILE) {
@@ -1224,6 +1528,241 @@ const pythonShelveOpen = defineRule({
         line,
         column,
         message: 'shelve.open reads values with pickle, so an untrusted database file can run code. Use sqlite3 or JSON for untrusted data.',
+      });
+    }
+    return findings;
+  },
+});
+
+// The standard library calls that read XML. True: the first argument is the XML text itself.
+const XML_READERS = new Map([
+  ...['xml.etree.ElementTree', 'xml.etree.cElementTree'].flatMap((module) => [
+    [`${module}.parse`, false],
+    [`${module}.iterparse`, false],
+    [`${module}.fromstring`, true],
+    [`${module}.fromstringlist`, false],
+    [`${module}.XML`, true],
+    [`${module}.XMLID`, true],
+  ]),
+  ['xml.dom.minidom.parse', false],
+  ['xml.dom.minidom.parseString', true],
+  ['xml.dom.pulldom.parse', false],
+  ['xml.dom.pulldom.parseString', true],
+  ['xml.sax.parse', false],
+  ['xml.sax.parseString', true],
+  ['xml.sax.make_parser', false],
+  ['xml.parsers.expat.ParserCreate', false],
+]);
+const PYTHON_IMPORT_OR_DOTTED_CALL_RE =
+  /(?<![\w.])(?:from\s+(?<module>[\w.]+)\s+import\s+(?:\((?<bracket>[^()]*)\)|(?<names>(?:[^\n;\\]|\\(?:\r?\n|.))*))|import\s+(?<modules>(?:[^\n;\\]|\\(?:\r?\n|.))*)|(?:def|class)\s+\w+|(?<call>[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*){0,6})\s*\()/g;
+// One whole string without placeholders as the first argument, read from masked source.
+const PYTHON_FIXED_ARGUMENT_RE =
+  /\s*(?:[rR][bB]?|[bB][rR]?|[uU])?(?:"{3}[^"]*"{3}|'{3}[^']*'{3}|"[^"\n]*"|'[^'\n]*')\s*[,)]/y;
+
+/** The calls of standard library XML readers: where each one starts and its full name. */
+function xmlReaderCalls(masked) {
+  // What a name of this file stands for, such as ET for xml.etree.ElementTree.
+  const imported = new Map();
+  const calls = [];
+  const bind = (name, target) => {
+    // `defusedxml` with the standard library as the fallback is a safe choice.
+    if (!imported.get(name)?.startsWith('defusedxml.')) imported.set(name, target);
+  };
+
+  for (const match of masked.matchAll(PYTHON_IMPORT_OR_DOTTED_CALL_RE)) {
+    const { module, bracket, names, modules, call } = match.groups;
+    if (call !== undefined) {
+      calls.push({ index: match.index, call: call.replace(/\s+/g, ''), end: match.index + match[0].length });
+      continue;
+    }
+    const entries = (bracket ?? names ?? modules ?? '').replace(/\\\r?\n/g, ' ').split(',');
+    for (const entry of entries) {
+      if (module === undefined) {
+        const found = PYTHON_MODULE_NAME_RE.exec(entry.trim());
+        if (!found) continue;
+        const target = found[1].replace(/\s+/g, '');
+        // `import a.b` makes the name a, and calls are written with the full path.
+        const first = target.split('.', 1)[0];
+        bind(found[2] ?? first, found[2] === undefined ? first : target);
+        continue;
+      }
+      const found = PYTHON_IMPORT_NAME_RE.exec(entry.trim());
+      if (!found) continue;
+      if (found[1] !== '*') {
+        bind(found[2] ?? found[1], `${module}.${found[1]}`);
+        continue;
+      }
+      for (const reader of XML_READERS.keys()) {
+        const dot = reader.lastIndexOf('.');
+        if (reader.slice(0, dot) === module) bind(reader.slice(dot + 1), reader);
+      }
+    }
+  }
+
+  const found = [];
+  for (const { index, call, end } of calls) {
+    const first = call.split('.', 1)[0];
+    if (!imported.has(first)) continue;
+    const reader = imported.get(first) + call.slice(first.length);
+    if (!XML_READERS.has(reader)) continue;
+    PYTHON_FIXED_ARGUMENT_RE.lastIndex = end;
+    if (XML_READERS.get(reader) && PYTHON_FIXED_ARGUMENT_RE.test(masked)) continue;
+    found.push({ index, reader });
+  }
+  return found;
+}
+
+const pythonXmlEtreeUnsafe = defineRule({
+  id: 'repo/python-xml-etree-unsafe',
+  title: 'Python standard library XML parser',
+  category: 'repo',
+  severity: 'warning',
+  cwe: 'CWE-776',
+  docsUrl: DOCS + 'repopython-xml-etree-unsafe',
+  rationale:
+    'The XML parsers of the Python standard library expand entities. With an older version of the expat library, a small XML file from someone else can grow until it uses up memory or processor time.',
+  fix: 'Read XML that can come from outside with defusedxml, which has the same functions, such as defusedxml.ElementTree.parse.',
+  appliesTo: ['**/*.py'],
+  check(ctx) {
+    if (!hasWords(ctx.text, 'xml')) return [];
+    const masked = maskPythonSource(ctx.text);
+    // This call makes the standard library parsers safe for the whole program.
+    if (/\bdefuse_stdlib\s*\(/.test(masked)) return [];
+    const findings = [];
+    for (const { index, reader } of xmlReaderCalls(masked)) {
+      if (findings.length >= MAX_TOKENS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
+        break;
+      }
+      const { line, column } = positionAt(ctx.text, index);
+      findings.push({
+        line,
+        column,
+        message: `${reader} expands entities, so XML from outside can use up memory or processor time. Use defusedxml for untrusted XML.`,
+      });
+    }
+    return findings;
+  },
+});
+
+// Default HTTPS context assignments whose value is the unverified context helper.
+const SSL_UNVERIFIED_ASSIGN_RE =
+  /(?<![\w.])(?<module>[A-Za-z_]\w*)\s*\.\s*_create_default_https_context\s*=(?!=)\s*(?:\(\s*)?(?:(?<rhsModule>[A-Za-z_]\w*)\s*\.\s*)?(?<function>[A-Za-z_]\w*)\b(?!\s*\()/g;
+// The helper kept under another name, as in `unverified = ssl._create_unverified_context`.
+const SSL_UNVERIFIED_NAME_RE =
+  /(?<![\w.])(?<name>[A-Za-z_]\w*)\s*=(?!=)\s*(?:\(\s*)?(?<module>[A-Za-z_]\w*)\s*\.\s*_create_unverified_context\b(?!\s*\()/g;
+
+/**
+ * Where ssl._create_unverified_context is called, or where the unverified
+ * context helper is assigned to ssl._create_default_https_context, through the
+ * module or an imported name, read from masked text.
+ */
+function sslUnverifiedContexts(source) {
+  // A backslash at the end of a line joins it with the next one.
+  const masked = source.replace(/\\\r?\n/g, (joined) => ' '.repeat(joined.length));
+  const moduleNames = new Set();
+  const functionNames = new Set();
+  const calls = [];
+  for (const match of masked.matchAll(PYTHON_IMPORT_OR_CALL_RE)) {
+    const { module, bracket, names, modules, name, attribute } = match.groups;
+    if (name !== undefined) {
+      if (attribute === undefined || attribute === '_create_unverified_context') {
+        calls.push({ index: match.index, name, attribute });
+      }
+      continue;
+    }
+    if (module !== undefined && module !== 'ssl') continue;
+    const entries = (bracket ?? names ?? modules ?? '').replace(/\\\r?\n/g, ' ').split(',');
+    for (const entry of entries) {
+      const imported = PYTHON_IMPORT_NAME_RE.exec(entry.trim());
+      if (!imported) continue;
+      const [, original, alias] = imported;
+      if (module === undefined) {
+        if (original === 'ssl') moduleNames.add(alias ?? original);
+      } else {
+        moduleNames.add('ssl');
+        if (original === '_create_unverified_context') functionNames.add(alias ?? original);
+      }
+    }
+  }
+
+  for (const match of masked.matchAll(SSL_UNVERIFIED_NAME_RE)) {
+    if (moduleNames.has(match.groups.module)) functionNames.add(match.groups.name);
+  }
+
+  const hits = new Set();
+  for (const { index, name, attribute } of calls) {
+    if (attribute === undefined ? functionNames.has(name) : moduleNames.has(name)) {
+      hits.add(index);
+    }
+  }
+  for (const match of masked.matchAll(SSL_UNVERIFIED_ASSIGN_RE)) {
+    const { module, rhsModule, function: rhs } = match.groups;
+    if (!moduleNames.has(module)) continue;
+    const usesFunction =
+      rhsModule === undefined
+        ? functionNames.has(rhs)
+        : moduleNames.has(rhsModule) && rhs === '_create_unverified_context';
+    if (usesFunction) hits.add(match.index);
+  }
+  return [...hits].sort((left, right) => left - right);
+}
+
+const pythonSslUnverifiedContext = defineRule({
+  id: 'repo/python-ssl-unverified-context',
+  title: 'Python SSL context disables certificate verification',
+  category: 'repo',
+  severity: 'error',
+  cwe: 'CWE-295',
+  docsUrl: DOCS + 'repopython-ssl-unverified-context',
+  rationale:
+    'ssl._create_unverified_context and assigning it to ssl._create_default_https_context disable TLS certificate validation, allowing man-in-the-middle attackers to intercept or alter traffic with a forged or expired certificate.',
+  fix: 'Use ssl.create_default_context() and configure trusted CA certificates instead of disabling verification.',
+  appliesTo: ['**/*.py'],
+  check(ctx) {
+    if (!hasWords(ctx.text, '_create_unverified_context')) return [];
+    const findings = [];
+    for (const start of sslUnverifiedContexts(maskPythonSource(ctx.text))) {
+      if (findings.length >= MAX_TOKENS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
+        break;
+      }
+      const { line, column } = positionAt(ctx.text, start);
+      findings.push({
+        line,
+        column,
+        message:
+          'ssl._create_unverified_context disables TLS certificate verification. Use ssl.create_default_context() and configure trusted CA certificates instead.',
+      });
+    }
+    return findings;
+  },
+});
+
+const pythonVerifyFalse = defineRule({
+  id: 'repo/python-verify-false',
+  title: 'Python HTTP client called with verify=False',
+  category: 'repo',
+  severity: 'error',
+  cwe: 'CWE-295',
+  docsUrl: DOCS + 'repopython-verify-false',
+  rationale:
+    'With verify=False, requests and httpx accept any TLS certificate. Anyone between the client and the server can read and change the traffic, including tokens and passwords.',
+  fix: 'Remove verify=False. For a private certificate authority, pass its bundle: a path in verify with requests, an ssl.SSLContext with httpx.',
+  appliesTo: ['**/*.py'],
+  check(ctx) {
+    if (!hasWords(ctx.text, 'verify', 'False')) return [];
+    const findings = [];
+    for (const { index, module, fn } of verifyFalseCalls(maskPythonSource(ctx.text))) {
+      if (findings.length >= MAX_TOKENS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
+        break;
+      }
+      const { line, column } = positionAt(ctx.text, index);
+      findings.push({
+        line,
+        column,
+        message: `${module}.${fn} is called with verify=False, which turns off the check of TLS certificates. Remove it, or pass the certificate authority to trust.`,
       });
     }
     return findings;
@@ -1242,6 +1781,9 @@ export const repoRules = Object.freeze([
   pythonTempfileMktemp,
   pythonMarshalLoads,
   pythonShelveOpen,
+  pythonXmlEtreeUnsafe,
+  pythonSslUnverifiedContext,
   pythonFlaskDebugTrue,
   pythonHashlibWeakHash,
+  pythonVerifyFalse,
 ]);

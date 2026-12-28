@@ -18,9 +18,9 @@ import { buildIgnoreMap } from './ignore.mjs';
 import { analyzeShellTaint } from './rules/expression-taint.mjs';
 import { describeExpression, findExpressions, isUntrustedPath } from './rules/expressions.mjs';
 import { BUILTIN_RULES } from './rules/index.mjs';
-import { readWorkflow } from './rules/workflow-steps.mjs';
+import { readWorkflow, startsWithNoclobber } from './rules/workflow-steps.mjs';
 import { lowerText, mapEntries, scalarNode, scalarOffset, visitEntries } from './rules/yaml-reader.mjs';
-import { singleLine } from './text.mjs';
+import { compareText, singleLine } from './text.mjs';
 import { writeTarget } from './write-target.mjs';
 
 export const FIXABLE_RULE = 'actions/script-injection';
@@ -30,7 +30,7 @@ const MAX_SCRIPT = 50000;
 const MAX_EXPRESSION = 1000;
 const MAX_NAME = 40;
 
-const REASONS = Object.freeze({
+export const REASONS = Object.freeze({
   noStep: 'it is not in the run: of a step that --fix can read',
   shared: 'the step uses a YAML anchor or alias, so the edit could change other steps',
   duplicate: 'the step has a duplicate key',
@@ -49,11 +49,7 @@ const REASONS = Object.freeze({
   size: 'the file would become larger than maxFileSize',
 });
 
-function compareText(left, right) {
-  return left < right ? -1 : left > right ? 1 : 0;
-}
-
-function applyEdits(text, edits) {
+export function applyEdits(text, edits) {
   let output = '';
   let cursor = 0;
   for (const edit of edits) {
@@ -224,8 +220,8 @@ function usedNames(text) {
 function existingName(step, expression, script) {
   const entry = step.env.find(({ name, value }) => {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return false;
-    const [only, ...others] = findExpressions(value.trim());
-    return only !== undefined && others.length === 0 && only.start === 0 && only.end === value.trim().length && only.text.trim() === expression;
+    const [only, ...others] = findExpressions(value);
+    return only !== undefined && others.length === 0 && only.start === 0 && only.end === value.length && only.text.trim() === expression;
   });
   if (entry === undefined) return null;
   // The script must only ever read it: "$NAME" or "${NAME}".
@@ -238,7 +234,7 @@ function existingName(step, expression, script) {
 function countUnsafeUses(script, step, names, shell) {
   const tainted = new Set(names);
   for (const { name } of step.env) if (step.scope.get(name.toLowerCase())?.untrusted) tainted.add(name);
-  const analysis = analyzeShellTaint(script, [...tainted].map((name) => ({ name, sourceEnv: name })), { shell });
+  const analysis = analyzeShellTaint(script, [...tainted].map((name) => ({ name, sourceEnv: name })), { shell, noclobber: startsWithNoclobber(step) });
   const counts = new Map();
   for (const event of analysis.events) counts.set(event.sourceEnv, (counts.get(event.sourceEnv) ?? 0) + 1);
   return { counts, complete: analysis.diagnostics.length === 0 };
@@ -366,9 +362,10 @@ function checkText(filePath, text) {
   return counts;
 }
 
-function passesCheck(filePath, before, after, fixedCount) {
+/** True when the edit took away that many findings of one rule and changed nothing for the others. */
+export function passesCheck(filePath, before, after, fixedCount, ruleId = FIXABLE_RULE) {
   const expected = checkText(filePath, before);
-  expected.set(FIXABLE_RULE, (expected.get(FIXABLE_RULE) ?? 0) - fixedCount);
+  expected.set(ruleId, (expected.get(ruleId) ?? 0) - fixedCount);
   const actual = checkText(filePath, after);
   return expected.size === actual.size && [...expected].every(([key, count]) => actual.get(key) === count);
 }
@@ -378,6 +375,9 @@ function planFile(source, findings, maxFileSize) {
   const describe = ({ target: { finding }, reason }) => ({ file: source.path, line: finding.line, column: finding.column, reason });
   const targets = findings.map((finding) => ({ finding }));
   const skipAll = (reason) => ({ edits: [], after: text, fixed: [], skipped: targets.map((target) => describe({ target, reason })) });
+
+  if (source.linkTarget !== undefined) return skipAll('the file is a symbolic link');
+  if (source.nonUtf8) return skipAll('the file is not valid UTF-8');
 
   // Editors and other YAML readers do not agree on these.
   if (/\r(?!\n)|[\u0085\u2028\u2029]/.test(text)) return skipAll(REASONS.lineBreaks);
@@ -440,7 +440,7 @@ function planFile(source, findings, maxFileSize) {
   };
 }
 
-function byPosition(left, right) {
+export function byPosition(left, right) {
   return compareText(left.file, right.file) || left.line - right.line || left.column - right.column;
 }
 

@@ -10,7 +10,9 @@ import { scan } from '../src/engine.mjs';
 import { assertValidGlob } from '../src/globs.mjs';
 import { PluginError } from '../src/plugins.mjs';
 import { formatReport, toSarif } from '../src/reporters/index.mjs';
+import { countRules, openFindings, worstFirst } from '../src/reporters/overview.mjs';
 import { artifactUri } from '../src/reporters/sarif.mjs';
+import { readRepositoryName } from '../src/repository-name.mjs';
 import { escapeJsonLog, singleLine } from '../src/text.mjs';
 import { VERSION } from '../src/version.mjs';
 import { isSameFile, writeTarget, writeWithoutLinks } from '../src/write-target.mjs';
@@ -230,7 +232,7 @@ async function resolvePathInput(rawValue, cwd, workspace, label) {
   return real;
 }
 
-export async function parseActionInputs(env, cwd = process.cwd()) {
+async function parseActionInputs(env, cwd = process.cwd()) {
   const workspaceInput = env.GITHUB_WORKSPACE === undefined || env.GITHUB_WORKSPACE === '' ? cwd : env.GITHUB_WORKSPACE;
   const workspace = await realpathOrResolved(path.resolve(cwd, workspaceInput));
 
@@ -297,13 +299,36 @@ export function escapeSummaryCell(value) {
     .replace(/\bwww\./gi, 'www&#46;');
 }
 
+const SUMMARY_ROWS = 20;
+
+const isIncomplete = (result) => (result.incomplete ?? []).length > 0;
+
 function baselineCounts(result) {
   if (result.baseline === undefined) return '';
   const stale = result.baseline.stale.length;
-  return ` (${result.baseline.known} known, ${result.baseline.new} new, ${stale} stale baseline ${stale === 1 ? 'entry' : 'entries'})`;
+  return ` (${result.baseline.known} known, ${result.baseline.new} new, ${stale} ${isIncomplete(result) ? 'unmatched' : 'stale'} baseline ${stale === 1 ? 'entry' : 'entries'})`;
 }
 
-export function buildStepSummary(result, inputs, exitCode) {
+/** Findings that are not in the baseline by rule, and the actions that are not pinned. */
+function ruleTables(findings, repository) {
+  const rules = countRules(findings, repository);
+  const lines = ['', '| Severity | Rule | Findings |', '| --- | --- | --- |'];
+  for (const rule of rules) {
+    const lower = rule.lower.map((entry) => `, ${entry.count} more as ${entry.severity}`).join('');
+    lines.push(`| ${escapeSummaryCell(rule.severity)} | ${escapeSummaryCell(rule.ruleId)} | ${rule.count}${lower} |`);
+  }
+  const actions = rules.flatMap((rule) => rule.actions);
+  const ownPlaces = rules.reduce((sum, rule) => sum + rule.ownPlaces, 0);
+  if (actions.length + ownPlaces > 1) {
+    lines.push('', '| Action that is not pinned | Places |', '| --- | --- |');
+    for (const { name, places } of actions.slice(0, 10)) lines.push(`| ${escapeSummaryCell(name)} | ${places} |`);
+    if (actions.length > 10) lines.push(`| ${actions.length - 10} more | ${actions.slice(10).reduce((sum, action) => sum + action.places, 0)} |`);
+    if (ownPlaces > 0) lines.push(`| Actions of the owner of this repository | ${ownPlaces} |`);
+  }
+  return lines;
+}
+
+export function buildStepSummary(result, inputs, exitCode, repository) {
   const counts = baselineCounts(result);
   const lines = [
     '## sentinel-lint',
@@ -326,11 +351,12 @@ export function buildStepSummary(result, inputs, exitCode) {
     const withBaseline = result.baseline !== undefined;
     lines.push(`| Severity | Rule | Location | Message |${withBaseline ? ' Baseline |' : ''}`);
     lines.push(`| --- | --- | --- | --- |${withBaseline ? ' --- |' : ''}`);
-    // New findings first, so known ones cannot push them out of the table.
-    const shown = [
-      ...result.findings.filter((finding) => finding.baselineState !== 'unchanged'),
-      ...result.findings.filter((finding) => finding.baselineState === 'unchanged'),
-    ].slice(0, 20);
+    // New findings first, so known ones cannot push them out of the table. When
+    // the table has no place for all of them, the worst ones come first.
+    const open = openFindings(result);
+    const known = result.findings.filter((finding) => finding.baselineState === 'unchanged');
+    const isLong = result.findings.length > SUMMARY_ROWS;
+    const shown = (isLong ? [...worstFirst(open), ...worstFirst(known)] : [...open, ...known]).slice(0, SUMMARY_ROWS);
     for (const finding of shown) {
       const location = finding.file === null ? 'repository' : `${finding.file}:${finding.line}:${finding.column}`;
       const state = withBaseline ? ` ${finding.baselineState === 'unchanged' ? 'known' : 'new'} |` : '';
@@ -341,12 +367,18 @@ export function buildStepSummary(result, inputs, exitCode) {
     if (result.findings.length > shown.length) {
       lines.push('', `${result.findings.length - shown.length} more findings are in the full report.`);
     }
+    if (isLong && open.length > 0) lines.push(...ruleTables(open, repository));
     lines.push('');
   }
 
   const stale = result.baseline?.stale ?? [];
   if (stale.length > 0) {
-    lines.push('Stale baseline entries:', '');
+    lines.push(
+      isIncomplete(result)
+        ? 'Baseline entries with fewer findings than recorded. Some files may not have been checked, so keep these entries until a complete scan:'
+        : 'Stale baseline entries:',
+      '',
+    );
     lines.push('| File | Rule | Recorded | Found |');
     lines.push('| --- | --- | --- | --- |');
     for (const entry of stale.slice(0, 20)) {
@@ -354,7 +386,7 @@ export function buildStepSummary(result, inputs, exitCode) {
         `| ${escapeSummaryCell(entry.file ?? 'repository')} | ${escapeSummaryCell(entry.ruleId)} | ${entry.count} | ${entry.matched} |`,
       );
     }
-    if (stale.length > 20) lines.push('', `${stale.length - 20} more stale entries are not shown.`);
+    if (stale.length > 20) lines.push('', `${stale.length - 20} more entries are not shown.`);
     lines.push('');
   }
   return `${lines.join('\n')}\n`;
@@ -450,6 +482,7 @@ export async function runGitHubAction(env = process.env, io = {}) {
     complete = result.complete;
     exitCode = exitCodeFor(result, inputs.cliFailOn);
 
+    const repository = (inputs.targetIsFile ? null : await readRepositoryName(inputs.scanTarget)) ?? undefined;
     const report =
       inputs.format === 'sarif'
         ? sarifReport(result, inputs)
@@ -457,6 +490,7 @@ export async function runGitHubAction(env = process.env, io = {}) {
             version: VERSION,
             quiet: inputs.extra.quiet,
             color: inputs.extra.color ?? undefined,
+            repository,
             ...(inputs.extra.maxFindings === null ? {} : { maxFindings: inputs.extra.maxFindings }),
           });
 
@@ -477,7 +511,7 @@ export async function runGitHubAction(env = process.env, io = {}) {
     }
 
     if (env.GITHUB_STEP_SUMMARY !== undefined && env.GITHUB_STEP_SUMMARY !== '') {
-      await fs.appendFile(env.GITHUB_STEP_SUMMARY, buildStepSummary(result, inputs, exitCode), 'utf8');
+      await fs.appendFile(env.GITHUB_STEP_SUMMARY, buildStepSummary(result, inputs, exitCode, repository), 'utf8');
     }
   } catch (error) {
     const usage =
@@ -505,7 +539,7 @@ export async function runGitHubAction(env = process.env, io = {}) {
   return exitCode;
 }
 
-export async function main() {
+async function main() {
   process.exitCode = await runGitHubAction();
 }
 

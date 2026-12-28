@@ -13,11 +13,11 @@ import {
 } from '../image-ref.mjs';
 import { isDockerfile } from '../surfaces.mjs';
 import { reportFindingLimit } from './helpers.mjs';
-import { DANGEROUS_CAPABILITIES } from './kubernetes.mjs';
+import { DANGEROUS_CAPABILITIES, isZero } from './kubernetes.mjs';
 import { maskShellQuotes, remoteShellMatches } from './remote-shell.mjs';
 import { unclearRemoteShell } from './shell-safety.mjs';
 import { YAML_TRUE_WORDS, readYamlFile } from './yaml-file.mjs';
-import { firstAtLeast, lowerText, mapEntries, readYaml, resolveNode, scalarNode, scalarOffset, visitEntries } from './yaml-reader.mjs';
+import { firstAtLeast, lowerText, mapEntries, readYaml, resolveNode, scalarNode, scalarOffset } from './yaml-reader.mjs';
 
 export { isDockerfile };
 
@@ -319,27 +319,18 @@ function collectStages(instructions, escapeToken = '\\') {
         image: parsed.image,
         alias: parsed.alias,
         users: [],
-        hasRuntimeCommand: false,
-        hasBuildCommand: false,
-        hasRuntimeTrigger: false,
-        hasShellConfiguration: false,
+        hasFiles: false,
+        unpacksArchive: false,
         hasNonArtifactInstruction: false,
         hasCrossStageCopy: false,
       };
       stages.push(current);
       continue;
     }
-    if (current !== null && (instruction.instruction === 'ENTRYPOINT' || instruction.instruction === 'CMD')) {
-      current.hasRuntimeCommand = true;
-    }
-    if (current !== null && instruction.instruction === 'RUN') {
-      current.hasBuildCommand = true;
-    }
-    if (current !== null && (instruction.instruction === 'HEALTHCHECK' || instruction.instruction === 'ONBUILD')) {
-      current.hasRuntimeTrigger = true;
-    }
-    if (current !== null && instruction.instruction === 'SHELL') {
-      current.hasShellConfiguration = true;
+    if (current !== null && (instruction.instruction === 'COPY' || instruction.instruction === 'ADD')) {
+      current.hasFiles = true;
+      // ADD unpacks a local archive, which can be a whole system with its programs.
+      if (instruction.instruction === 'ADD' && /\.t(?:ar|gz|bz2?|xz|zst)\b|[$*?]/i.test(instruction.text)) current.unpacksArchive = true;
     }
     if (current !== null && instruction.instruction === 'COPY') {
       const copyFrom = copyFromValue(instruction.text, escapeToken);
@@ -411,18 +402,24 @@ function isKnownNonRootBase(image, configuredPrefixes = []) {
   return trusted.some((prefix) => imageRepositoryMatchesPrefix(parsed.name, prefix));
 }
 
-function isArtifactOnlyScratchStage(stage, trustedStages = []) {
-  if (stage.image !== 'scratch' || stage.alias === null || !trustedStages.includes(stage.alias)) return false;
-  if (stage.hasRuntimeCommand || stage.hasBuildCommand || stage.hasRuntimeTrigger || stage.hasShellConfiguration) return false;
-  if (stage.hasNonArtifactInstruction) return false;
-  return stage.hasCrossStageCopy;
+/** True for a literal scratch stage that only takes files, so the image has no command. */
+function isScratchWithFilesOnly(stage) {
+  return stage.image === 'scratch' && stage.hasFiles && !stage.hasNonArtifactInstruction;
 }
+
+function isArtifactOnlyScratchStage(stage, trustedStages = []) {
+  if (stage.alias === null || !trustedStages.includes(stage.alias)) return false;
+  return isScratchWithFilesOnly(stage) && stage.hasCrossStageCopy;
+}
+
+const NO_COMMAND_NOTE = 'This image has no command of its own. A program in it only runs as root when it is started with one, as in "docker run IMAGE PROGRAM".';
 
 const missingNonRootUser = defineRule({
   id: 'container/missing-non-root-user',
   title: 'Final container image has no non-root USER instruction',
   category: 'container',
   severity: 'warning',
+  lesserSeverity: 'info',
   cwe: 'CWE-250',
   owasp: [OWASP_MISCONFIGURATION],
   docsUrl: DOCS + 'containermissing-non-root-user',
@@ -441,6 +438,7 @@ const missingNonRootUser = defineRule({
         column: finalStage.stage.column,
         message:
           'The final image stage never establishes a non-root USER. Add a dedicated unprivileged USER before the image entrypoint.',
+        ...(finalStage.reliable && isScratchWithFilesOnly(finalStage.stage) && !finalStage.stage.unpacksArchive ? { lesser: true, note: NO_COMMAND_NOTE } : {}),
       },
     ];
   },
@@ -608,10 +606,12 @@ const remoteAdd = defineRule({
   match: isDockerfile,
   check(ctx) {
     const findings = [];
-    for (const instruction of collectDockerInstructions(ctx.text)) {
+    const collected = collectDockerInstructionResult(ctx.text);
+    for (const instruction of collected.instructions) {
       if (instruction.instruction !== 'ADD') continue;
       if (!/https?:\/\//i.test(instruction.text)) continue;
-      if (/(?:^|\s)--checksum=/.test(instruction.text)) continue;
+      const { flags } = extractDockerBuilderFlags(instruction.text, collected.escapeToken);
+      if (flags.some((flag) => flag.startsWith('--checksum='))) continue;
       findings.push({
         line: instruction.line,
         column: instruction.column,
@@ -673,15 +673,31 @@ function composeValue(node) {
   return scalar.compose;
 }
 
-/** Entries named `name` whose value passes the test, at the position of the key. */
+/** Resolve shared defaults once, including settings inherited by multiple services. */
+function effectiveEntries(nodes, name) {
+  return [...new Set(nodes.map(createServiceKeyResolver(name)))].flat();
+}
+
+/** The items of the lists that `name` holds in these mappings, each list once. */
+function listItems(nodes, name) {
+  const lists = new Set(effectiveEntries(nodes, name).map((entry) => resolveNode(entry.value)));
+  return [...lists].flatMap((list) => (list?.kind === 'seq' ? list.items : []));
+}
+
 function composeSettings(ctx, name, accepts) {
   const yaml = readYamlFile(ctx);
-  const found = [];
-  visitEntries(yaml, (entry) => {
-    if (lowerText(scalarNode(entry.key)) !== name || !accepts(composeValue(entry.value))) return;
-    found.push(yaml.position(entry.key.start));
-  });
-  return found;
+  const services = composeServices(yaml);
+  const scopes = [...services];
+  if (name === 'privileged') {
+    // Builds, lifecycle commands and watch commands can request privileges independently.
+    for (const entry of effectiveEntries(services, 'build')) scopes.push(entry.value);
+    scopes.push(...listItems(services, 'post_start'), ...listItems(services, 'pre_stop'));
+    const develop = effectiveEntries(services, 'develop').map((entry) => entry.value);
+    for (const entry of effectiveEntries(listItems(develop, 'watch'), 'exec')) scopes.push(entry.value);
+  }
+  return effectiveEntries(scopes, name)
+    .filter((entry) => accepts(composeValue(entry.value)))
+    .map((entry) => yaml.position(entry.key.start));
 }
 
 const privilegedMode = defineRule({
@@ -783,10 +799,9 @@ const dockerSocketMount = defineRule({
     // An aliased list, entry or source is one place in the file.
     const read = new Set();
     const seen = new Set();
-    visitEntries(yaml, (entry) => {
-      if (lowerText(scalarNode(entry.key)) !== 'volumes') return;
+    for (const entry of effectiveEntries(composeServices(yaml), 'volumes')) {
       const volumes = resolveNode(entry.value);
-      if (volumes === null || volumes.kind !== 'seq' || read.has(volumes)) return;
+      if (volumes === null || volumes.kind !== 'seq' || read.has(volumes)) continue;
       read.add(volumes);
       for (const item of volumes.items) {
         const volume = resolveNode(item);
@@ -801,7 +816,7 @@ const dockerSocketMount = defineRule({
             'This service mounts /var/run/docker.sock, which grants control of the host Docker daemon. Remove the mount or use a least privilege proxy.',
         });
       }
-    });
+    }
     return findings;
   },
 });
@@ -809,43 +824,87 @@ const dockerSocketMount = defineRule({
 const MAX_CAP_ADD_FINDINGS = 100;
 
 /**
- * The mapping of every Compose service. Behind a YAML mistake, a loose mapping may be the rest of a service.
+ * The mapping of every container a Compose file describes: its services, its jobs and what runs before a service starts.
+ * Behind a YAML mistake, a loose mapping may be the rest of a service.
  */
 function composeServices(yaml) {
-  const services = yaml.documents
-    .flatMap((root) => mapEntries(root, 'services'))
-    .flatMap((entry) => resolveNode(entry.value)?.entries ?? [])
-    .map((entry) => entry.value);
-  return [...services, ...yaml.strays];
+  // Shared by the whole file, so that many `services` keys with one mapping stay cheap. Documents share no mappings.
+  const read = new Set();
+  const resolveServices = createServiceKeyResolver('services');
+  const resolveJobs = createServiceKeyResolver('jobs');
+  // A job can have the name `image` or `build` too, but then it has an image or build of its own.
+  const resolvers = ['image', 'build'].map(createServiceKeyResolver);
+  const settings = (node) => resolvers.flatMap((resolve) => resolve(node));
+  const services = yaml.documents.flatMap((root) => {
+    const entries = resolveServices(root);
+    const jobs = resolveJobs(root);
+    if (entries.length > 0) return [...entries, ...jobs].flatMap((entry) => servicesIn(entry.value, read));
+    // Legacy Compose files put services directly at the document root, where one can be named `jobs`.
+    const groups = jobs.filter((entry) => !settings(entry.value).some((setting) => settings(setting.value).length === 0));
+    return [...groups.flatMap((entry) => servicesIn(entry.value, read)), ...servicesIn(root, read)];
+  });
+  services.push(...yaml.strays);
+  return [...services, ...listItems(services, 'pre_start')];
+}
+
+/**
+ * The services of one `services:` mapping, with those it merges in through `<<`, also from a
+ * list and from a merged mapping's own `<<`. As in Compose, a service written directly below
+ * `services:` replaces a merged one of the same name, and the first mapping in a list wins.
+ * `read` holds the mappings and lists that were read already, so one merged twice or into itself is not read again.
+ */
+function servicesIn(node, read) {
+  const services = [];
+  const names = new Set();
+  const root = resolveNode(node);
+  const stack = root?.kind === 'map' ? [root] : [];
+  while (stack.length > 0) {
+    const target = resolveNode(stack.pop());
+    if (target === null || read.has(target)) continue;
+    read.add(target);
+    // What it merges, in order. A list waits as a whole, so that one shared by many mappings is read once.
+    const merged = [];
+    if (target.kind === 'seq') {
+      for (const item of target.items) merged.push(item);
+    } else if (target.kind === 'map') {
+      // A name that is twice in the same mapping is read twice, because tools differ in which one they take.
+      const own = [];
+      for (const entry of target.entries) {
+        const name = scalarNode(entry.key)?.value;
+        if (name === '<<') {
+          merged.push(entry.value);
+          continue;
+        }
+        if (name !== undefined && names.has(name)) continue;
+        if (name !== undefined) own.push(name);
+        services.push(entry.value);
+      }
+      for (const name of own) names.add(name);
+    }
+    // The first one has to be on top, together with its own merges.
+    for (let index = merged.length - 1; index >= 0; index -= 1) stack.push(merged[index]);
+  }
+  return services;
 }
 
 /**
  * Memoized resolver returning the entries that `name` really has in a mapping:
  * its own, or else those of the first merged mapping that has one. Walks each
- * mapping at most once per file.
+ * mapping and each merge list at most once per file.
  */
 function createServiceKeyResolver(name) {
   const cache = new Map();
   const active = new Set();
 
-  function mergeTargets(map) {
-    const targets = [];
-    const seen = new Set();
-    const push = (node) => {
-      const target = resolveNode(node);
-      if (target === null || target.kind !== 'map' || seen.has(target)) return;
-      seen.add(target);
-      targets.push(target);
-    };
-    for (const merge of mapEntries(map, '<<')) {
-      const value = resolveNode(merge.value);
-      if (value === null) continue;
-      if (value.kind === 'map') push(value);
-      else if (value.kind === 'seq') {
-        for (const item of value.items) push(item);
-      }
+  /** What a mapping merges, or the items of a merge list. A list is a step of its own, so that one shared by many mappings is read once. */
+  function mergeTargets(node) {
+    const targets = new Set();
+    const nodes = node.kind === 'seq' ? node.items : mapEntries(node, '<<').map((merge) => merge.value);
+    for (const item of nodes) {
+      const target = resolveNode(item);
+      if (target?.kind === 'map' || (target?.kind === 'seq' && node.kind === 'map')) targets.add(target);
     }
-    return targets;
+    return [...targets];
   }
 
   return function resolve(node) {
@@ -858,7 +917,7 @@ function createServiceKeyResolver(name) {
     while (stack.length > 0) {
       const frame = stack[stack.length - 1];
       if (frame.targets === null) {
-        const own = mapEntries(frame.map, name);
+        const own = frame.map.kind === 'map' ? mapEntries(frame.map, name) : [];
         if (own.length > 0) {
           cache.set(frame.map, own);
           active.delete(frame.map);
@@ -915,8 +974,8 @@ const composeCapAddDangerous = defineRule({
     const seenLists = new Set();
     const seenItems = new Set();
 
-    for (const service of composeServices(yaml)) {
-      for (const entry of resolveCapAdd(service)) {
+    for (const entries of new Set(composeServices(yaml).map(resolveCapAdd))) {
+      for (const entry of entries) {
         const list = resolveNode(entry.value);
         if (list === null || list.kind !== 'seq' || seenLists.has(list)) continue;
         seenLists.add(list);
@@ -967,8 +1026,8 @@ const composePidIpcHost = defineRule({
     const found = new Map();
     for (const [key, message] of HOST_NAMESPACES) {
       const resolve = createServiceKeyResolver(key);
-      for (const service of services) {
-        for (const entry of resolve(service)) {
+      for (const entries of new Set(services.map(resolve))) {
+        for (const entry of entries) {
           const value = composeValue(entry.value);
           if (value.length < 10 && value.toLowerCase() === 'host') found.set(entry, message);
         }
@@ -1007,8 +1066,8 @@ const composeApparmorUnconfined = defineRule({
     const seenLists = new Set();
     const seenItems = new Set();
 
-    for (const service of composeServices(yaml)) {
-      for (const entry of resolveSecurityOpt(service)) {
+    for (const entries of new Set(composeServices(yaml).map(resolveSecurityOpt))) {
+      for (const entry of entries) {
         const value = resolveNode(entry.value);
         if (value === null || seenLists.has(value)) continue;
         seenLists.add(value);
@@ -1036,6 +1095,44 @@ const composeApparmorUnconfined = defineRule({
   },
 });
 
+const MAX_USER_ROOT_FINDINGS = 100;
+
+const composeUserRoot = defineRule({
+  id: 'container/compose-user-root',
+  title: 'Compose service explicitly runs as root',
+  category: 'container',
+  severity: 'error',
+  cwe: 'CWE-250',
+  owasp: [OWASP_MISCONFIGURATION],
+  docsUrl: DOCS + 'containercompose-user-root',
+  rationale:
+    'Setting user to root or uid 0 runs the container process with full root privileges inside the container. A compromised service then has broader access to container files, mounted volumes and any granted capabilities.',
+  fix: 'Set user to a dedicated non-root account or non-zero uid:gid (for example, "1000:1000"). Ensure any writable volumes match that uid and gid.',
+  match: isComposeFile,
+  check(ctx) {
+    const yaml = readYamlFile(ctx);
+    const resolveUser = createServiceKeyResolver('user');
+    const found = new Map();
+    for (const entries of new Set(composeServices(yaml).map(resolveUser))) {
+      for (const entry of entries) {
+        const value = composeValue(entry.value);
+        if (!isRootUserValue(value) && !isZero(scalarNode(entry.value))) continue;
+        const shown = value.length > 40 ? `${value.slice(0, 40)}...` : value;
+        found.set(
+          entry,
+          `This Compose service sets user to "${shown}", running the container process as root. Use a dedicated non-root account or non-zero uid:gid instead.`,
+        );
+      }
+    }
+    const entries = [...found].sort(([a], [b]) => a.key.start - b.key.start);
+    if (entries.length > MAX_USER_ROOT_FINDINGS) {
+      reportFindingLimit(ctx, MAX_USER_ROOT_FINDINGS);
+      entries.length = MAX_USER_ROOT_FINDINGS;
+    }
+    return entries.map(([entry, message]) => ({ ...yaml.position(entry.key.start), message }));
+  },
+});
+
 export const containerRules = Object.freeze([
   missingNonRootUser,
   explicitRootUser,
@@ -1048,4 +1145,5 @@ export const containerRules = Object.freeze([
   composeCapAddDangerous,
   composePidIpcHost,
   composeApparmorUnconfined,
+  composeUserRoot,
 ]);

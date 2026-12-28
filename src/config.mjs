@@ -26,7 +26,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   trustedArtifactOnlyScratchStages: Object.freeze([]),
   trustedActionsLockEnforcement: false,
   maxFileSize: 1024 * 1024,
-  maxFiles: 20000,
+  maxFiles: 100_000,
 });
 
 const KNOWN_KEYS = new Set([
@@ -51,7 +51,7 @@ export class ConfigError extends Error {
   }
 }
 
-function isPlainObject(value) {
+export function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
@@ -237,6 +237,18 @@ export function validateConfig(raw) {
   return { config, warnings };
 }
 
+/** Parse config text without discovering files or loading plugins. */
+export function parseConfigText(text, name = CONFIG_FILE) {
+  try {
+    return jsonToValue(parseJsonDocument(text, { maxDepth: 64 }));
+  } catch (error) {
+    if (error instanceof JsonDocumentError) {
+      throw new ConfigError(`invalid JSON in config file ${name}: ${error.message}`);
+    }
+    throw error;
+  }
+}
+
 /**
  * Load the effective configuration.
  *
@@ -263,14 +275,22 @@ export async function loadConfig(options = {}) {
     configPath = candidate;
   } else {
     for (const candidate of [path.join(root, CONFIG_FILE), path.join(cwd, CONFIG_FILE)]) {
+      let discovered;
+      try {
+        discovered = await fs.lstat(candidate);
+      } catch (error) {
+        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') continue;
+        throw new ConfigError(`could not resolve config file ${path.basename(candidate)}: ${error.code ?? error.message}`);
+      }
+      if (!discovered.isFile() && !discovered.isSymbolicLink()) continue;
       try {
         const stat = await fs.stat(candidate);
         if (stat.isFile()) {
           configPath = candidate;
           break;
         }
-      } catch {
-        // Not present, keep looking.
+      } catch (error) {
+        throw new ConfigError(`could not resolve config file ${path.basename(candidate)}: ${error.code ?? error.message}`);
       }
     }
   }
@@ -302,16 +322,7 @@ export async function loadConfig(options = {}) {
     throw new ConfigError(`could not read config file ${path.basename(configPath)}: ${error.code ?? error.message}`);
   }
 
-  let raw;
-  try {
-    raw = jsonToValue(parseJsonDocument(text, { maxDepth: 64 }));
-  } catch (error) {
-    if (error instanceof JsonDocumentError) {
-      throw new ConfigError(`invalid JSON in config file ${path.basename(configPath)}: ${error.message}`);
-    }
-    throw error;
-  }
-
+  const raw = parseConfigText(text, path.basename(configPath));
   const { config, warnings } = validateConfig(raw);
   if (config.trustedActionsLockEnforcement === true) {
     if (provenance === null) {
