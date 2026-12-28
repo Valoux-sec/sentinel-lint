@@ -17,6 +17,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Fixed
 
+- `--include`, `--exclude` and the patterns in the config take wildcards and character classes inside braces, as in `{*.py,*.js}` or `{examples/**,fixtures/**}`. Before, such a pattern was refused. Contributed by [@ds0008](https://github.com/ds0008) in [#276](https://github.com/draarivpatel-ui/sentinel-lint/pull/276).
 - `repo/python-os-system` and the other rules for Python calls read a call that is split with a backslash at the end of a line. Before, such a call was missed.
 - `repo/python-os-system` no longer takes an unclosed call with a very long text for a closed one.
 - `mcp/unpinned-npx-package` names the real package when the spec is an npm alias. For `alias@npm:other@^1.2.3` it now says to pin `other`, not `alias`.
