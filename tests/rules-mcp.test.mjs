@@ -516,3 +516,39 @@ test('npx option values are not package names', async (t) => {
     assert.deepEqual(hits.map((hit) => hit.line), spec.endsWith('1.2.3') ? [] : [8]);
   }
 });
+
+test('mcp/unpinned-npx-package gives hosted git shorthand commit advice', async (t) => {
+  const specs = ['owner/repo', 'github:owner/repo', 'owner/repo#main', 'github:owner/repo#v1.2.3'];
+  const actual = [];
+  for (const spec of specs) {
+    const result = await scanTree(t, manifest(`      "command": "npx",\n      "args": ["-y", "${spec}"]`));
+    const finding = byRule(result, 'mcp/unpinned-npx-package')[0];
+    actual.push([spec, finding?.severity, finding?.message.match(/pin "([^"]+)"/)?.[1] ?? null]);
+  }
+  assert.deepEqual(actual, [
+    ['owner/repo', 'warning', 'owner/repo#<full-commit-hash>'],
+    ['github:owner/repo', 'warning', 'github:owner/repo#<full-commit-hash>'],
+    ['owner/repo#main', 'warning', 'owner/repo#<full-commit-hash>'],
+    ['github:owner/repo#v1.2.3', 'warning', 'github:owner/repo#<full-commit-hash>'],
+  ]);
+});
+
+test('mcp/unpinned-npx-package distinguishes hosted git commits from refs', async (t) => {
+  const commit = '0123456789abcdef0123456789abcdef01234567';
+  const cases = [
+    ['owner/repo', 1],
+    ['github:owner/repo', 1],
+    ['owner/repo#main', 1],
+    ['github:owner/repo#v1.2.3', 1],
+    [`owner/repo#${commit}`, 0],
+    [`github:owner/repo#${commit}`, 0],
+    ['owner/repo#0123456', 1],
+    [`owner/repo#${commit.toUpperCase()}`, 1],
+  ];
+  const actual = [];
+  for (const [spec] of cases) {
+    const result = await scanTree(t, manifest(`      "command": "npx",\n      "args": ["-y", "${spec}"]`));
+    actual.push([spec, byRule(result, 'mcp/unpinned-npx-package').length]);
+  }
+  assert.deepEqual(actual, cases);
+});

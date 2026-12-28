@@ -89,6 +89,17 @@ function withoutVariables(text) {
   return out.join('').replace(/\$env:\w+/gi, () => '$VARIABLE');
 }
 
+// npm hosted git shorthand uses #<commit-ish>, not @<version>. A full
+// lowercase commit is fixed; a branch or tag can move.
+const HOSTED_GIT_SHORTHAND_RE = /^(?<name>(?:(?:github|gitlab|bitbucket):)?[\w-]+\/[\w.-]+)(?:#(?<ref>[^\s]*))?$/;
+const FULL_COMMIT_RE = /^[0-9a-f]{40}$/;
+
+function hostedGitShorthand(spec) {
+  const match = HOSTED_GIT_SHORTHAND_RE.exec(spec);
+  if (match === null) return null;
+  return { name: match.groups.name, ref: match.groups.ref ?? null };
+}
+
 // True when a variable decides which package npx runs, and not only the version of a fixed package.
 function variablePicksPackage(spec) {
   const trimmed = withoutVariables(String(spec).trim());
@@ -104,6 +115,8 @@ function variablePicksPackage(spec) {
 export function isPinnedPackageSpec(spec) {
   const trimmed = withoutVariables(String(spec).trim());
   if (trimmed.length === 0) return true;
+  const hosted = hostedGitShorthand(trimmed);
+  if (hosted !== null) return hosted.ref !== null && FULL_COMMIT_RE.test(hosted.ref);
   if (/^(?:https?:|git\+|file:|\.{1,2}\/|\/)/i.test(trimmed)) return true;
 
   const registry = canonicalRegistryPackageSpec(trimmed);
@@ -217,8 +230,8 @@ const unpinnedNpx = defineRule({
   cwe: 'CWE-1357',
   docsUrl: DOCS + 'mcpunpinned-npx-package',
   rationale:
-    'npx without a version resolves the latest registry release on every launch. A compromised or hijacked release executes with the privileges of the MCP client and can read every tool input.',
-  fix: 'Pin an exact version, for example "server-package@1.4.2", and update it deliberately.',
+    'npx without an exact registry version or full commit resolves a moving release or git ref on every launch. Compromised or hijacked upstream code executes with the privileges of the MCP client and can read every tool input.',
+  fix: 'Pin an exact registry version, for example "server-package@1.4.2", or a full commit hash after # for hosted git shorthand, and update it deliberately.',
   match: isMcpConfigFile,
   check(ctx) {
     const parsed = tryParseJson(ctx.text);
@@ -239,15 +252,20 @@ const unpinnedNpx = defineRule({
       // An npm alias such as "alias@npm:real@^1" installs the real package, so
       // the advice names it rather than the alias. Variables are blanked first
       // so that a default holding / or @ cannot hide the alias target.
-      const registry = canonicalRegistryPackageSpec(withoutVariables(String(pkg.value).trim()));
-      const pinName = registry === null ? packageNameOf(pkg.value) : registry.name;
+      const spec = withoutVariables(String(pkg.value).trim());
+      const registry = canonicalRegistryPackageSpec(spec);
+      const hosted = hostedGitShorthand(spec);
+      const pinName = hosted?.name ?? (registry === null ? packageNameOf(pkg.value) : registry.name);
+      const pin = hosted === null ? `${pinName}@<version>` : `${pinName}#<full-commit-hash>`;
 
       findings.push({
         line: pkg.node.line,
         column: pkg.node.column,
         message: variablePicksPackage(pkg.value)
           ? `MCP server "${serverName(server)}" runs npx with "${pkg.value}", where a variable picks the package. Its value can bring in unreviewed code; write the package name and an exact version.`
-          : `MCP server "${serverName(server)}" runs npx with "${pkg.value}" and no exact version. A new upstream release can execute unreviewed code; pin "${pinName}@<version>".`,
+          : hosted !== null
+            ? `MCP server "${serverName(server)}" runs npx with "${pkg.value}" and no full commit hash. A branch or tag can move, so a new upstream commit can execute unreviewed code; pin "${pin}".`
+            : `MCP server "${serverName(server)}" runs npx with "${pkg.value}" and no exact version. A new upstream release can execute unreviewed code; pin "${pin}".`,
       });
     }
     return findings;

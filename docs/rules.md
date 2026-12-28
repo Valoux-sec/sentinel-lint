@@ -1590,7 +1590,10 @@ packages and the `-p`, `--package` and `--call` forms. Every launch can resolve
 a different upstream release, running unreviewed code with the privileges of
 the MCP client.
 
-Pin `@scope/server@1.4.2` and update deliberately.
+Pin a registry package with an exact version, as in `@scope/server@1.4.2`,
+and update deliberately. Hosted git shorthand such as `github:owner/repo` or
+`owner/repo` uses `#<full-commit-hash>` instead. A branch or tag after `#` is
+not pinned.
 
 ## mcp/shell-metacharacter-arg
 
