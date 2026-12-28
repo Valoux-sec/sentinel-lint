@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { byRule, scanTree } from './helpers.mjs';
 
 const WORKFLOW = '.github/workflows/outputs.yml';
@@ -310,10 +311,12 @@ test('actions/expression-dataflow terminates cleanly on circular needs graphs', 
     '',
   ].join('\n');
 
-  // GitHub does not run a workflow with such a circle.
+  // GitHub does not run a workflow with such a circle, so no job in it gets a finding.
+  const useInB = taintedCycle.replace('echo ok', 'echo ${{ needs.a.outputs.x }}');
+  assert.equal(byRule(await scanTree(t, { [WORKFLOW]: useInB }), RULE).length, 0);
   const taintedResult = await scanTree(t, { [WORKFLOW]: taintedCycle });
   assert.equal(byRule(taintedResult, RULE).length, 0);
-  assert.equal(taintedResult.diagnostics.length, 0);
+  assert.deepEqual(taintedResult.diagnostics.map((entry) => entry.code), ['workflow-circular-needs']);
 });
 
 test('actions/expression-dataflow reads here-documents and groups, and ignores single-line comments', async (t) => {
@@ -856,4 +859,71 @@ test('actions/expression-dataflow says when functions are too deep to follow', a
   const itself = await reached(t, `f() { echo "k=$B" ${OUT}; f; }\nf`);
   assert.equal(itself.found, 'k');
   assert.equal(itself.result.diagnostics.length, 0);
+});
+
+/** A value of two lines, where the second one is a command that prints a word. */
+const TWO_LINES = 'hello\necho came-through';
+const LINE_FILTERS = {
+  "sed 's/[^a-z0-9 -]/-/g'": null,
+  "sed 's/[^a-z0-9]/-/g'": 'echo-came-through',
+  "sed -E 's/[^a-z0-9]+/-/g'": 'echo-came-through',
+  "grep -oE '[a-z-]+'": 'came-through',
+  "grep -o '[a-z]*'": 'through',
+};
+
+test('actions/expression-dataflow keeps a value that was cleaned line by line untrusted between delimiters', async (t) => {
+  const makeCases = (write) => Object.keys(LINE_FILTERS).map((filter) => `S=$(echo "$B" | ${filter})\n${write}`);
+  const blocks = [
+    `{\n  echo "k<<EOF"\n  echo "$S"\n  echo "EOF"\n} ${OUT}`,
+    `cat <<TEXT ${OUT}\nk<<EOF\n$S\nEOF\nTEXT`,
+    `printf 'k<<EOF\\n%s\\nEOF\\n' "$S" ${OUT}`,
+  ];
+  for (const block of blocks) await check(t, makeCases(block).map((script) => [script, 'k']));
+  await check(t, [
+    [`echo "k<<EOF" ${OUT}\necho "$B" | sed 's/[^a-z0-9]/-/g' ${OUT}\necho "EOF" ${OUT}`, 'k'],
+    // Behind KEY= only the first line counts. The first filter leaves blanks, so it is no slug.
+    ...makeCases(`echo "k=$S" ${OUT}`).slice(1).map((script) => [script, '']),
+    ...makeCases(`cat <<TEXT ${OUT}\nk=$S\nTEXT`).slice(1).map((script) => [script, '']),
+  ]);
+});
+
+test('actions/expression-dataflow accepts a cleaned value without line breaks between delimiters', async (t) => {
+  const block = (value) => `{\n  echo "k<<EOF"\n  echo "${value}"\n  echo "EOF"\n} ${OUT}`;
+  const clean = "sed 's/[^a-z0-9]/-/g'";
+  await check(t, [
+    [`S=$(echo "$B" | tr -d '\\n' | ${clean})\n${block('$S')}`, ''],
+    [`S=$(echo "$B" | ${clean} | tr '\\n' ' ')\n${block('$S')}`, ''],
+    [`S=$(echo "$B" | tr -cd 'a-z0-9')\n${block('$S')}`, ''],
+    [`S=$(echo "$B" | head -n1 | ${clean})\n${block('$S')}`, ''],
+    [`S=$(echo "$B" | grep -oE '[a-z]+' | head -n 1)\n${block('$S')}`, ''],
+    [block('${B//[^a-z0-9]/}'), ''],
+    [`if [ "$B" = yes ]; then S=yes; else S=no; fi\n${block('$S')}`, ''],
+    // These bring the line breaks or the signs back, or take away only one of them.
+    [`S=$(echo "$B" | head -n1 | grep -oE '[a-z]+')\n${block('$S')}`, 'k'],
+    [`S=$(echo "$B" | tr -cd 'a-z-' | tr '-' '\\n')\n${block('$S')}`, 'k'],
+    [`S=$(echo "$B" | tr -cs 'a-z' '-' | sed 's/-/;/g')\necho "k=$S" ${OUT}`, 'k'],
+    [`S="\${B//[^a-z0-9]/-}"\necho "k=\${S//-/;}" ${OUT}\necho "other=\${S:0:40}" ${OUT}`, 'k'],
+    [`S=$(echo "$B" | head -n1)\n${block('$S')}`, 'k'],
+    [`S=$(echo "$B" | ${clean} | head -n 5)\n${block('$S')}`, 'k'],
+    // For sed the set also has the backslash itself.
+    [`echo "k=$(echo "$B" | sed 's/[^a-z\\-]/-/g')" ${OUT}\necho "other=$(echo "$B" | tr -cd 'a-z\\-')" ${OUT}`, 'k'],
+    [`S=$(echo hello; echo "$B" | tr -cd 'a-z')\n${block('$S')}`, 'k'],
+    // At the start of a later line one word is enough.
+    [`S=$(echo "$B" | tr -cd 'a-z')\n${block('hello\n$S')}`, 'k'],
+    [`S=$(echo "$B" | tr -cd 'a-z')\n${block('hello\nname: $S')}`, ''],
+  ]);
+});
+
+test('real bash runs a line of a value that was cleaned line by line', { skip: process.platform === 'win32' }, () => {
+  const run = (script, env) => spawnSync('bash', ['--noprofile', '--norc', '-c', script], { encoding: 'utf8', env: { ...process.env, ...env } }).stdout;
+  for (const [filter, name] of Object.entries(LINE_FILTERS)) {
+    const value = run(`echo "$B" | ${filter}`, { B: TWO_LINES }).trimEnd();
+    // The word is a function here, so that only an invented command can run.
+    const start = name === null ? '' : `${name}() { builtin echo came-through; }\n`;
+    assert.match(run(`${start}command_not_found_handle() { :; }\nprintf '%s\\n' ${value}`, {}), /came-through/, filter);
+  }
+  for (const filter of ["tr -cd 'a-z'", "tr -d '\\n' | sed 's/[^a-z]/-/g'", "head -n1 | sed 's/[^a-z]/-/g'", "sed 's/[^a-z]/-/g' | tr '\\n' ' '"]) {
+    assert.equal(run(`echo "$B" | ${filter}`, { B: TWO_LINES }).trimEnd().split('\n').length, 1, filter);
+  }
+  assert.doesNotMatch(run('echo "${B//[^a-z0-9]/}"', { B: TWO_LINES }).trimEnd(), /\n/);
 });

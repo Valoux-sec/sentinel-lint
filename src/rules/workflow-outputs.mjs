@@ -9,8 +9,8 @@
  */
 
 import {
-  analyzeShellTaint, assignmentInfo, assignmentValueWord, catCopiesStdin, chargeAnalysisWork, commandBlocks, commandOutputKind, fileInputUse, fileKey,
-  isHereStringTarget, leavesSafeText, outputTargets, printsItsText, readEscapes, redirectionFdBefore, staticWordText, strongestUse, teeTargets,
+  analyzeShellTaint, assignmentInfo, assignmentValueWord, catCopiesStdin, chargeAnalysisWork, commandBlocks, commandOutputKind, fileInputUse, fileKey, filterEffect,
+  isHereStringTarget, outputTargets, printsItsText, readEscapes, redirectionFdBefore, staticWordText, strongestUse, teeTargets,
 } from './expression-taint.mjs';
 import { describeExpression, findExpressions, joinSources, nestScope, withOutputs } from './expressions.mjs';
 import { shellScope, sourcePositionAt } from './workflow-steps.mjs';
@@ -40,10 +40,25 @@ const MARKS_RE = /[\ue000-\uf8ff]+/g;
 /**
  * Text is a list of pieces: a string for fixed text, or an object for text that
  * is not known. `name` tells which value it is, so that the same one is found
- * again, and `from` lists the untrusted values in it.
+ * again, and `from` lists the untrusted values in it. `plain` lists those of which
+ * a filter only left plain text. That is harmless behind KEY=, but in a value of
+ * several lines it can be a command of its own, unless it surely is `oneLine`.
  */
-const unknownText = (from = [], name = null) => ({ name, from });
-const sourcesIn = (pieces) => [...new Set(pieces.flatMap((piece) => piece.from ?? []))];
+const unknownText = (from = [], name = null, plain = [], oneLine = false) => ({ name, from, plain, oneLine });
+const sourcesIn = (pieces, key = 'from') => [...new Set(pieces.flatMap((piece) => piece[key] ?? []))];
+const holdsNothing = (piece) => piece.from?.length === 0 && piece.plain.length === 0;
+
+/** One piece for all of these. */
+const merged = (pieces, name = null) => unknownText(sourcesIn(pieces), name, sourcesIn(pieces, 'plain'),
+  pieces.every((piece) => (typeof piece === 'string' ? !piece.includes('\n') : piece.oneLine || holdsNothing(piece))));
+
+/** A piece behind a filter, see filterEffect. */
+function filtered(piece, { plain, oneLine = piece.oneLine }) {
+  if (typeof piece === 'string') return piece;
+  const all = [...piece.from, ...piece.plain];
+  if (plain === undefined) return { ...piece, oneLine };
+  return unknownText(plain ? [] : all, piece.name, plain ? all : [], oneLine);
+}
 
 function isSameText(left, right) {
   return left.length === right.length && left.every((piece, index) => piece === right[index] || (piece.name !== undefined && piece.name !== null && piece.name === right[index].name));
@@ -51,21 +66,22 @@ function isSameText(left, right) {
 
 /** Join neighbouring fixed text. Very long text only keeps what is untrusted in it. */
 function joined(pieces, name) {
-  if (pieces.length > MAX_PIECES) return [unknownText(sourcesIn(pieces), name)];
+  if (pieces.length > MAX_PIECES) return [merged(pieces, name)];
   const result = [];
   for (const piece of pieces) {
     if (piece === '') continue;
     if (typeof piece === 'string' && typeof result.at(-1) === 'string') result.push(result.pop() + piece);
     else result.push(piece);
   }
-  return result.some((piece) => piece.length > MAX_FOLLOWED_CHARACTERS) ? [unknownText(sourcesIn(pieces), name)] : result;
+  return result.some((piece) => piece.length > MAX_FOLLOWED_CHARACTERS) ? [merged(pieces, name)] : result;
 }
 
-/** The untrusted value that surely is in this text, as a list with one name or none. */
-function arriving(use) {
-  if (use === null || use === undefined || use.level === 'weak' || use.guessed === true) return [];
+/** Text with the untrusted value that surely is in it, if there is one. */
+function textOfUse(use, name) {
+  if (use === null || use === undefined || use.level === 'weak' || use.guessed === true) return unknownText([], name);
   const { sourceEnv, weak, number, guessed } = use.provenance;
-  return weak === true || number === true || guessed === true ? [] : [sourceEnv];
+  if (weak === true || number === true || guessed === true) return unknownText([], name);
+  return unknownText(use.plain === true ? [] : [sourceEnv], name, use.plain === true ? [sourceEnv] : [], use.oneLine === true);
 }
 
 // The parts of a block that run each time the block does. The others are branches and loop bodies.
@@ -162,8 +178,9 @@ export class OutputReader {
     const get = (name) => {
       const known = this.known(name, item, call);
       if (known === undefined) return state.get(name);
-      const [sourceEnv] = sourcesIn(known);
-      return sourceEnv === undefined ? undefined : { sourceEnv };
+      const { from, plain, oneLine } = merged(known);
+      const [sourceEnv] = [...from, ...plain];
+      return sourceEnv === undefined ? undefined : { sourceEnv, plain: from.length === 0, oneLine };
     };
     return { get, getFile: (name) => state.getFile?.(name), files: state.files };
   }
@@ -179,14 +196,14 @@ export class OutputReader {
     for (const value of [...values].reverse()) {
       if (excludes(value.conditions, conditions)) continue;
       possible.push(value.pieces);
-      if (covers(value, { conditions })) return possible.length === 1 ? value.pieces : [unknownText(sourcesIn(possible.flat()), name)];
+      if (covers(value, { conditions })) return possible.length === 1 ? value.pieces : [merged(possible.flat(), name)];
     }
-    return possible.length === 0 ? undefined : [unknownText([...new Set([...sourcesIn(possible.flat()), ...this.taintOf(name, item)])], name)];
+    return possible.length === 0 ? undefined : [merged([...possible.flat(), this.taintOf(name, item)], name)];
   }
 
   /** What the shell reader knows about a name. */
   taintOf(name, { state, context }) {
-    return arriving(strongestUse([{ name, start: 0, end: 0 }], state, context, 0).found);
+    return textOfUse(strongestUse([{ name, start: 0, end: 0 }], state, context, 0).found, name);
   }
 
   /** The text that the parts of a word or here-document stand for. */
@@ -202,8 +219,8 @@ export class OutputReader {
       const isWhole = part.name !== undefined && part.arrayOperation !== true && (part.arraySubscript ?? null) === null;
       const known = isWhole ? this.known(part.name, item, call) : undefined;
       if (known === undefined) {
-        const { found } = part.digits === true || part.safe === true ? { found: null } : strongestUse([part], view, context, 0);
-        result.push(unknownText(arriving(found), isWhole ? part.name : null));
+        const { found } = part.digits === true ? { found: null } : strongestUse([part], view, context, 0);
+        result.push(textOfUse(found, isWhole ? part.name : null));
       } else if (chargeAnalysisWork(context, known.length)) {
         // Without quotes a line break becomes a blank.
         result.push(...(isSplit && part.quoted === 'unquoted' ? known.map((piece) => (typeof piece === 'string' ? piece.replaceAll('\n', ' ') : piece)) : known));
@@ -309,7 +326,7 @@ export class OutputReader {
           this.values.delete(name);
           continue;
         }
-        const before = assignment.appends ? this.known(name, item, call) ?? [unknownText(this.taintOf(name, item), name)] : [];
+        const before = assignment.appends ? this.known(name, item, call) ?? [this.taintOf(name, item)] : [];
         const value = { pieces: joined([...before, ...this.textOf(assignmentValueWord(word, assignment).parts, item, call)], name), conditions };
         const others = (this.values.get(name) ?? []).filter((earlier) => !covers(value, earlier));
         if (!chargeAnalysisWork(context, others.length + 1)) return;
@@ -346,15 +363,17 @@ export class OutputReader {
     const fromFiles = kind === 'input' ? args.filter((word) => !(staticWordText(word) ?? '').startsWith('-')).map((word) => this.files.get(this.fileName(fileKey(word)))) : [];
     if (candidate.baseName === 'cat' && fromFiles.length > 0 && fromFiles.every((text) => text !== undefined)) return again(fromFiles.flat());
 
-    if (leavesSafeText(command, words)) return segment([unknownText(), '\n']);
-    const fromArguments = arriving(strongestUse(args.flatMap((word) => word.parts), this.view(item, call), context, 0).found);
+    const effect = filterEffect(command, words);
+    const fromArguments = textOfUse(strongestUse(args.flatMap((word) => word.parts), this.view(item, call), context, 0).found);
     // A filter can leave lines out, but those that stay keep their key.
-    if (FILTERS.has(candidate.baseName) && fromArguments.length === 0) {
-      const lines = [...this.input(item, call), ...fromFiles.flatMap((text) => text ?? [])];
-      if (lines.length > 0) return again(lines, [...conditions, command]);
+    const lines = [...this.input(item, call), ...fromFiles.flatMap((text) => text ?? [])];
+    if (FILTERS.has(candidate.baseName) && holdsNothing(fromArguments) && effect.plain !== true && lines.length > 0) {
+      return again(lines, [...conditions, command]).map((given) => ({ ...given, pieces: given.pieces.map((piece) => filtered(piece, effect)) }));
     }
     if (kind !== 'input' && !printsItsText(command)) return segment([unknownText(), '\n']);
-    return segment([unknownText([...fromArguments, ...arriving(fileInputUse(command, words, state, context)), ...sourcesIn(this.input(item, call).flatMap(({ pieces }) => pieces))]), '\n']);
+    const all = joined(lines.flatMap(({ pieces }) => pieces));
+    if (typeof all.at(-1) === 'string') all.push(all.pop().replace(/\n$/, ''));
+    return segment([filtered(merged([fromArguments, textOfUse(fileInputUse(command, words, state, context)), ...all]), effect), '\n']);
   }
 
   /** The text on the standard input of a command. */
@@ -370,7 +389,7 @@ export class OutputReader {
       if (isHereStringTarget(command, index, command[index])) found = [{ pieces: [...this.textOf(word.parts, item, call), '\n'], conditions: [] }];
       else if (redirectionFdBefore(command, index - 1) === 0) found = this.files.get(this.fileName(fileKey(word))) ?? null;
     }
-    return found ?? [{ pieces: [unknownText(arriving(inputUse)), '\n'], conditions: [] }];
+    return found ?? [{ pieces: [textOfUse(inputUse), '\n'], conditions: [] }];
   }
 
   heredocText({ bodyStart, contentEnd, parts, expands, stripTabs }, item, call) {
@@ -477,7 +496,7 @@ export class OutputReader {
     const found = new Map();
     const store = (key, value, { conditions, exits, start }) => {
       const name = key.toLowerCase();
-      const write = { name: key, start, conditions, exits, from: sourcesIn(value), unknown: value.some((piece) => piece.from?.length === 0) };
+      const write = { name: key, start, conditions, exits, from: sourcesIn(value), unknown: value.some(holdsNothing) };
       found.set(name, [...(found.get(name) ?? []).filter((earlier) => !covers(write, earlier)), write]);
     };
     let block = null;
@@ -491,13 +510,18 @@ export class OutputReader {
         if (isSameText(pieces, block.end)) {
           store(block.key, block.value, block.place);
           block = null;
-        } else block.value.push(...pieces);
+        } else {
+          // Plain text at the start of a later line could name a program.
+          const isStart = (index) => block.lines > 0 && pieces.slice(0, index).every((piece) => typeof piece !== 'string' || piece.trim() === '');
+          block.value.push(...pieces.map((piece, index) => (piece.plain?.length > 0 && (!piece.oneLine || isStart(index)) ? filtered(piece, { plain: false }) : piece)));
+          block.lines += 1;
+        }
       } else if (typeof text === 'string') {
         const sign = /=|<</.exec(text);
         const value = sign === null ? [] : joined([text.slice(sign.index + sign[0].length), ...pieces.slice(1)]);
         const key = text.slice(0, sign?.index ?? 0);
         if (key !== '' && sign[0] === '=') store(key, value, place);
-        else if (key !== '' && value.length > 0) block = { key, end: value, value: [], place };
+        else if (key !== '' && value.length > 0) block = { key, end: value, value: [], lines: 0, place };
       }
       line = [];
       place = null;
@@ -528,7 +552,7 @@ const shorten = (text) => {
 
 const withPlace = (places, place) => (place === null || places.length >= MAX_PLACES ? places : [...places, place]);
 
-/** Jobs behind the ones they need. GitHub runs no workflow with a circle, so its jobs come last. */
+/** Jobs behind the ones they need. GitHub runs no workflow with a circle, so its jobs are left out. */
 function inOrder(flows) {
   const waiting = new Map(flows.map((flow) => [flow, new Set(flow.needs)]));
   const byName = new Map(flows.map((flow) => [flow.name.toLowerCase(), flow]));
@@ -544,7 +568,7 @@ function inOrder(flows) {
     const name = flow.name.toLowerCase();
     for (const later of next.get(name) ?? []) if (waiting.get(later).delete(name) && waiting.get(later).size === 0) ready.push(later);
   }
-  return [...new Set([...ready, ...flows])];
+  return ready;
 }
 
 /**
@@ -644,7 +668,9 @@ export function followOutputs(model, { file, isClean, shellOf, report }) {
     return found;
   }
 
-  for (const flow of inOrder(model.flows)) {
+  const flows = inOrder(model.flows);
+  if (flows.length < model.flows.length) report('workflow-circular-needs', 'jobs that need each other in a circle cannot run on GitHub; the outputs of steps were not followed there');
+  for (const flow of flows) {
     const steps = new Map();
     const needs = new Map(flow.needs.filter((name) => needed.has(name)).map((name) => [name, needed.get(name)]));
     const withKnown = (parent) => {

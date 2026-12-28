@@ -424,6 +424,8 @@ The rule reads what `echo`, `printf`, `cat`, `tee`, here-documents, filters such
 file or a variable. Text that is not known keeps its place, so a key is found behind
 `echo "$LINE"` and a block ends at `"$DELIMITER"`. As on GitHub:
 
+- Jobs that need each other in a circle do not run, so outputs are not followed there and the
+  scan says so.
 - `KEY<<END` takes the lines up to `END`, and a block without an end writes nothing.
 - The last value of a key counts, and a single `>` empties what the step wrote
   before. An earlier value stays when the later write may be skipped, as in an `if`,
@@ -434,7 +436,10 @@ These outputs are clean: a checksum or count such as `$(echo "$V" | sha256sum | 
 `wc` or `grep -c`, a number from `printf '%d'`, a fixed word from an `if` or `case`,
 and text that keeps only letters, digits and signs without a meaning in a shell, as with
 `tr -cd 'a-z0-9-'`, `sed 's/[^a-z0-9]/-/g'`, `grep -oE '[0-9]+'` or `${V//[^a-z0-9]/-}`.
-With several lines in the value, each line behind `sed` or `grep` is still a line of its own.
+A filter such as `sed` or `grep -o` cleans each line but keeps the line breaks, so its text is
+clean only as `KEY=VALUE`; between delimiters it stays untrusted unless something surely removes
+the line breaks, as `tr -d '\n'`, `tr -cd 'a-z0-9'`, `head -n1` or `${V//[^a-z0-9]/}` do. Plain text at
+the start of a later line in such a value stays untrusted too, because it could name a program.
 
 Not followed: values in `$GITHUB_ENV`, artifacts and caches, outputs of actions and
 reusable workflows, `core.setOutput`, the old `::set-output`, writes from PowerShell,

@@ -175,10 +175,14 @@ function endOfPiece(text, index, reader, depth) {
 
 const DIGITS_ONLY_RE = /^\/\/\[[!^](?:0-9|\[:digit:\])\]\/?\}$/;
 // Letters, digits and signs that mean nothing to a shell, as they stand between [ and ].
-const SAFE_SET = String.raw`(?:a-z|A-Z|0-9|a-f|A-F|\[:(?:alnum|alpha|digit|lower|upper|xdigit):\]|\\[-./_]|[\w.@%+:,/](?!-[^\]'"]))+-?`;
-const SAFE_REPLACEMENT_RE = new RegExp(String.raw`^\/\/\[[!^]${SAFE_SET}\](?:\/[\w.-]*)?\}$`);
-const SAFE_TR_RE = new RegExp(`^(?:${SAFE_SET})$`);
+const SAFE_SET = String.raw`(?:a-z|A-Z|0-9|a-f|A-F|\[:(?:alnum|alpha|digit|lower|upper|xdigit):\]|[\w.@%+:,/](?!-[^\]'"]))+-?`;
+// A backslash is a sign of its own there for sed and grep, but not for tr and the shell.
+const ESCAPED_SET = SAFE_SET.replace('(?:', String.raw`(?:\\[-./_]|`);
+const SAFE_REPLACEMENT_RE = new RegExp(String.raw`^\/\/\[[!^]${ESCAPED_SET}\](?:\/[\w.-]*)?\}$`);
+const SAFE_TR_RE = new RegExp(`^(?:${ESCAPED_SET})$`);
 const SAFE_SED_RE = new RegExp(String.raw`(?:^|;)\s*s([/|#,])\[\^${SAFE_SET}\](\*|\\?\+)?\1[\w.-]*\1g\s*(?=;|$)`);
+// Replacements that put in nothing but plain text or what they found.
+const PLAIN_SED_RE = /^(?:\s*s([/|#,])(?:(?!\1)[^\\]|\\.)*\1(?:[\w./@%+:,-](?<!\1)|&|\\\d)*\1[gIi\d]*\s*(?:;|$))+$/;
 const SAFE_GREP_RE = new RegExp(String.raw`^(?:\[${SAFE_SET}\]|\\[dw.]|[\w/@%:,-]|[*^$]|[+?(){}|])+$`);
 const WORD_OPERATOR_RE = /[!#]?(?:\w+|[@*])(?:\[[@*\w]*\])?:?[-+=?]/y;
 
@@ -682,6 +686,7 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
           arrayOperation: braced.arrayOperation,
           // ${NAME//[!0-9]/} leaves only the digits.
           safe: end !== -1 && SAFE_REPLACEMENT_RE.test(text.slice(braced.operatorIndex, Math.min(end, braced.operatorIndex + 80))),
+          cuts: /^(?:[%#,^]|:\s*\d)/.test(text.slice(braced.operatorIndex, braced.operatorIndex + 8)),
           digits: end !== -1 && DIGITS_ONLY_RE.test(text.slice(braced.operatorIndex, Math.min(end, braced.operatorIndex + 20))),
         });
         if (readsWord) {
@@ -2626,7 +2631,10 @@ function useRank(use) {
 /** A use of the attacker's own text wins over a use of a plain lookup result, and what is known wins over a guess. */
 function strongerUse(left, right) {
   const more = useRank(right) - useRank(left);
-  return more > 0 || (more === 0 && left?.guessed === true && right.guessed !== true) ? right : left;
+  if (more !== 0 || right === null || right === undefined) return more > 0 ? right : left;
+  if (left?.guessed === true) return right;
+  const isMarked = left !== right && right.guessed !== true && (left?.plain === true || left?.oneLine === true);
+  return isMarked ? { ...left, plain: left.plain === true && right.plain === true, oneLine: left.oneLine === true && right.oneLine === true } : left;
 }
 
 const QUIET_COMMANDS = new Set(['[', '[[', '((', 'test', ':', 'true', 'false', 'exit', 'return']);
@@ -2774,22 +2782,50 @@ export function printsItsText(command) {
   return TEXT_PROGRAMS.has(command.classification.candidates[0]?.baseName);
 }
 
-/** True for a filter that takes out every sign that means something to a shell, as for a slug. */
-export function leavesSafeText(command, words) {
+/**
+ * What a filter does to `plain` text, which has no sign that a shell reads, and to
+ * `oneLine` text: true or false when it decides that, undefined when it leaves it.
+ */
+export function filterEffect(command, words) {
   const { baseName, effectiveIndex } = command.classification.candidates[0] ?? {};
-  if (!['grep', 'sed', 'tr'].includes(baseName)) return false;
   const args = words.slice(effectiveIndex + 1).map(staticWordText);
-  if (args.includes(null)) return false;
+  const none = { plain: false, oneLine: false };
+  if (args.includes(null)) return none;
   const options = args.filter((text) => /^-[A-Za-z]+$/.test(text)).join('');
-  const [first, second, ...others] = args.filter((text) => !/^-[A-Za-z]+$/.test(text));
-  if (first === undefined || others.length > 0 || !/^[-cCdsEPiohrwe]*$/.test(options)) return false;
-  if (baseName === 'tr') return /c/i.test(options) && SAFE_TR_RE.test(first) && (options.includes('d') ? second === undefined : /^[\w.-]+$/.test(second ?? ''));
-  if (second !== undefined) return false;
+  const [first = '', second, ...others] = args.filter((text) => !/^-[A-Za-z]+$/.test(text));
   const isExtended = /[EPr]/.test(options);
-  if (baseName === 'grep') return options.includes('o') && SAFE_GREP_RE.test(first) && (isExtended || !/[+?(){}|]/.test(first));
-  const repeated = SAFE_SED_RE.exec(first);
-  // Without -E a plus stands for itself, and with it the backslash does that.
-  return repeated !== null && (repeated[2] ?? '*') !== (isExtended ? '\\+' : '+');
+  switch (baseName) {
+    case undefined: return {};
+    case 'cat': case 'sort': case 'tac': case 'uniq': return second === undefined ? {} : { oneLine: false };
+    case 'cut': return args.some((text) => text.startsWith('--o')) ? none : {};
+    case 'head': case 'tail': return /^(?:-n ?|--lines[= ]|-)1(?: [^- ]+)?$/.test(args.join(' ')) ? { oneLine: true } : {};
+    case 'awk': return args.length === 1 && /^\{ *print \$\w+;? *\}$/.test(first) ? {} : none;
+    case 'grep': {
+      if (!options.includes('o') && !args.some((text) => text.startsWith('--o'))) return {};
+      const isPlain = second === undefined && /^[-EPiohwe]*$/.test(options) && SAFE_GREP_RE.test(first) && (isExtended || !/[+?(){}|]/.test(first));
+      return { plain: isPlain || undefined, oneLine: false };
+    }
+    case 'sed': {
+      if (second !== undefined || !/^[-Ere]*$/.test(options) || !PLAIN_SED_RE.test(first)) return none;
+      const repeated = SAFE_SED_RE.exec(first);
+      // Without -E a plus stands for itself, and with it the backslash does that.
+      return repeated !== null && (repeated[2] ?? '*') !== (isExtended ? '\\+' : '+') ? { plain: true } : {};
+    }
+    case 'tr': {
+      if (others.length > 0 || !/^[-cCds]*$/.test(options)) return none;
+      const isPlain = second === undefined || second === '-' || SAFE_TR_RE.test(second);
+      if (/c/i.test(options)) return SAFE_TR_RE.test(first) && isPlain && options.includes('d') === (second === undefined) ? { plain: true, oneLine: true } : none;
+      const isJoined = /\\n|\n|\[:space:\]/.test(first) && (options.includes('d') || /^ +$/.test(second) || (second !== undefined && isPlain));
+      return isPlain || isJoined ? { oneLine: isJoined || undefined } : none;
+    }
+    default: return none;
+  }
+}
+
+/** True when echo or printf adds no line break in front of or between these values. */
+function printsOneLine(words, { baseName, effectiveIndex }) {
+  return (baseName !== 'printf' || words.length - effectiveIndex <= 3) &&
+    words.every((word) => word.parts.every((part) => part.kind !== 'literal' || !/\n|\\n(?!$)/.test(part.kept ?? part.text)));
 }
 
 /** True when error text, which can repeat an argument, joins the output. */
@@ -2810,7 +2846,13 @@ export function strongestUse(parts, state, context, depth) {
     if (!chargeAnalysisWork(context, 1)) return { found, incomplete: true };
     if (part.name !== undefined) {
       const provenance = state.get(part.name);
-      if (provenance !== undefined) found = strongerUse(found, { part, provenance, level: provenance.weak === true ? 'weak' : 'full' });
+      const use = { part, provenance, level: provenance?.weak === true ? 'weak' : 'full' };
+      if (context.outputs !== undefined && provenance !== undefined) {
+        const isKept = part.arrayOperation !== true || part.cuts === true;
+        use.plain = part.safe === true || (provenance.plain === true && isKept);
+        use.oneLine = part.safe === true || (provenance.oneLine === true && isKept && (part.arraySubscript ?? null) === null);
+      }
+      if (provenance !== undefined) found = strongerUse(found, use);
     } else if (part.kind === 'literal') {
       const provenance = context.outputs?.marked(part.text);
       if (provenance !== undefined) found = strongerUse(found, { part, provenance, level: 'full' });
@@ -2822,7 +2864,7 @@ export function strongestUse(parts, state, context, depth) {
       found = strongerUse(found, nested.found);
       incomplete ||= nested.incomplete;
     }
-    if (useRank(found) === 3 && found.guessed !== true) break;
+    if (useRank(found) === 3 && found.guessed !== true && found.plain !== true && found.oneLine !== true) break;
   }
   return { found, incomplete };
 }
@@ -2996,7 +3038,7 @@ function outputTaint({ tokens, unread }, outer, context, depth, arithmetic = fal
       const use = uses.get(item.word ?? item.token) ?? null;
       if (use === null) continue;
       const hereString = item.type === 'redirection-operator' || isHereStringTarget(command, index, item);
-      if (hereString) fromInput = strongerUse(fromInput, use);
+      if (hereString) fromInput = strongerUse(fromInput, item.type === 'redirection-operator' && use.oneLine === true ? { ...use, oneLine: false } : use);
       else fromArguments = strongerUse(fromArguments, item.type === 'word' ? use : { ...use, level: 'full' });
     }
     fromInput = strongerUse(fromInput, piped);
@@ -3021,7 +3063,13 @@ function outputTaint({ tokens, unread }, outer, context, depth, arithmetic = fal
     if (kind === 'plain' && !mixed) output = { ...any, level: 'weak' };
     else if (kind === 'arguments') output = fromArguments;
     else if (kind === 'input' && fromArguments === null) output = { ...fromInput, derived: fromInput.derived === true || (words.length > 0 && command.classification.candidates[0].baseName !== 'cat') };
-    if (context.outputs !== undefined && output !== null && (kind === 'plain' || (kind === 'other' && !printsItsText(command)) || leavesSafeText(command, words))) output = { ...output, guessed: true };
+    if (context.outputs !== undefined && output !== null) {
+      if (kind === 'plain' || (kind === 'other' && !printsItsText(command))) output = { ...output, guessed: true };
+      else {
+        const effect = kind === 'arguments' ? { oneLine: printsOneLine(words, command.classification.candidates[0]) ? undefined : false } : filterEffect(command, words);
+        output = { ...output, plain: effect.plain ?? output.plain, oneLine: effect.oneLine ?? output.oneLine };
+      }
+    }
     // Only stdout reaches the substitution or the next stage of a pipe.
     if (!mixed && (kind === 'arguments' || kind === 'input')) {
       const target = stdoutFileTarget(command);
@@ -3032,7 +3080,10 @@ function outputTaint({ tokens, unread }, outer, context, depth, arithmetic = fal
     if (command.pipesToNext === true) piped = output;
     else found = strongerUse(found, output);
   }
-  return { found: strongerUse(found, piped), incomplete };
+  found = strongerUse(found, piped);
+  // Another command can print a line in front of this text.
+  if (found?.oneLine === true && commands.filter((command) => command.pipesToNext !== true).length > 1) found = { ...found, oneLine: false };
+  return { found, incomplete };
 }
 
 /**
@@ -3211,9 +3262,9 @@ function arrayModelIsClean(model) {
 /**
  * What is known about a name after it got a copy of tainted text from a word.
  * `derived` says that a program made the value from that text, and `guessed` that
- * nothing is known about what this program prints.
+ * nothing is known about what this program prints. For `plain` and `oneLine` see filterEffect.
  */
-function copyProvenance(name, word, { provenance, derived, guessed }, weak) {
+function copyProvenance(name, word, { provenance, derived, guessed, plain, oneLine }, weak) {
   return {
     sourceEnv: provenance.sourceEnv,
     original: false,
@@ -3223,6 +3274,8 @@ function copyProvenance(name, word, { provenance, derived, guessed }, weak) {
     weak,
     derived: derived === true || provenance.derived === true,
     guessed: guessed === true || provenance.guessed === true,
+    plain,
+    oneLine,
   };
 }
 
