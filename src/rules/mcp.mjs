@@ -236,13 +236,18 @@ const unpinnedNpx = defineRule({
       const args = arrayStrings(argsEntry === null ? null : argsEntry.value);
       const pkg = findNpxPackage(args);
       if (pkg === null || isPinnedPackageSpec(pkg.value)) continue;
+      // An npm alias such as "alias@npm:real@^1" installs the real package, so
+      // the advice names it rather than the alias. Variables are blanked first
+      // so that a default holding / or @ cannot hide the alias target.
+      const registry = canonicalRegistryPackageSpec(withoutVariables(String(pkg.value).trim()));
+      const pinName = registry === null ? packageNameOf(pkg.value) : registry.name;
 
       findings.push({
         line: pkg.node.line,
         column: pkg.node.column,
         message: variablePicksPackage(pkg.value)
           ? `MCP server "${serverName(server)}" runs npx with "${pkg.value}", where a variable picks the package. Its value can bring in unreviewed code; write the package name and an exact version.`
-          : `MCP server "${serverName(server)}" runs npx with "${pkg.value}" and no exact version. A new upstream release can execute unreviewed code; pin "${packageNameOf(pkg.value)}@<version>".`,
+          : `MCP server "${serverName(server)}" runs npx with "${pkg.value}" and no exact version. A new upstream release can execute unreviewed code; pin "${pinName}@<version>".`,
       });
     }
     return findings;
