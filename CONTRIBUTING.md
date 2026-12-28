@@ -1,6 +1,6 @@
 # Contributing to sentinel-lint
 
-Thanks for helping. This project is deliberately small: a rule engine, three
+Thanks for helping. This project is deliberately small: a rule engine, four
 reporters, a CLI and a pack of rules. Everything below exists to keep it that
 way.
 
@@ -52,7 +52,7 @@ finish. The exact files are named in each ready-to-claim specification.
 git clone <your fork>
 cd sentinel-lint
 npm ci            # install development-only test dependencies
-npm test          # 2100 tests
+npm test          # the whole suite
 npm run self-scan # self scan must stay clean
 ```
 
@@ -62,7 +62,7 @@ imports `src/cli.mjs`, which imports the same modules the tests import.
 ## The rule contract
 
 ```js
-import { defineRule } from '../src/rule-api.mjs';
+import { defineRule } from '../rule-api.mjs';
 
 export const exampleRule = defineRule({
   id: 'demo/example-rule',          // category/rule-name, lowercase and hyphens
@@ -178,7 +178,7 @@ node scripts/benchmark.mjs 10000 ../sentinel-lint-main
 Open the pull request against `main` and fill in the template. A change is
 ready when:
 
-- `npm test` passes with no skipped tests
+- `npm test` passes with no new skipped tests (tests that do not apply to your platform skip by design)
 - `npm run self-scan` reports no findings
 - new behavior has tests, and docs are updated in the same commit
 - the pull request explains the failure mode, not only the code change

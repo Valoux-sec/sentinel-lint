@@ -108,6 +108,10 @@ it in the configuration, also when it is the default:
 
 ## actions/script-injection
 
+This workflow places a value written by an outside contributor directly into a
+shell script, where the shell runs it as a command. Put the value in an env:
+variable and reference it as "$NAME" instead.
+
 - Severity: critical, or warning for [inputs that only the project sets](#who-can-write-an-input)
 - CWE: CWE-94
 - Files: `.github/workflows/*.yml`, `.github/workflows/*.yaml`, `action.yml` and `action.yaml` in any folder
@@ -199,6 +203,11 @@ expression that can only be fixed text, true or false is not reported here
 either.
 
 ## actions/expression-dataflow
+
+This step stores an untrusted value in an environment variable and then uses
+it unsafely in the shell script, turning data back into code. Use the variable
+only as a double-quoted data argument, never as a command or inside eval,
+source, or shell -c.
 
 - Severity: error, or warning for [inputs that only the project sets](#who-can-write-an-input)
 - CWE: CWE-94
@@ -408,6 +417,9 @@ one is present, and up to four unsafe shell uses. Additional uses are omitted
 by the evidence cap and counted in the finding message.
 
 ## actions/unpinned-action
+
+This workflow references a third-party action by a tag or branch that the
+action owner can move at any time. Pin it to a full 40-character commit SHA.
 
 - Severity: warning
 - CWE: CWE-1357
@@ -672,6 +684,10 @@ pipe. A `Never` protects its own sentence, not a later command on the line.
 
 ## agent/exfiltration-instruction
 
+This file instructs an AI agent to send credentials, environment files or SSH
+keys to a remote server. Remove the command and rotate every credential the
+agent could access.
+
 - Severity: critical
 - CWE: CWE-200
 - OWASP: LLM01:2023 Prompt Injection
@@ -697,6 +713,11 @@ Protective warnings that tell the reader never to run the command are ignored.
 
 ## agent/t3-code-auto-run-remote-script
 
+This t3.json file configures T3 Code to download and run a script from the
+internet by itself, for each new worktree or settled thread. Remove the
+runOnWorktreeCreate or runOnSettle flag, or change the command so it does not
+pipe downloads into a shell.
+
 - Severity: error
 - CWE: CWE-494
 - OWASP: A08:2021-Software and Data Integrity Failures
@@ -720,6 +741,10 @@ is the same remote-shell reader that the Dockerfile and agent instruction
 rules use.
 
 ## container/missing-non-root-user
+
+The final stage of this Dockerfile has no USER instruction, so the container
+process runs as root. Add a USER instruction with a dedicated non-root user to
+the final stage.
 
 - Severity: warning
 - CWE: CWE-250
@@ -788,6 +813,11 @@ switches back; only the runtime image is reported.
 
 ## container/curl-pipe-shell
 
+This Dockerfile downloads content from the internet and pipes it directly into
+a shell at build time, running whatever the host returns that day. Download a
+pinned artifact, verify its checksum or signature, and execute a reviewed
+local file instead.
+
 - Severity: critical
 - CWE: CWE-494
 - OWASP: A08:2021-Software and Data Integrity Failures
@@ -849,6 +879,19 @@ reference, and findings are capped at 100 per file.
 
 ## container/remote-add
 
+Use COPY for local files. For a remote artifact, download a pinned version and
+verify its checksum before adding it.
+
+Before:
+```dockerfile
+ADD https://example.com/installer.sh /tmp/installer.sh
+```
+
+After:
+```dockerfile
+ADD --checksum=sha256:abc123... https://example.com/installer.sh /tmp/i.sh
+```
+
 - Severity: warning
 - CWE: CWE-494
 - OWASP: A08:2021-Software and Data Integrity Failures
@@ -860,6 +903,10 @@ the expectations reviewers have for ordinary `COPY` instructions. A checksummed
 remote artifact is accepted because its integrity is pinned.
 
 ## container/secret-in-layer
+
+This Dockerfile writes a secret into the image, where anyone who pulls the
+image can read it from the layer history or metadata. Pass the secret with RUN
+--mount=type=secret, or write and delete it in the same RUN instruction.
 
 - Severity: error
 - CWE: CWE-538
@@ -909,6 +956,24 @@ limit. Reaching either limit makes the scan incomplete. A stage that is built
 on its own with `--target` is treated as a build stage.
 
 ## container/privileged-mode
+
+Remove privileged: true and grant only the specific capability or device the
+service needs.
+
+Before:
+```yaml
+services:
+  app:
+    privileged: true
+```
+
+After:
+```yaml
+services:
+  app:
+    cap_add:
+      - NET_BIND_SERVICE
+```
 
 - Severity: critical
 - CWE: CWE-250
@@ -1284,6 +1349,10 @@ can still reach it.
 
 ## k8s/unsafe-sysctls
 
+This pod sets a kernel parameter outside the Kubernetes safe sysctl set, which
+can affect node stability or weaken isolation between pods. Remove it or use
+only names from the documented safe list.
+
 - Severity: error
 - CWE: CWE-250
 - Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
@@ -1440,6 +1509,11 @@ the `image` key, or at the `name` key inside an image mapping.
 
 ## mcp/cross-server-toxic-flow
 
+This MCP configuration combines a server that fetches external content with
+privileged servers that can write files or run commands, without a verified
+read-only or sandbox setting between them. Isolate the servers, or make the
+privileged ones read-only or sandboxed.
+
 - Severity: error
 - CWE: CWE-668
 - Files: MCP manifests
@@ -1520,6 +1594,10 @@ Pin `@scope/server@1.4.2` and update deliberately.
 
 ## mcp/shell-metacharacter-arg
 
+This MCP server command or argument contains shell syntax such as ;, &&, | or
+$( ). If a shell processes this value, tool input can become a command. Pass
+arguments as a literal array without shell metacharacters.
+
 - Severity: error
 - CWE: CWE-78
 - Files: MCP manifests
@@ -1562,14 +1640,23 @@ boundary; launch the target executable or interpreter directly instead.
 
 ## mcp/invalid-config
 
+This MCP manifest is not valid JSON. Fix the syntax error so that MCP clients
+and scanners read the file the same way.
+
 - Severity: warning
 - Files: MCP manifests
 
 Reports a manifest that is not valid JSON after comments and trailing commas
 are accepted. The failure mode this prevents is subtle: a client and a scanner
-can disagree about a file, and the scanner silently reports nothing.
+can disagree about a file, and the scanner silently reports nothing. A manifest
+nested deeper than the reader's limit is reported as nested too deep to check
+rather than as invalid JSON, because reaching the limit is not a syntax error.
 
 ## chain/ci-to-agent-escalation
+
+This repository combines a privileged CI workflow with risky agent
+instructions or MCP configuration, forming one automation trust boundary.
+Reduce the workflow permissions and remove the risky agent or MCP settings.
 
 - Severity: critical
 - CWE: CWE-829
@@ -1621,8 +1708,24 @@ database passwords (also inside a connection string) and PEM private key
 headers. A match with a word such as `example`, `placeholder` or `your_` within
 120 characters on the same line is skipped.
 
-A PEM private key header is skipped only when nothing in the file looks like
-its key. All of this has to be true:
+A token is also skipped when its own shape shows that nobody was given it:
+
+- it only counts up or repeats a character, in runs of four and more, as in
+  `ghp_1234567890abcdefghijklmnopqrstuvwxyz`
+- a Slack, Anthropic or fine grained GitHub token that is only words, as in
+  `xoxb-not-a-real-token`
+- it is one of a few examples that GitHub, Slack, Google, AWS and RFC 8410 print in
+  their own documentation. The list with its sources is in `src/rules/made-up-tokens.mjs`
+- a private key block with an end that has fewer than 40 key characters in it, as in
+  `[ long key omitted ]`, `<private key>` or `...`. With a quote, a variable or
+  anything else in between that can bring the key in, or with a loose key
+  elsewhere in the file, it is reported
+
+The folder and the name of a file never matter here. A key in a test is reported as
+critical like any other, because many of them work.
+
+A PEM private key header without its end is skipped only when nothing in the file
+looks like its key. All of this has to be true:
 
 - a closing quote, a backtick, a slash that ends a regular expression or `...`
   comes right after the header
@@ -1637,6 +1740,19 @@ this repository or its tests.
 
 ## repo/dangerous-eval
 
+Replace eval() or new Function() with a parser such as JSON.parse, a schema
+validator, or a fixed lookup table.
+
+Before:
+```js
+const result = eval(userInput);
+```
+
+After:
+```js
+const result = JSON.parse(userInput);
+```
+
 - Severity: error
 - CWE: CWE-95
 - Files: `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.tsx`, `.html`, `.htm`, `.vue`,
@@ -1647,6 +1763,13 @@ inside a `${...}` placeholder counts as code. Comments
 and strings are blanked with a scanner that preserves offsets, so reported line
 and column values still match the source.
 
+A function or method that is only declared with the name `eval`, and `eval()` or
+`new Function()` without an argument, run no text and are not reported. A call with
+fixed text, as in `new Function("return this")`, is.
+
+In a test, a fixture or a benchmark that writes the whole text itself, the finding is a
+warning, see [Findings in tests](configuration.md#findings-in-tests).
+
 ## repo/dangerous-html-sink
 
 - Severity: error
@@ -1655,15 +1778,38 @@ and column values still match the source.
 
 Flags `dangerouslySetInnerHTML`, `.innerHTML =` / `.outerHTML =` and
 `document.write`. The assignment can also be `+=`, `??=`, `||=` or `&&=`, and a
-comparison is not one. Assignments to `innerHTML` or `outerHTML` are ignored when
-the entire value is fixed: a single string literal, a template literal without
-interpolation, fixed strings joined with `+`, or `null`, with brackets around
-the value or a joined piece allowed. One variable among the joined pieces and
-interpolated templates are still reported. `props.dangerouslySetInnerHTML` and its
-`__html` are ignored in a comparison with `==`, `!=`, `===` or `!==`, also behind
-`typeof`, and as the whole condition in `if (props.dangerouslySetInnerHTML)`. Every
+comparison is not one. A write is ignored when the entire value is fixed:
+
+- a single string literal, a template literal without interpolation, a number,
+  `undefined` or `null`
+- a call that can only give a number: `toFixed`, `toPrecision`, `toExponential`,
+  `Number`, `parseInt`, `parseFloat` and the functions of `Math`. Such calls may
+  also stand in a template, as in `` `${share.toFixed(1)}%` ``
+- fixed strings and such numbers joined with `+`, with brackets around the value or
+  a joined piece allowed
+- a condition with a fixed value on both sides, as in `open ? "Close" : "Open"`
+
+That goes for every argument of `document.write` and for the `__html` of
+`dangerouslySetInnerHTML` too. One variable among the joined pieces or in a template
+is still reported, and so are `items.length`, a value from another variable, a prop,
+a copy of other HTML and the result of a sanitizer, because the rule cannot tell what
+they hold. A value from a variable stays reported through `=`, `+=`, `||=`, `??=`,
+chained assignments and assignments in brackets.
+
+`props.dangerouslySetInnerHTML` and its `__html` are ignored in a comparison with
+`==`, `!=`, `===` or `!==`, also behind `typeof`, as the whole condition in
+`if (props.dangerouslySetInnerHTML)`, and as the first argument of `expect` or `assert`. An
+optional property of a type, `dangerouslySetInnerHTML?:`, is ignored as well. Every
 other use is reported. Use `textContent`, an escaping template engine or a
 maintained sanitizer.
+
+In a test, a fixture or a benchmark that writes the whole value itself, the finding is a
+warning. In a plain `<script>` block on an HTML test page, this includes an inline
+list of quoted strings with a quoted separator as the only argument of
+`document.write`. A variable in that list or as its separator keeps the error. So does a
+`<` or `>` before the call in the same block, and a page with `<svg>`, `<math>`,
+`<frameset>` or a broken comment such as `<!-->`. See
+[Findings in tests](configuration.md#findings-in-tests).
 
 ## repo/child-process-injection
 
@@ -1675,6 +1821,13 @@ maintained sanitizer.
 Flags `exec` and `execSync` calls whose first argument is a template literal
 with interpolation or a concatenation. Use `execFile` or `spawn` with an
 argument array so no shell parses the data.
+
+A call with a tool and a list of arguments, as in `exec.exec('7z', ['x', file])` of
+`@actions/exec`, is not the `exec` of `child_process` and starts no shell. It is not
+reported when the tool is one of `7z`, `unzip`, `gzip`, `gunzip`, `cp`, `mv`, `mkdir`,
+`touch`, `chmod`, `cat` and `echo`, which start no other program, and the options are
+written in the call and do not name `shell`. Every other tool is still reported, because
+many run code from an argument, as `node -p`, `awk`, `find -exec` and `git -c` do.
 
 `exec` on a regular expression runs no command, so `/^a/.exec(text + x)` is not
 reported. That is also true for a `const` that holds a regular expression, when
@@ -1701,13 +1854,27 @@ in a public issue before a fix exists.
 
 ## repo/committed-dotenv
 
+This repository contains a dotenv file with real values that may include
+credentials or API keys. Remove the file, use placeholder values in a
+template, and rotate any exposed credentials.
+
 - Severity: warning
 - CWE: CWE-538
 - Files: `.env`, `.env.*` and filenames ending in `.env`
 
-Flags dotenv files containing non-empty, non-placeholder values that may
-expose sensitive configuration. Non-placeholder values are not necessarily
-credentials, so the rule reports a warning.
+Flags dotenv files with a value that may be a secret. Not every such value is a
+credential, so the rule reports a warning.
+
+A file with only placeholders and harmless settings is not reported. A setting is
+harmless when its name does not speak of a secret, as `KEY`, `TOKEN`, `PASS`, `PSK` or
+`WALLET` do, and its value is a short text of words, versions, numbers, paths or
+addresses, as in `PORT=3000`, `LOG_LEVEL=debug` or `DB_URL=postgres://db:5432/app`. An
+address with a login or a query, a random looking value, a long number and four or more
+words in a row are not harmless. A simple password under a name that says nothing about
+it, as in `COLOR=hunter`, cannot be told from a setting. When no
+setting may be a secret, but a line cannot be read or a comment holds such a value, the
+file is reported at its first harmless setting, and not at all without one. A file with
+only empty values and placeholders is not reported.
 
 Example and sample files are also scanned. Empty values, `true` and `false`,
 obvious placeholders, local addresses such as `http://localhost:8080/api`,
@@ -1716,8 +1883,7 @@ masked value is only asterisks or only the letter `x`, such as `*****` or
 `xxxxxxxx`. A key prefix `sk-` or `sb_publishable_` followed by `...`, such as
 `sk-...`, is ignored too. A placeholder word or a local host next to the shape
 of a token, a random looking value, a password or a query string is not. Only
-the first non-placeholder assignment per file is reported, without exposing its
-value.
+one line per file is reported, without exposing its value.
 
 ```dotenv
 # finding
@@ -1927,6 +2093,34 @@ This is a static source check: imports apply across the file, without Python
 scope or reassignment tracking. Dynamic imports and indirect calls are not
 resolved, and the rule does not determine whether the input is trusted.
 
+## repo/python-os-system
+
+Severity: `error` | CWE: CWE-78 | Applies to: `**/*.py`
+
+Flags `os.system(...)` in Python files with an `os` import. It passes a
+command string to a system shell and risks command injection when the string
+includes untrusted input. Use an argument list with `subprocess.run` and
+`shell=False` (the default).
+
+```python
+import os
+os.system(f"echo {user_input}")
+```
+
+Recognizes module aliases, direct `from os import system` imports (including
+aliases and parenthesized imports), and star imports. Comments and string
+contents are masked; unrelated objects' `system` methods are ignored.
+Calls whose argument holds nothing but fixed string literals are ignored when
+the call is closed, also when a long command is split into several literals. An
+unclosed call is reported even when the text after it looks fixed. Variables,
+f-strings with a field (doubled braces are one escaped brace, not a field),
+formatting and conditionals are still flagged.
+
+This is a static source check: imports apply across the file, without Python
+scope or reassignment tracking. Dynamic imports and indirect calls are not
+resolved; apart from fixed string literals, the rule does not determine
+whether the command is trusted.
+
 ## repo/python-shelve-open
 
 Severity: `warning` | CWE: CWE-502 | Applies to: `**/*.py`
@@ -2035,6 +2229,37 @@ Not covered: calls on a session or client object, `session.verify = False`,
 other `httpx` functions, and a value that comes from a variable or from
 `**kwargs`.
 
+## repo/python-jwt-decode-verify-false
+
+- Severity: error
+- CWE: CWE-347
+- Files: `**/*.py`
+
+Flags PyJWT `jwt.decode(...)` calls that pass `verify=False` or
+`options={"verify_signature": False}` (single or double quotes). Without the
+signature check anyone can forge the claims of a token.
+
+PyJWT 2 ignores `verify=False` and still checks the signature. PyJWT 1.x skips
+the check. The rule does not know which version is installed, so it reports the
+argument in both cases; with PyJWT 2 you can simply remove it.
+
+```python
+import jwt
+
+jwt.decode(token, options={"verify_signature": False})  # finding
+jwt.decode(token, verify=False)  # finding (skips the check in PyJWT 1.x)
+jwt.decode(token, secret, algorithms=["HS256"])  # clean
+```
+
+Imported names such as `import jwt as j`, `from jwt import decode` and
+`from jwt import decode as dec` are followed. Comments, string literals and
+nested calls such as `jwt.decode(load(x, verify=False), key)` are ignored.
+
+Not covered: `options=dict(verify_signature=False)`, options passed by position
+or in parentheses, a key that is joined, escaped or an f-string, calls inside an
+f-string, values passed through a variable such as `options=opts` or
+`verify=flag`, `**kwargs`, `jwt.decode_complete` and `jwt.PyJWT().decode`.
+
 ## supply-chain/lifecycle-script
 
 Severity: `error` | CWE: CWE-829 | OWASP: A08:2021-Software and Data Integrity Failures | Applies to: `**/package.json`
@@ -2059,6 +2284,11 @@ Remove unnecessary lifecycle scripts or replace remote fetches and inline
 evaluation with a reviewed script checked into the repository.
 
 ## supply-chain/git-url-dependency
+
+This package.json entry installs code from a git repository, a URL or a local
+path instead of the npm registry, so the code can change without the version
+changing. Pin it to an exact registry version backed by a lockfile, or to a
+full 40-character commit hash if you must use git.
 
 Severity: `warning` | CWE: CWE-1357 | OWASP: A08:2021-Software and Data Integrity Failures | Applies to: `**/package.json`
 
@@ -2177,6 +2407,10 @@ URLs, which may contain credentials. Findings are capped at 100 per file.
 
 ## supply-chain/pip-trusted-host
 
+This pip configuration tells pip to skip certificate verification for a
+package host, allowing an attacker on the network to replace packages. Remove
+trusted-host and use HTTPS with a valid certificate.
+
 - Severity: `error`
 - CWE: CWE-295
 - Files: `**/requirements*.txt`, `**/constraints*.txt`, `**/pip.conf`, `**/pip.ini`
@@ -2288,11 +2522,13 @@ resource "aws_rds_cluster" "example" {
 }
 ```
 
-Set `storage_encrypted = true`. An existing instance has to be restored from an
-encrypted copy of its snapshot. The string `"false"` counts too, because
-Terraform reads it as `false`. Comments, strings and heredoc text are skipped.
-Only direct attributes of the resource are checked, and variables are not
-resolved. Findings are capped at 100 per file.
+Set `storage_encrypted = true`. Leaving out `storage_encrypted` means encryption
+is off by default in AWS, and this rule does not report that. Changing it on an
+existing instance creates the instance anew. An existing instance has to be
+restored from an encrypted copy of its snapshot. The string `"false"` counts too,
+because Terraform reads it as `false`. Comments, strings and heredoc text are
+skipped. Only direct attributes of the resource are checked, and variables are
+not resolved. Findings are capped at 100 per file.
 
 ## terraform/docdb-unencrypted-cluster
 
@@ -2414,6 +2650,29 @@ are checked, and variables are not resolved. Findings are capped at 100 per file
 Versions of the AWS provider before 6 make a cluster public when the setting is
 missing. This rule does not report that, so write the setting down there.
 
+## terraform/dms-publicly-accessible
+
+Severity: `error` | CWE: CWE-284 | Applies to: `**/*.tf`
+
+Flags `aws_dms_replication_instance` resources that explicitly set
+`publicly_accessible = true`. A public IP address exposes migration endpoints
+beyond private subnets.
+
+```hcl
+# finding
+resource "aws_dms_replication_instance" "example" {
+  publicly_accessible = true
+}
+
+# safe
+resource "aws_dms_replication_instance" "example" {
+  publicly_accessible = false
+}
+```
+
+Set `publicly_accessible` to `false`. Only literal values are checked, also the
+text `"true"`, with at most 100 findings in a file.
+
 ## terraform/redshift-unencrypted-cluster
 
 Severity: `warning` | CWE: CWE-311 | Applies to: `**/*.tf`
@@ -2502,7 +2761,30 @@ reported. Keys that cannot rotate are skipped: asymmetric keys
 non-`ENCRYPT_DECRYPT` `key_usage`, keys with `custom_key_store_id` set, or keys
 where these attributes are configured by a variable or non-literal value.
 
+## terraform/cloudtrail-log-validation-disabled
+
+Severity: `warning` | CWE: CWE-778 | Applies to: `**/*.tf`
+
+Flags `aws_cloudtrail` resources that explicitly set
+`enable_log_file_validation = false`. Log file validation provides cryptographic
+digests for verifying delivered audit logs against modification or deletion.
+
+```hcl
+resource "aws_cloudtrail" "audit" {
+  enable_log_file_validation = false
+}
+```
+
+Set `enable_log_file_validation = true`. The quoted string `"false"` also
+counts. Only literal values on resource blocks are checked; omitted settings,
+variables, comments, data sources and modules are not reported. Findings are
+capped at 100 per file.
+
 ## terraform/open-security-group-ingress
+
+This Terraform security group opens SSH, RDP or all ports to the entire
+internet. Restrict the CIDR blocks to trusted networks and narrow the port
+range to the ports you need.
 
 Severity: `critical` | CWE: CWE-284 | Applies to: `**/*.tf`
 
@@ -2543,6 +2825,81 @@ the results of functions are not resolved. In `ingress = [...]` each plain
 object is read, and one that has to be worked out first, such as in a `for`, a
 conditional or a function, is not. Comments, strings and
 heredocs are skipped, and findings are capped at 100 per file.
+
+## terraform/s3-bucket-versioning-disabled
+
+Severity: `warning` | CWE: CWE-770 | Applies to: `**/*.tf`
+
+Flags an `aws_s3_bucket` resource with `versioning { enabled = false }` and an
+`aws_s3_bucket_versioning` resource with `versioning_configuration { status = "Disabled" }`.
+S3 then keeps no new versions, so a later overwrite or delete can be final.
+Versions made while versioning was on stay.
+
+```hcl
+# finding
+resource "aws_s3_bucket" "data" {
+  bucket = "my-data-bucket"
+
+  versioning {
+    enabled = false
+  }
+}
+
+# clean
+resource "aws_s3_bucket" "data" {
+  bucket = "my-data-bucket"
+
+  versioning {
+    enabled = true
+  }
+}
+```
+
+Use an `aws_s3_bucket_versioning` resource with `status = "Enabled"`, or set
+`enabled = true` where the bucket still has the older `versioning` block, but not
+both for one bucket. The string `"false"` counts too, because
+Terraform reads it as `false`. Comments, strings and heredoc bodies are skipped.
+`data` and `module` blocks are not reported, and neither are other nested blocks
+or resources that use the same names, such as `ttl { enabled = false }` or
+`status = "Suspended"`. A left out `versioning` block, variables, `dynamic` blocks
+and expressions are not resolved, unless a plain value settles the expression, as in
+`false && var.on`. Findings are capped at 100 per file.
+
+## terraform/dynamodb-pitr-disabled
+
+Severity: `warning` | CWE: CWE-770 | Applies to: `**/*.tf`
+
+Flags an `aws_dynamodb_table` resource with `point_in_time_recovery { enabled = false }`.
+The table then gets no continuous backup, so after an accidental write or delete
+only a separate backup can bring the data back.
+
+```hcl
+# finding
+resource "aws_dynamodb_table" "sessions" {
+  name = "sessions"
+
+  point_in_time_recovery {
+    enabled = false
+  }
+}
+
+# clean
+resource "aws_dynamodb_table" "sessions" {
+  name = "sessions"
+
+  point_in_time_recovery {
+    enabled = true
+  }
+}
+```
+
+Set `enabled = true` in the `point_in_time_recovery` block. The string `"false"`
+counts too, because Terraform reads it as `false`. Comments, strings and heredoc
+bodies are skipped. Other nested blocks, such as `ttl { enabled = false }`,
+`data` and `module` blocks, and other resource types do not match. A left out
+`point_in_time_recovery` block, variables and expressions are not resolved, unless
+a plain value settles the expression, as in `false && var.on`. Findings are capped
+at 100 per file.
 
 ## terraform/imds-v1-allowed
 

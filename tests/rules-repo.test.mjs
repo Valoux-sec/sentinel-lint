@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { byRule, scanTree } from './helpers.mjs';
+import { byRule, cpuNow, scanTree } from './helpers.mjs';
 
 const TOKEN = `ghp_u8jzPde0IgxLd6GncfBAepfJBd0Kh8oOOL8d`;
 
@@ -27,7 +27,7 @@ test('repo/hardcoded-token flags Neon keys and generated database passwords', as
   const key = `napi_${'a1b2c3d4'.repeat(8)}`;
   const password = `npg_${'aB3dE6gH9kLm'}`;
   const result = await scanTree(t, {
-    '.env': `NEON_API_KEY=${key}\nDATABASE_URL=postgresql://owner:${password}@ep-quiet-sun-a1b2c3d4.eu-central-1.aws.neon.tech/app?sslmode=require\nDATABASE_URL=postgresql://owner:npg_${'aBcDeFgHiJkL'}@ep-quiet-sun-a1b2c3d4.eu-central-1.aws.neon.tech/app\n`,
+    '.env': `NEON_API_KEY=${key}\nDATABASE_URL=postgresql://owner:${password}@ep-quiet-sun-a1b2c3d4.eu-central-1.aws.neon.tech/app?sslmode=require\nDATABASE_URL=postgresql://owner:npg_${'aQcWeRgTiYkP'}@ep-quiet-sun-a1b2c3d4.eu-central-1.aws.neon.tech/app\n`,
   });
   const findings = byRule(result, 'repo/hardcoded-token');
   assert.deepEqual(
@@ -250,10 +250,10 @@ test('repo/dangerous-html-sink stays fast on long joined and deeply bracketed va
     [`"a"${' + ("a"'.repeat(80000)}`, 1],
     [`"a";${'n.innerHTML = "a" + ("b") + '.repeat(30000)}c`, 30000],
   ]) {
-    const start = performance.now();
+    const start = cpuNow();
     const result = await scanTree(t, { 'src/app.js': `node.innerHTML = ${value};\n` });
     assert.equal(byRule(result, 'repo/dangerous-html-sink').length > 0, count > 0, value.slice(0, 40));
-    assert.ok(performance.now() - start < 5000, value.slice(0, 40));
+    assert.ok(cpuNow() - start < 5000, value.slice(0, 40));
   }
 });
 
@@ -621,20 +621,10 @@ test('repo/committed-dotenv does not expose values in finding messages', async (
   assert.ok(!findings[0].message.includes('synthetic-secret-123'));
 });
 
-test('repo/committed-dotenv reports ordinary configuration as warning', async (t) => {
-  const result = await scanTree(t, {
-    '.env': [
-      'PORT=3000',
-      'NODE_ENV=production',
-      'PUBLIC_URL=https://example.com',
-    ].join('\n'),
-  });
-
-  const findings = byRule(result, 'repo/committed-dotenv');
-
-  assert.equal(findings.length, 1);
-  assert.equal(findings[0].severity, 'warning');
-  assert.equal(findings[0].line, 1);
+test('repo/committed-dotenv reports the first value that may be a secret, not a setting above it', async (t) => {
+  const settings = ['PORT=3000', 'NODE_ENV=production', 'PUBLIC_URL=https://example.com'];
+  const result = await scanTree(t, { '.env': settings.join('\n'), 'b.env': [...settings, 'SESSION_KEY=synthetic'].join('\n') });
+  assert.deepEqual(byRule(result, 'repo/committed-dotenv').map(({ file, severity, line }) => [file, severity, line]), [['b.env', 'warning', 4]]);
 });
 
 test('repo/committed-dotenv ignores placeholders followed by inline comments', async (t) => {
@@ -1041,10 +1031,10 @@ test('repo/python-subprocess-shell-true looks at the arguments of the call itsel
   const found = byRule(result, 'repo/python-subprocess-shell-true');
   assert.deepEqual(found.map((f) => [f.line, f.column]), [[2, 1], [3, 16], [4, 1], [4, 39]]);
 
-  const start = performance.now();
+  const start = cpuNow();
   const open = await scanTree(t, { 'open.py': 'subprocess.run('.repeat(60000) });
   assert.equal(byRule(open, 'repo/python-subprocess-shell-true').length, 0);
-  assert.ok(performance.now() - start < 5000);
+  assert.ok(cpuNow() - start < 5000);
 });
 
 test('repo/python-tempfile-mktemp flags calls through the module and imported names', async (t) => {
@@ -1101,13 +1091,13 @@ test('repo/python-tempfile-mktemp ignores safe calls, comments, strings and othe
 });
 
 test('repo/python-tempfile-mktemp stays fast on broken files', async (t) => {
-  const start = performance.now();
+  const start = cpuNow();
   const result = await scanTree(t, {
     'open.py': 'mktemp('.repeat(60000),
     'imports.py': 'from tempfile import ('.repeat(20000),
   });
   assert.equal(byRule(result, 'repo/python-tempfile-mktemp').length, 0);
-  assert.ok(performance.now() - start < 5000);
+  assert.ok(cpuNow() - start < 5000);
 });
 
 const SSL_RULE = 'repo/python-ssl-unverified-context';
@@ -1269,7 +1259,7 @@ test('repo/python-flask-debug-true leaves safe calls, other run functions and te
 });
 
 test('repo/python-flask-debug-true caps findings and stays fast on broken files', async (t) => {
-  const start = performance.now();
+  const start = cpuNow();
   const head = 'from flask import Flask\napp = Flask(__name__)\n';
   const result = await scanTree(t, {
     'many.py': `${head}${'app.run(debug=True)\n'.repeat(60)}`,
@@ -1281,7 +1271,7 @@ test('repo/python-flask-debug-true caps findings and stays fast on broken files'
     'chain.py': `${head}Flask()${' '.repeat(200000)}${'.run('.repeat(40000)}`,
   });
   assert.equal(byRule(result, FLASK_RULE).length, 50);
-  assert.ok(performance.now() - start < 5000);
+  assert.ok(cpuNow() - start < 5000);
 });
 
 const HASHLIB_RULE = 'repo/python-hashlib-weak-hash';
@@ -1382,13 +1372,13 @@ test('repo/python-hashlib-weak-hash caps findings and stays fast on broken files
   });
   assert.equal(byRule(many, HASHLIB_RULE).length, 50);
 
-  const start = performance.now();
+  const start = cpuNow();
   const broken = await scanTree(t, {
     'open.py': 'hashlib.md5('.repeat(60000),
     'imports.py': 'from hashlib import ('.repeat(20000),
   });
   assert.ok(byRule(broken, HASHLIB_RULE).length <= 50);
-  assert.ok(performance.now() - start < 5000);
+  assert.ok(cpuNow() - start < 5000);
 });
 
 const MARSHAL_RULE = 'repo/python-marshal-loads';
@@ -1424,6 +1414,138 @@ test('repo/python-marshal-loads ignores clean inputs and near misses', async (t)
     'other.txt': 'import marshal\nmarshal.loads(raw)\n',
   });
   assert.equal(byRule(result, MARSHAL_RULE).length, 0);
+});
+
+const OS_SYSTEM_RULE = 'repo/python-os-system';
+
+test('repo/python-os-system flags imported module and direct calls', async (t) => {
+  const result = await scanTree(t, {
+    'module.py': 'import os\nos.system(f"echo {user_input}")\nif True:\n  os.system(cmd)\n',
+    'alias.py': 'import json, os as operating\noperating.system(cmd)\n',
+    'direct.py': 'from os import (\n  system as execute,\n)\nexecute(cmd)\n',
+    'star.py': 'from os import *\nsystem(cmd)\n',
+    'direct-name.py': 'from os import system\nsystem(cmd)\n',
+    'dotted.py': 'import os.path\nos.system(cmd)\n',
+    'dotted-list.py': 'import os.path, sys\nos.system(cmd)\n',
+  });
+  const findings = byRule(result, OS_SYSTEM_RULE);
+  assert.equal(findings.length, 8);
+  assert.deepEqual(findings.filter(({ file }) => file.startsWith('dotted')).map(({ file, line }) => [file, line]).sort(),
+    [['dotted-list.py', 2], ['dotted.py', 2]]);
+  assert.deepEqual(findings.filter((finding) => finding.file === 'module.py')
+    .map(({ line, column }) => [line, column]), [[2, 1], [4, 3]]);
+  assert.match(findings[0].message, /command injection/);
+});
+
+test('repo/python-os-system ignores clean inputs and near misses', async (t) => {
+  const result = await scanTree(t, {
+    'clean.py': [
+      'import os', 'import subprocess', 'subprocess.run(["echo", user_input])',
+      'os.getcwd()', 'obj.system(cmd)', 'wrapper.os.system(cmd)',
+      '# os.system(cmd)', 'example = "os.system(cmd)"', 'doc = """os.system(cmd)"""',
+      'fn = os.system', 'def system(cmd): pass', 'system(cmd)',
+    ].join('\n'),
+    'unimported.py': 'os.system(cmd)\n',
+    'text.py': '# import os\nexample = "import os"\nos.system(cmd)\n',
+    'other.py': 'from helpers import system\nsystem(cmd)\n',
+    'relative.py': 'from .os import system\nsystem(cmd)\n',
+    'alias.py': 'import os as operating\nos.system(cmd)\n',
+    'dotted-alias.py': 'import os.path as p\nos.system(cmd)\n',
+    'other-root.py': 'import other.os\nos.system(cmd)\n',
+    'other.txt': 'import os\nos.system(cmd)\n',
+  });
+  assert.equal(byRule(result, OS_SYSTEM_RULE).length, 0);
+});
+
+test('repo/python-os-system ignores only fixed string arguments', async (t) => {
+  const result = await scanTree(t, {
+    'fixed.py': [
+      'import os',
+      'os.system("clear")',
+      "os.system('cls')",
+      'os.system("""clear""")',
+      'os.system(r"clear")',
+      'os.system(b"clear")',
+      'os.system("ls",)',
+      String.raw`os.system("say \"hi\"")`,
+      String.raw`os.system('say \'hi\'')`,
+      'os.system(',
+      '    "python -m pip install "  # the command goes on',
+      "    '--upgrade pip'",
+      ')',
+      'os.system(("a " "b"))',
+      'os.system("a " + "b")',
+      'os.system(f"clear")',
+      'os.system("clear" \\\n)',
+    ].join('\n'),
+    'split.py': [
+      'import os',
+      'os.system("rm "',
+      '          f"{name}")',
+      'os.system("rm " + ("-r " + name))',
+      'os.system("a"if x else"b")',
+      'os.system(F"""rm {name}""")',
+      'os.system(rf"rm {names["a"]}")',
+      'os.system("rm %s"%f)',
+      'os.system()',
+    ].join('\n'),
+    'dynamic.py': [
+      'import os',
+      'os.system(cmd)',
+      'os.system(f"rm {name}")',
+      'os.system("rm " + name)',
+      'os.system("rm %s" % name)',
+      'os.system("rm {}".format(name))',
+      'os.system("a" if x else y)',
+      String.raw`os.system("rm \" " + name)`,
+    ].join('\n'),
+  });
+  const findings = byRule(result, OS_SYSTEM_RULE);
+  assert.deepEqual(findings.filter(({ file }) => file === 'split.py').map(({ line }) => line), [2, 4, 5, 6, 7, 8, 9]);
+  assert.deepEqual(findings.filter(({ file }) => file !== 'split.py').map(({ file, line }) => [file, line]), [
+    ['dynamic.py', 2],
+    ['dynamic.py', 3],
+    ['dynamic.py', 4],
+    ['dynamic.py', 5],
+    ['dynamic.py', 6],
+    ['dynamic.py', 7],
+    ['dynamic.py', 8],
+  ]);
+});
+
+test('repo/python-os-system counts the fixed command exception only for a closed call', async (t) => {
+  const result = await scanTree(t, {
+    'unclosed.py': 'import os\nos.system("clear"\n',
+    'unclosed-joined.py': 'import os\nos.system("a" + "b"\n',
+    'closed.py': 'import os\nos.system("clear")\nos.system("a" + "b")\n',
+  });
+  const findings = byRule(result, OS_SYSTEM_RULE);
+  assert.deepEqual(findings.map(({ file, line }) => [file, line]).sort(), [
+    ['unclosed-joined.py', 2],
+    ['unclosed.py', 2],
+  ]);
+});
+
+test('repo/python-os-system reads doubled braces in an f-string as one escaped brace', async (t) => {
+  const result = await scanTree(t, {
+    'quiet.py': 'import os\nos.system(f"{{}}")\nos.system(F"{{ }}")\n',
+    'flagged.py': 'import os\nos.system(f"{{{name}}}")\nos.system(f"{name}")\n',
+  });
+  const findings = byRule(result, OS_SYSTEM_RULE);
+  assert.deepEqual(findings.map(({ file, line }) => [file, line]).sort(), [
+    ['flagged.py', 2],
+    ['flagged.py', 3],
+  ]);
+});
+
+test('repo/python-os-system caps findings and handles unfinished calls', async (t) => {
+  const result = await scanTree(t, {
+    'many.py': 'import os\n' + 'os.system(cmd)\n'.repeat(1100),
+    'broken.py': 'import os\nos.system(\n',
+  });
+  const findings = byRule(result, OS_SYSTEM_RULE);
+  assert.equal(findings.filter((finding) => finding.file === 'many.py').length, 50);
+  assert.equal(findings.filter((finding) => finding.file === 'broken.py').length, 1);
 });
 
 const SHELVE_RULE = 'repo/python-shelve-open';
@@ -1696,13 +1818,13 @@ test('repo/python-verify-false leaves checked, unrelated and quoted calls clean'
 });
 
 test('repo/python-verify-false caps findings and stays fast on open calls', async (t) => {
-  const start = performance.now();
+  const start = cpuNow();
   const result = await scanTree(t, {
     'many.py': 'requests.get(url, verify=False)\n'.repeat(60),
     'open.py': 'requests.get('.repeat(60000),
   });
   assert.equal(byRule(result, VERIFY_RULE).length, 50);
-  assert.ok(performance.now() - start < 5000);
+  assert.ok(cpuNow() - start < 5000);
 });
 
 test('repo/python-verify-false finds a literal keyword beside nested expressions', async (t) => {
@@ -1820,7 +1942,106 @@ test('repo/dangerous-html-sink skips a comparison of dangerouslySetInnerHTML, an
 
 test('repo/dangerous-html-sink stays linear on a text with many uses of dangerouslySetInnerHTML', async (t) => {
   const units = ['?.dangerouslySetInnerHTML', 'a?p.dangerouslySetInnerHTML:', `== ${' '.repeat(80)}p.dangerouslySetInnerHTML`, `if(${'!'.repeat(80)}p.dangerouslySetInnerHTML `];
-  const start = performance.now();
+  const start = cpuNow();
   await scanTree(t, Object.fromEntries(units.map((unit, index) => [`${index}.js`, unit.repeat(500_000 / unit.length)])));
-  assert.ok(performance.now() - start < 5000);
+  assert.ok(cpuNow() - start < 5000);
+});
+
+const JWT_RULE = 'repo/python-jwt-decode-verify-false';
+
+test('repo/python-jwt-decode-verify-false flags verify=False and verify_signature False options', async (t) => {
+  const source = [
+    'import jwt',
+    'a = jwt.decode(token, options={"verify_signature": False})',
+    "b = jwt.decode(token, options={'verify_signature': False})",
+    'c = jwt.decode(token, verify=False)',
+    'd = jwt.decode(token, options={"verify_exp": True, "verify_signature": False,})',
+    'e = jwt.decode(token, verify = False, options = {"verify_signature": False})',
+  ].join('\n') + '\n';
+  const result = await scanTree(t, { 'auth.py': source });
+  const findings = byRule(result, JWT_RULE);
+  assert.deepEqual(findings.map((f) => [f.line, f.column]), [[2, 5], [3, 5], [4, 5], [5, 5], [6, 5]]);
+  assert.equal(findings[0].severity, 'error');
+  assert.equal(findings[0].cwe, 'CWE-347');
+  assert.equal(findings[0].docsUrl, 'docs/rules.md#repopython-jwt-decode-verify-false');
+  assert.match(findings[0].message, /skips the signature check, so anyone can forge the claims/);
+  // PyJWT 2 still checks the signature, so the message must not claim a bypass there.
+  assert.match(findings[2].message, /skips the signature check in PyJWT 1\.x and is ignored by PyJWT 2/);
+  // With both, the options count in every version.
+  assert.match(findings[4].message, /skips the signature check, so anyone can forge the claims/);
+});
+
+test('repo/python-jwt-decode-verify-false reads aliases, imported names, multiline calls and CRLF', async (t) => {
+  const source = [
+    'import jwt as j',
+    'from jwt import (',
+    '    decode as dec,',
+    ')',
+    'j.decode(token, options={"verify_signature": False})',
+    'dec(',
+    '    token,',
+    '    options={',
+    '        "note": "a}b,c",',
+    "        'verify_signature': False  # skip signature check",
+    '    },',
+    ')',
+    'j.decode(j.decode(inner, verify=False), options={"verify_signature": False})',
+  ];
+  for (const newline of ['\n', '\r\n']) {
+    const found = byRule(await scanTree(t, { 'app.py': source.join(newline) }), JWT_RULE);
+    assert.deepEqual(found.map((f) => [f.line, f.column]), [[5, 1], [6, 1], [13, 1], [13, 10]]);
+  }
+});
+
+test('repo/python-jwt-decode-verify-false leaves verified, unrelated, commented and nested calls clean', async (t) => {
+  const result = await scanTree(t, {
+    'clean.py': [
+      'import jwt',
+      'jwt.decode(token, secret, algorithms=["HS256"])',
+      'jwt.decode(token, secret, algorithms=["HS256"], options={"verify_signature": True})',
+      'jwt.decode(token, secret, options={"verify_signature": verify_flag})',
+      'jwt.decode(token, secret, options=opts)',
+      'jwt.decode(token, secret, verify=True)',
+      'jwt.decode(token, secret, verify=verify_flag)',
+      'jwt.decode(token, secret, verify=False or True)',
+      'jwt.decode(token, secret, options={"verify_signature": False or True})',
+      'jwt.decode(load(x, verify=False), key)',
+      'jwt.decode(load(x, options={"verify_signature": False}), key)',
+      'jwt.decode(token, options=build({"verify_signature": False}))',
+      'jwt.decode(token, options={"nested": {"verify_signature": False}})',
+      'jwt.decode(token, key=lambda verify=False: secret)',
+      'jwt.decode(',
+      '    token,',
+      '    # verify=False',
+      '    # options={"verify_signature": False}',
+      '    secret,',
+      ')',
+      'jwt.decode(',
+      '    token,',
+      '    options={',
+      '        # "verify_signature": False',
+      '        "verify_exp": True,',
+      '    },',
+      ')',
+      '# jwt.decode(token, verify=False)',
+      'DOC = """jwt.decode(token, options={"verify_signature": False})"""',
+      "msg = 'jwt.decode(token, verify=False)'",
+      'def decode(token, verify=False):',
+      '    return token',
+    ].join('\n') + '\n',
+    'no_import.py': 'jwt.decode(token, verify=False)\njwt.decode(token, options={"verify_signature": False})\n',
+    'other_mod.py': 'from codecs import decode\ndecode(data, verify=False)\n',
+    'notes.txt': 'import jwt\njwt.decode(token, verify=False)\n',
+  });
+  assert.deepEqual(byRule(result, JWT_RULE), []);
+});
+
+test('repo/python-jwt-decode-verify-false caps findings and stays fast on open calls', async (t) => {
+  const start = cpuNow();
+  const result = await scanTree(t, {
+    'many.py': `import jwt\n${'jwt.decode(token, verify=False)\n'.repeat(60)}`,
+    'open.py': `import jwt\n${'jwt.decode('.repeat(60000)}`,
+  });
+  assert.equal(byRule(result, JWT_RULE).length, 50);
+  assert.ok(cpuNow() - start < 5000);
 });

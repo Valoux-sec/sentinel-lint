@@ -8,6 +8,9 @@ const ACCESS_BLOCK = 'aws_s3_bucket_public_access_block';
 
 const PUBLIC_ACL_NAMES = new Set(['acl', 'block_public_acls']);
 const EBS_NAMES = new Set(['encrypted']);
+const S3_VERSIONING_NAMES = new Set(['enabled', 'status']);
+const DYNAMODB_PITR_NAMES = new Set(['enabled']);
+const CLOUDTRAIL_VALIDATION_NAMES = new Set(['enable_log_file_validation']);
 const RDS_ENCRYPTION_NAMES = new Set(['storage_encrypted']);
 const RDS_RESOURCE_TYPES = new Set(['aws_db_instance', 'aws_rds_cluster']);
 const RDS_PUBLICLY_ACCESSIBLE_NAMES = new Set(['publicly_accessible']);
@@ -29,6 +32,9 @@ const IMDS_RESOURCES = new Set([
 const SETTING_NAMES = new Set([
   ...PUBLIC_ACL_NAMES,
   ...EBS_NAMES,
+  ...S3_VERSIONING_NAMES,
+  ...DYNAMODB_PITR_NAMES,
+  ...CLOUDTRAIL_VALIDATION_NAMES,
   ...RDS_ENCRYPTION_NAMES,
   ...RDS_PUBLICLY_ACCESSIBLE_NAMES,
   ...KMS_ROTATION_NAMES,
@@ -712,6 +718,35 @@ const kmsKeyRotationDisabled = defineRule({
   },
 });
 
+const cloudtrailLogValidationDisabled = defineRule({
+  id: 'terraform/cloudtrail-log-validation-disabled',
+  title: 'CloudTrail log file validation is disabled',
+  category: 'terraform',
+  severity: 'warning',
+  cwe: 'CWE-778',
+  docsUrl: DOCS + 'terraformcloudtrail-log-validation-disabled',
+  rationale: 'Disabling CloudTrail log file validation prevents cryptographic verification that delivered logs have not been modified or deleted.',
+  fix: 'Set enable_log_file_validation = true on the aws_cloudtrail resource.',
+  appliesTo: ['**/*.tf'],
+  check(ctx) {
+    const findings = [];
+    for (const { text, word, block, offset } of settingsOf(ctx, CLOUDTRAIL_VALIDATION_NAMES)) {
+      if ((word ?? text) !== 'false' || block?.type !== 'resource' || block.labels[0] !== 'aws_cloudtrail') {
+        continue;
+      }
+      if (findings.length === MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      findings.push({
+        ...positionAt(ctx.text, offset),
+        message: 'CloudTrail explicitly disables log file validation. Set enable_log_file_validation to true.',
+      });
+    }
+    return findings;
+  },
+});
+
 const SECURITY_GROUP_NAMES = new Set([
   'type',
   'ingress',
@@ -883,6 +918,113 @@ const unencryptedRdsGlobalCluster = defineRule({
   },
 });
 
+const dmsPubliclyAccessible = defineRule({
+  id: 'terraform/dms-publicly-accessible',
+  title: 'DMS replication instance is publicly accessible',
+  category: 'terraform',
+  severity: 'error',
+  cwe: 'CWE-284',
+  docsUrl: DOCS + 'terraformdms-publicly-accessible',
+  rationale:
+    'A DMS replication instance with publicly_accessible enabled gets a public address, exposing migration endpoints beyond private subnets.',
+  fix:
+    'Set publicly_accessible = false and place the replication instance in private subnets. Expose access only through controlled network paths.',
+  appliesTo: ['**/*.tf'],
+  check(ctx) {
+    const findings = [];
+    for (const { text, word, block, offset } of settingsOf(ctx, RDS_PUBLICLY_ACCESSIBLE_NAMES)) {
+      // Terraform reads the string "true" as the value true.
+      if ((word ?? text) !== 'true' || block?.type !== 'resource' || block.labels[0] !== 'aws_dms_replication_instance') {
+        continue;
+      }
+      if (findings.length === MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      findings.push({
+        ...positionAt(ctx.text, offset),
+        message: 'DMS replication instance sets publicly_accessible = true, exposing migration endpoints beyond private subnets. Set publicly_accessible to false.',
+      });
+    }
+    return findings;
+  },
+});
+
+const s3BucketVersioningDisabled = defineRule({
+  id: 'terraform/s3-bucket-versioning-disabled',
+  title: 'S3 bucket versioning is explicitly disabled',
+  category: 'terraform',
+  severity: 'warning',
+  cwe: 'CWE-770',
+  docsUrl: DOCS + 'terraforms3-bucket-versioning-disabled',
+  rationale:
+    'With versioning turned off, S3 keeps no new object versions, so a later accidental overwrite or delete, or a ransomware event, can be final.',
+  fix:
+    'Use an aws_s3_bucket_versioning resource with status = "Enabled" in its versioning_configuration block, or set enabled = true where the bucket still has the older versioning block. Do not use both for one bucket.',
+  appliesTo: ['**/*.tf'],
+  check(ctx) {
+    const findings = [];
+    for (const { name, text, word, block, offset } of settingsOf(ctx, S3_VERSIONING_NAMES)) {
+      const owner = block?.parent;
+      if (owner?.type !== 'resource') continue;
+      let message;
+      // Terraform reads the string "false" as the value false.
+      if (name === 'enabled' && block.type === 'versioning' && owner.labels[0] === 'aws_s3_bucket' && (word ?? text) === 'false') {
+        message = 'S3 bucket sets versioning enabled = false, so S3 keeps no new versions of overwritten or deleted objects. Set enabled = true.';
+      } else if (name === 'status' && block.type === 'versioning_configuration' && owner.labels[0] === 'aws_s3_bucket_versioning' && text === 'Disabled') {
+        message = 'S3 bucket versioning sets status = "Disabled", so S3 keeps no versions of overwritten or deleted objects. Set status to "Enabled".';
+      } else {
+        continue;
+      }
+      if (findings.length === MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      findings.push({ ...positionAt(ctx.text, offset), message });
+    }
+    return findings;
+  },
+});
+
+const dynamodbPitrDisabled = defineRule({
+  id: 'terraform/dynamodb-pitr-disabled',
+  title: 'DynamoDB point-in-time recovery is explicitly disabled',
+  category: 'terraform',
+  severity: 'warning',
+  cwe: 'CWE-770',
+  docsUrl: DOCS + 'terraformdynamodb-pitr-disabled',
+  rationale:
+    'With point-in-time recovery turned off, a DynamoDB table has no continuous backup. After an accidental write or delete, only a separate backup can bring the data back.',
+  fix:
+    'Set enabled = true in the point_in_time_recovery block of the aws_dynamodb_table resource.',
+  appliesTo: ['**/*.tf'],
+  check(ctx) {
+    const findings = [];
+    for (const { text, word, block, offset } of settingsOf(ctx, DYNAMODB_PITR_NAMES)) {
+      const owner = block?.parent;
+      // Terraform reads the string "false" as the value false.
+      if (
+        block?.type !== 'point_in_time_recovery' ||
+        owner?.type !== 'resource' ||
+        owner.labels[0] !== 'aws_dynamodb_table' ||
+        (word ?? text) !== 'false'
+      ) {
+        continue;
+      }
+      if (findings.length === MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      findings.push({
+        ...positionAt(ctx.text, offset),
+        message:
+          'DynamoDB table sets point_in_time_recovery enabled = false, leaving no continuous backup. Set enabled = true.',
+      });
+    }
+    return findings;
+  },
+});
+
 /**
  * The resource that owns a metadata_options block, for a plain block and for
  * `dynamic "metadata_options"` whose settings stand in its `content` block.
@@ -956,11 +1098,15 @@ export const terraformRules = Object.freeze([
   unencryptedRdsInstance,
   rdsPubliclyAccessible,
   kmsKeyRotationDisabled,
+  cloudtrailLogValidationDisabled,
   openSecurityGroupIngress,
   redshiftPubliclyAccessible,
   unencryptedDocdbCluster,
   unencryptedNeptuneCluster,
   unencryptedRedshiftCluster,
   unencryptedRdsGlobalCluster,
+  dmsPubliclyAccessible,
+  s3BucketVersioningDisabled,
+  dynamodbPitrDisabled,
   imdsV1Allowed,
 ]);

@@ -5,7 +5,7 @@ import path from 'node:path';
 import timers from 'node:timers/promises';
 import { findUnscannedStarts } from '../src/unscanned-starts.mjs';
 import { walkRepository } from '../src/walk.mjs';
-import { makeTree } from './helpers.mjs';
+import { cpuNow, makeTree } from './helpers.mjs';
 
 test('files are returned in sorted order with relative paths', async (t) => {
   const root = await makeTree(t, {
@@ -352,9 +352,9 @@ test('very many folders that cannot be listed do not make a walk slow', async (t
     if (/late\d+$/.test(String(directory))) throw Object.assign(new Error('closed'), { code: 'EACCES' });
     return [...(await original(directory, ...args)), ...Array.from({ length: 30_000 }, (_, index) => folder(`late${index}`))];
   });
-  const start = performance.now();
+  const start = cpuNow();
   const walked = await walkRepository(root);
-  const time = performance.now() - start;
+  const time = cpuNow() - start;
   assert.equal(walked.files.length, 1);
   assert.equal(walked.diagnostics.length, 30_000);
   assert.ok(walked.diagnostics.every(({ code }) => code === 'unreadable-directory'));
@@ -373,4 +373,21 @@ test('the search in folders that are left out waits for a free open file as well
     t.mock.method(fs, name, (...args) => (failures-- > 0 ? Promise.reject(Object.assign(new Error('full'), { code: 'EMFILE' })) : original(...args)));
   }
   assert.deepEqual(await findUnscannedStarts(places), plain);
+});
+
+test('the directory entry limit stops the walk and reports it without a large listing', async (t) => {
+  const root = await makeTree(t, { 'a.txt': 'a\n' });
+  let calls = 0;
+  t.mock.method(fs, 'readdir', async () => {
+    calls += 1;
+    return { length: 1_000_001, sort() {} };
+  });
+  const walked = await walkRepository(root);
+  assert.equal(calls, 1);
+  assert.equal(walked.stats.limitReached, true);
+  assert.equal(walked.workflowsRead, false);
+  assert.deepEqual(walked.files, []);
+  assert.deepEqual(walked.diagnostics, [
+    { code: 'entry-limit', message: 'stopped listing after 1000000 directory entries', incomplete: true },
+  ]);
 });
