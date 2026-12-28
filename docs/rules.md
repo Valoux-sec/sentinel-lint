@@ -2646,6 +2646,29 @@ are checked, and variables are not resolved. Findings are capped at 100 per file
 Versions of the AWS provider before 6 make a cluster public when the setting is
 missing. This rule does not report that, so write the setting down there.
 
+## terraform/dms-publicly-accessible
+
+Severity: `error` | CWE: CWE-284 | Applies to: `**/*.tf`
+
+Flags `aws_dms_replication_instance` resources that explicitly set
+`publicly_accessible = true`. A public IP address exposes migration endpoints
+beyond private subnets.
+
+```hcl
+# finding
+resource "aws_dms_replication_instance" "example" {
+  publicly_accessible = true
+}
+
+# safe
+resource "aws_dms_replication_instance" "example" {
+  publicly_accessible = false
+}
+```
+
+Set `publicly_accessible` to `false`. Only literal values are checked, also the
+text `"true"`, with at most 100 findings in a file.
+
 ## terraform/redshift-unencrypted-cluster
 
 Severity: `warning` | CWE: CWE-311 | Applies to: `**/*.tf`
