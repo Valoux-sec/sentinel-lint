@@ -731,9 +731,6 @@ resource aws_dms_replication_instance text { publicly_accessible = "true" }
   assert.match(findings[0].message, /publicly_accessible/);
 });
 
-/*
-publicly_accessible = true
-*/
 test('ignores disabled or nonliteral DMS public access and other contexts', async (t) => {
   const result = await scanTree(t, {
     'main.tf': `resource "aws_dms_replication_instance" "primary" {

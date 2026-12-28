@@ -951,5 +951,5 @@ export const terraformRules = Object.freeze([
   unencryptedNeptuneCluster,
   unencryptedRedshiftCluster,
   unencryptedRdsGlobalCluster,
-  dmsPubliclyAccessible
+  dmsPubliclyAccessible,
 ]);
