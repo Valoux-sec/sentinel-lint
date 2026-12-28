@@ -166,6 +166,61 @@ test('findTokenMatches detects private key blocks', () => {
   assert.equal(matches[0].kind, 'private key block');
 });
 
+test('findTokenMatches finds every kind in a text with nothing else', () => {
+  const run = (length) => 'aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF'.repeat(2).slice(0, length);
+  const samples = {
+    'AWS access key id': [`AKIA${'B'.repeat(16)}`],
+    'GitHub token': ['p', 'o', 'u', 's', 'r'].map((letter) => `gh${letter}_${run(36)}`),
+    'GitHub fine grained token': [`github_pat_${run(22)}`],
+    'Slack token': ['b', 'a', 'p', 'r', 's'].map((letter) => `xox${letter}-${run(10)}`),
+    'Stripe live key': ['sk', 'rk'].map((start) => `${start}_live_${run(16)}`),
+    'Google API key': [`AIza${run(35)}`, `AIza${run(34)}-`],
+    'npm token': [`npm_${run(36)}`],
+    'Anthropic API key': [`sk-ant-${run(20)}`],
+    'OpenAI style API key': [`sk-${run(32)}`],
+    'OpenAI API key': ['proj', 'svcacct', 'admin'].flatMap((name) => [`sk-${name}-${run(32)}`, `sk-${name}-${run(20)}T3BlbkFJ${run(20)}`]),
+    'Hugging Face token': [`hf_${run(30)}`],
+    'Neon API key': [`napi_${run(64)}`],
+    'Neon database password': [`npg_${run(12)}`, `:npg_${'aB'.repeat(6)}@`],
+    'private key block': ['RSA ', 'EC ', 'DSA ', 'OPENSSH ', 'PGP ', 'ENCRYPTED ', ''].map((name) => `-----BEGIN ${name}PRIVATE KEY-----`).concat(`-----BEGIN PGP ${'PRIVATE KEY'} BLOCK-----`),
+  };
+  for (const [kind, texts] of Object.entries(samples)) {
+    for (const text of texts) assert.deepEqual(findTokenMatches(text).map((match) => match.kind), [kind], text);
+  }
+});
+
+// Built from parts so that this file holds no whole header for the self-scan.
+const PEM_HEADER = ['-----BEGIN', 'PRIVATE KEY-----'].join(' ');
+
+test('findTokenMatches skips a private key header that no key can follow', () => {
+  assert.deepEqual(findTokenMatches(`The file must start with \`${PEM_HEADER}\`.`), []);
+  assert.deepEqual(findTokenMatches(`export const isPem = (text) => /^${PEM_HEADER}/.test(text);`), []);
+});
+
+test('findTokenMatches keeps a private key header when a key can follow it', () => {
+  const body = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7';
+  assert.equal(findTokenMatches(`"${PEM_HEADER}" + "\\n${body}";`).length, 1);
+  assert.equal(findTokenMatches(`'${PEM_HEADER}'\n${body}\n`).length, 1);
+  assert.equal(findTokenMatches(`'${PEM_HEADER}'\n-----END PRIVATE KEY-----\n`).length, 1);
+});
+
+test('positionAt does not compare the text again for each place of a second file with the same text', () => {
+  const [first, second] = ['x', 'x'].map((char) => Buffer.alloc(1_000_000, char).toString());
+  positionAt(first, 1);
+  const start = performance.now();
+  for (let index = 0; index < 200_000; index += 1) positionAt(second, index);
+  assert.ok(performance.now() - start < 2000);
+});
+
+test('findTokenMatches stays linear on a text with many private key headers', () => {
+  const header = `const a = "${PEM_HEADER}";\n`;
+  const start = performance.now();
+  assert.deepEqual(findTokenMatches(header.repeat(60000)), []);
+  const withBody = `${header.repeat(60000)}const k = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7";\n`;
+  assert.equal(findTokenMatches(withBody).length, 60000);
+  assert.ok(performance.now() - start < 5000);
+});
+
 test('findTokenMatches returns nothing for ordinary text', () => {
   assert.deepEqual(findTokenMatches('const model = "gpt-4o-mini";'), []);
 });

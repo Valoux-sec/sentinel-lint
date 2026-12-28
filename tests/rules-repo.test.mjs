@@ -23,12 +23,122 @@ test('repo/hardcoded-token ignores documentation placeholder lines', async (t) =
   assert.equal(byRule(result, 'repo/hardcoded-token').length, 0);
 });
 
+test('repo/hardcoded-token flags Neon keys and generated database passwords', async (t) => {
+  const key = `napi_${'a1b2c3d4'.repeat(8)}`;
+  const password = `npg_${'aB3dE6gH9kLm'}`;
+  const result = await scanTree(t, {
+    '.env': `NEON_API_KEY=${key}\nDATABASE_URL=postgresql://owner:${password}@ep-quiet-sun-a1b2c3d4.eu-central-1.aws.neon.tech/app?sslmode=require\nDATABASE_URL=postgresql://owner:npg_${'aBcDeFgHiJkL'}@ep-quiet-sun-a1b2c3d4.eu-central-1.aws.neon.tech/app\n`,
+  });
+  const findings = byRule(result, 'repo/hardcoded-token');
+  assert.deepEqual(
+    findings.map(({ line, column, message }) => [line, column, /Hardcoded (.*) detected/.exec(message)[1]]),
+    [
+      [1, 14, 'Neon API key'],
+      [2, 33, 'Neon database password'],
+      [3, 33, 'Neon database password'],
+    ],
+  );
+  assert.ok(!JSON.stringify(result.findings).includes(password));
+});
+
+test('repo/hardcoded-token flags OpenAI project keys and Google keys that end in a hyphen', async (t) => {
+  const half = 'aB3dE6-gH9_kLm5'.repeat(4);
+  const body = `${half}T3Blbk${'FJ'}${half}`;
+  const google = `AIza${'aB3dE6gH9kLm'.repeat(3).slice(0, 34)}`;
+  const result = await scanTree(t, {
+    'src/keys.js': [
+      ...['proj', 'svcacct', 'admin'].map((kind) => `const k = "sk-${kind}-${body}-";`),
+      `const k = "sk-proj-${'aB3dE6gH9k'.repeat(4)}";`,
+      `const k = "${google}-";`,
+      `const k = "${google}Z";`,
+    ].join('\n'),
+  });
+  assert.deepEqual(
+    byRule(result, 'repo/hardcoded-token').map(({ line, message }) => [line, /Hardcoded (.*) detected/.exec(message)[1]]),
+    [
+      [1, 'OpenAI API key'],
+      [2, 'OpenAI API key'],
+      [3, 'OpenAI API key'],
+      [4, 'OpenAI API key'],
+      [5, 'Google API key'],
+      [6, 'Google API key'],
+    ],
+  );
+});
+
+test('repo/hardcoded-token leaves names and longer texts that only look like these keys clean', async (t) => {
+  const result = await scanTree(t, {
+    'src/names.css': [
+      '.sk-proj-card-header-with-a-very-long-class-name-for-the-page {}',
+      '.sk-admin-panel-2-column-layout-with-a-very-long-class-name {}',
+      '.sk-proj-myComponent2-class-name-with-a-very-long-description {}',
+      'src/sk-proj-userProfile2-settings-page-with-a-very-long-name.js',
+      'sk-proj-rotationSchedule2025-is-required-for-production-deployments',
+      'sk-svcacct-ConfigurationFileNameWithoutAnyDigitAtAll',
+      'sk-proj-aB3dE6gH9k',
+      `AIza${'aB3dE6gH9kLm'.repeat(4)}`,
+    ].join('\n'),
+  });
+  assert.deepEqual(byRule(result, 'repo/hardcoded-token'), []);
+});
+
+test('repo/hardcoded-token leaves names that only start like a Neon key clean', async (t) => {
+  const result = await scanTree(t, {
+    'addon.c': [
+      'napi_create_function(env, name);',
+      `napi_${'a1b2c3d4'.repeat(7)}`,
+      'npg_connectionpool npg_CONNECTIONPOOL npg_12345678901234',
+      'npg_aB3dE6 my_npg_aB3dE6gH9kLm',
+      'const npg_createClient = npg_httpClient2(npg_connectionPool2);',
+      `npg_${'aB3dE6gH9kLm'}aB3dE6gH9kLm`,
+      'postgresql://owner:npg_your_password@ep-quiet-sun-a1b2c3d4.eu-central-1.aws.neon.tech/app',
+    ].join('\n'),
+  });
+  assert.deepEqual(byRule(result, 'repo/hardcoded-token'), []);
+});
+
 test('repo/hardcoded-token leaves MCP manifests to the mcp rules', async (t) => {
   const result = await scanTree(t, {
     'mcp.json': `{\n  "mcpServers": {\n    "one": {\n      "command": "node",\n      "env": { "SERVICE_TOKEN": "${TOKEN}" }\n    }\n  }\n}\n`,
   });
   assert.equal(byRule(result, 'repo/hardcoded-token').length, 0);
   assert.equal(byRule(result, 'mcp/plaintext-secret').length, 1);
+});
+
+// Built from parts so that this file holds no whole header for the self-scan.
+const PEM_HEADER = ['-----BEGIN', 'PRIVATE KEY-----'].join(' ');
+const PEM_BODY = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKjMzEfYyjiWA4R4M2bS1GB4t7NXp98C3SC6';
+
+test('repo/hardcoded-token leaves a private key header that no key can follow clean', async (t) => {
+  const result = await scanTree(t, {
+    'docs/keys.md': `The file must start with \`${PEM_HEADER}\`.\n`,
+    'src/check.js': `export const isPem = (text) => /^${PEM_HEADER}/.test(text);\n`,
+  });
+  assert.deepEqual(byRule(result, 'repo/hardcoded-token'), []);
+});
+
+test('repo/hardcoded-token still reports a private key header that a key can follow', async (t) => {
+  const cases = {
+    'joined.js': `const key = "${PEM_HEADER}" +\n  "\\n${PEM_BODY}";\n`,
+    'template.js': `const key = \`${PEM_HEADER}\` + \`\\n${PEM_BODY}\`;\n`,
+    'lines.js': `const lines = [\n  "${PEM_HEADER}",\n  "${PEM_BODY}",\n];\n`,
+    'escaped.js': `const key = "${PEM_HEADER}\\n${PEM_BODY}";\n`,
+    'single.js': `const key = '${PEM_HEADER}\\n${PEM_BODY}';\n`,
+    'block.yaml': `key: |\n  ${PEM_HEADER}\n  ${PEM_BODY}\n`,
+    'encrypted.pem': `${['-----BEGIN', 'RSA', 'PRIVATE KEY-----'].join(' ')}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF\n\n${PEM_BODY}\n`,
+    'pieces.js': `const parts = ["${PEM_HEADER}", "MI", "IE", "vQ", "IB", "AD", "AN", "Bg", "kq", "hk", "iG", "9w", "0B"];\n`,
+    'later.js': `const doc = "${PEM_HEADER}";\nconst body = "${PEM_BODY}";\n`,
+    'end.js': `const pem = '${PEM_HEADER}';\nconst end = '-----END PRIVATE KEY-----';\n`,
+    'above.js': `const end = '-----END PRIVATE KEY-----';\nconst body = '${PEM_BODY}';\nconst pem = '${PEM_HEADER}' + body + end;\n`,
+    'above-without-end.js': `const body = '${PEM_BODY.slice(0, 52)}';\nconst pem = '${PEM_HEADER}' + '\\n' + body;\n`,
+    'ellipsis.md': `${PEM_HEADER}...${PEM_BODY}\n`,
+  };
+  for (const [name, text] of Object.entries(cases)) {
+    const result = await scanTree(t, { [name]: text });
+    const findings = byRule(result, 'repo/hardcoded-token');
+    assert.equal(findings.length, 1, name);
+    assert.match(findings[0].message, /private key block/, name);
+  }
 });
 
 test('repo/dangerous-eval flags eval', async (t) => {
@@ -49,6 +159,11 @@ test('repo/dangerous-eval ignores string contents', async (t) => {
   assert.equal(byRule(result, 'repo/dangerous-eval').length, 0);
 });
 
+test('repo/dangerous-eval reads on after an apostrophe in JSX text', async (t) => {
+  const result = await scanTree(t, { 'src/a.jsx': '<p>it\'s {eval(x)}</p>\n', 'src/b.js': "const a = 'eval(x)';\nconst b = 'a\\\neval(x)';\n", 'src/c.js': `${"\\'".repeat(200000)}\n` });
+  assert.deepEqual(byRule(result, 'repo/dangerous-eval').map(({ file, line }) => [file, line]), [['src/a.jsx', 1]]);
+});
+
 test('repo/dangerous-eval flags new Function', async (t) => {
   const result = await scanTree(t, { 'src/app.js': 'const fn = new Function("return 1");\n' });
   const findings = byRule(result, 'repo/dangerous-eval');
@@ -61,6 +176,123 @@ test('repo/dangerous-html-sink flags innerHTML assignment', async (t) => {
   const findings = byRule(result, 'repo/dangerous-html-sink');
   assert.equal(findings.length, 1);
   assert.equal(findings[0].cwe, 'CWE-79');
+});
+
+test('repo/dangerous-html-sink ignores complete string and null HTML assignments', async (t) => {
+  const result = await scanTree(t, {
+    'src/app.js': [
+      'chart.innerHTML = "";',
+      'button.innerHTML = "Copied!"',
+      'node.outerHTML = null;',
+      'node.innerHTML = /* clear */ \'it\\\'s ready\';',
+      'if (ready) { node.outerHTML = "Done" }',
+      'node.outerHTML = `Done`;',
+      'node.innerHTML = "last"',
+    ].join('\n'),
+    'src/index.html': '<script>node.innerHTML = "Ready";</script>\n',
+  });
+  assert.deepEqual(byRule(result, 'repo/dangerous-html-sink'), []);
+});
+
+test('repo/dangerous-html-sink ignores joined fixed strings and bracketed fixed values', async (t) => {
+  const result = await scanTree(t, {
+    'src/app.js': [
+      'el.innerHTML = "a" + "b";',
+      'el.outerHTML = (null);',
+      'node.innerHTML = ("<b>Ready</b>");',
+      "node.innerHTML = (\"a\" + 'b' + `c`);",
+      'node.innerHTML = "a" + ("b");',
+      'node.innerHTML = "a" +',
+      '  "b";',
+      'node.innerHTML = "a"',
+      '  + "b";',
+      'node.innerHTML = ((null));',
+      'node.innerHTML = "a" + "b"',
+      'done();',
+    ].join('\n'),
+  });
+  assert.deepEqual(byRule(result, 'repo/dangerous-html-sink'), []);
+});
+
+test('repo/dangerous-html-sink still flags a variable among joined fixed strings', async (t) => {
+  const result = await scanTree(t, {
+    'src/app.js': [
+      'node.innerHTML = "<b>" + name + "</b>";',
+      'node.innerHTML = "a" + name;',
+      'node.innerHTML = (name);',
+      'node.innerHTML = ("a" + name);',
+      'node.innerHTML = "a" + `hi ${name}`;',
+      'node.innerHTML = "a" + "b"',
+      '  + name;',
+    ].join('\n'),
+  });
+  const findings = byRule(result, 'repo/dangerous-html-sink');
+  assert.deepEqual(findings.map(({ line }) => line), [1, 2, 3, 4, 5, 6]);
+});
+
+test('repo/dangerous-html-sink keeps the finding when brackets or pieces are not fixed', async (t) => {
+  for (const value of [
+    '("a", b)', '"a" + (b)', '("a").concat(b)', '"a" + "b" + f()', '"a" + ("b", c)', '("a") ? b : c',
+    '(null) || b', '(null) + b', '"a" +\n  b', '("a"\n  + b)', '"a" + "b".concat(c)', '("a" + "b")[c]', '"a" + (', '"a" +',
+  ]) {
+    const result = await scanTree(t, { 'src/app.js': `node.innerHTML = ${value};\n` });
+    assert.equal(byRule(result, 'repo/dangerous-html-sink').length, 1, value);
+  }
+  const quiet = 'node.innerHTML += "a" + "b";\nnode.innerHTML = "a" /* one */ + /* two */ "b";\nnode.innerHTML = "a" + // one\n  "b";\n';
+  assert.deepEqual(byRule(await scanTree(t, { 'src/app.js': quiet }), 'repo/dangerous-html-sink'), []);
+});
+
+test('repo/dangerous-html-sink stays fast on long joined and deeply bracketed values', async (t) => {
+  for (const [value, count] of [
+    [`"a"${' + "a"'.repeat(150000)}`, 0],
+    [`${'('.repeat(300000)}"a"${')'.repeat(300000)}`, 0],
+    ['('.repeat(600000), 1],
+    [`"a"${' + ("a"'.repeat(80000)}`, 1],
+    [`"a";${'n.innerHTML = "a" + ("b") + '.repeat(30000)}c`, 30000],
+  ]) {
+    const start = performance.now();
+    const result = await scanTree(t, { 'src/app.js': `node.innerHTML = ${value};\n` });
+    assert.equal(byRule(result, 'repo/dangerous-html-sink').length > 0, count > 0, value.slice(0, 40));
+    assert.ok(performance.now() - start < 5000, value.slice(0, 40));
+  }
+});
+
+test('repo/dangerous-html-sink still flags literals within larger expressions', async (t) => {
+  const result = await scanTree(t, {
+    'src/app.js': [
+      'node.innerHTML = "a" + value;',
+      'node.outerHTML = "a" /* keep scanning across comments */',
+      '  + value;',
+      'node.innerHTML = `hello ${value}`;',
+      'node.innerHTML = "a"',
+      '  .replace("a", value);',
+      'node.innerHTML = null',
+      '  ?? value;',
+      'node.outerHTML = "a" /*',
+      '*/ + value;',
+      'node.innerHTML = `a',
+      '` value',
+    ].join('\n'),
+  });
+  const findings = byRule(result, 'repo/dangerous-html-sink');
+  assert.deepEqual(findings.map(({ line }) => line), [1, 2, 4, 5, 7, 9, 11]);
+});
+
+test('a line comment ends at every line break of the language', async (t) => {
+  const breaks = ['\n', '\r', '\r\n', '\u2028', '\u2029'];
+  const files = {};
+  breaks.forEach((end, index) => {
+    files[`src/html${index}.js`] = `node.innerHTML = "a" // note${end}  + value;`;
+    files[`src/eval${index}.js`] = `start(); // note${end}eval(input);`;
+    files[`src/text${index}.jsx`] = `const a = <p>don't</p>; // it's${end}eval(input);`;
+  });
+  breaks.slice(0, 3).forEach((end, index) => {
+    files[`src/shell${index}.py`] = `import subprocess\n# it's a note${end}subprocess.run(command, shell=True)${end}`;
+  });
+  const result = await scanTree(t, files);
+  assert.deepEqual(byRule(result, 'repo/dangerous-html-sink').map(({ file }) => file).sort(), breaks.map((_, index) => `src/html${index}.js`));
+  assert.equal(byRule(result, 'repo/dangerous-eval').length, breaks.length * 2);
+  assert.equal(byRule(result, 'repo/python-subprocess-shell-true').length, 3);
 });
 
 test('repo/dangerous-html-sink flags dangerouslySetInnerHTML in JSX', async (t) => {
@@ -104,6 +336,125 @@ test('repo/child-process-injection allows an execFile argument array', async (t)
     'src/run.js': `import { execFile } from 'node:child_process';\nexecFile('ls', ['-la'], callback);\n`,
   });
   assert.equal(byRule(result, 'repo/child-process-injection').length, 0);
+});
+
+test('repo/child-process-injection ignores a file that only mentions child_process in a comment', async (t) => {
+  const call = 'db.exec(`DELETE FROM ${TABLE} WHERE id = 1`);\n';
+  const result = await scanTree(t, {
+    'line.js': `// This runs SQL, not child_process.\n${call}`,
+    'block.ts': `/*\n * This runs SQL, not \`child_process\`.\n */\n${call}`,
+    'trailing.js': `const TABLE = 'jobs'; // not child_process\n${call}`,
+  });
+  assert.deepEqual(byRule(result, 'repo/child-process-injection'), []);
+});
+
+test('repo/child-process-injection keeps a load next to a comment that mentions child_process', async (t) => {
+  const note = '// Uses child_process.\n';
+  const files = {
+    'require.js': `${note}const cp = require('child_process');\ncp.exec(cmd + x);\n`,
+    'node.js': `${note}const cp = require("node:child_process");\ncp.exec(cmd + x);\n`,
+    'import.mjs': `${note}import { exec } from 'node:child_process';\nexec(cmd + x);\n`,
+    'dynamic.mjs': `${note}const cp = await import('node:child_process');\ncp.exec(cmd + x);\n`,
+    'equals.ts': `${note}import cp = require('child_process');\ncp.exec(cmd + x);\n`,
+    'placeholder.js': `${note}const s = \`\${require(\`child_process\`).execSync(cmd + x)}\`;\n`,
+    'url.js': `const u = 'http://x', g = '/*'; const cp = require('child_process');\ncp.exec(cmd + x);\n`,
+    'jsx.jsx': `const a = <p>src/*</p>;\nconst cp = require('child_process');\n/* end */\ncp.exec(cmd + x);\n`,
+    'global.js': `child_process.exec(cmd + x); ${note}`,
+  };
+  const result = await scanTree(t, files);
+  const found = new Set(byRule(result, 'repo/child-process-injection').map((finding) => finding.file));
+  assert.deepEqual([...found].sort(), Object.keys(files).sort());
+});
+
+test('repo/child-process-injection ignores exec on a regex literal', async (t) => {
+  const result = await scanTree(t, {
+    'src/hash.js': [
+      `import { execFile } from 'node:child_process';`,
+      `const ok = /^sha/.exec(text + 'x');`,
+      `const flagged = /^sha/i.exec(text + 'x');`,
+    ].join('\n') + '\n',
+  });
+  assert.equal(byRule(result, 'repo/child-process-injection').length, 0);
+});
+
+test('repo/child-process-injection ignores exec on regex constants', async (t) => {
+  const result = await scanTree(t, {
+    'src/hash.js': [
+      `import { execFile } from 'node:child_process';`,
+      'const NAME = /^md5/i;',
+      'const match = NAME.exec(text.slice(start, start + length));',
+      `const REGEXP_NAME = new RegExp('^md5', 'i');`,
+      'const other = REGEXP_NAME.exec(text + suffix);',
+    ].join('\n') + '\n',
+  });
+  assert.equal(byRule(result, 'repo/child-process-injection').length, 0);
+});
+
+test('repo/child-process-injection still flags execSync on a regex-named receiver', async (t) => {
+  const result = await scanTree(t, {
+    'src/hash.js': [
+      `import { execSync } from 'node:child_process';`,
+      'const NAME = /^md5/i;',
+      'NAME.execSync(cmd + x);',
+    ].join('\n') + '\n',
+  });
+  assert.equal(byRule(result, 'repo/child-process-injection').length, 1);
+});
+
+test('repo/child-process-injection keeps finding real child_process exec calls', async (t) => {
+  const result = await scanTree(t, {
+    'src/bare.js': `import { exec } from 'node:child_process';\nexec(cmd + x);\n`,
+    'src/receiver.js': `const cp = require('node:child_process');\ncp.exec(cmd + x);\n`,
+    'src/module.js': `import child_process from 'node:child_process';\nchild_process.exec(cmd + x);\n`,
+    'src/require.js': `require('child_process').exec(cmd + x);\nrequire('node:child_process').exec(cmd + x);\n`,
+    'src/unknown.js': `const cp = require('node:child_process');\nconst tool = makeTool();\ntool.exec(cmd + x);\n`,
+    'src/alias.js': `import { exec as run } from 'node:child_process';\nrun(cmd + x);\n`,
+  });
+  const findings = byRule(result, 'repo/child-process-injection');
+  assert.deepEqual(
+    findings.map((finding) => finding.file).sort(),
+    ['src/bare.js', 'src/module.js', 'src/receiver.js', 'src/require.js', 'src/require.js', 'src/unknown.js'],
+  );
+});
+
+test('repo/child-process-injection keeps exec calls that may not be on a regex', async (t) => {
+  const head = `const child = require('child_process');\n`;
+  const cases = {
+    'parameter.js': 'const cp = /^a/;\nfunction run(cp, x) { cp.exec(cmd + x); }\n',
+    'arrow.js': 'const cp = /^a/;\nconst run = (x, cp) => cp.exec(cmd + x);\n',
+    'rest.js': 'const cp = /^a/;\nfunction run(...cp) { cp.exec(cmd + x); }\n',
+    'catch.js': 'const cp = /^a/;\ntry { a(); } catch (cp) { cp.exec(cmd + x); }\n',
+    'destructured.js': 'function a() { const cp = /^a/; }\nconst { cp } = tools;\ncp.exec(cmd + x);\n',
+    'other-scope.js': `const cp = require('child_process');\nfunction run(x) { cp.exec(cmd + x); }\nfunction parse(text) { const cp = /^a/; return cp.exec(text); }\n`,
+    'imported.js': `import * as cp from 'child_process';\nfunction a() { const cp = /^a/; }\ncp.exec(cmd + x);\n`,
+    'let.js': 'let cp = /^a/;\ncp = child;\ncp.exec(cmd + x);\n',
+    'after-call.js': `const cp = RegExp('a') && child;\ncp.exec(cmd + x);\n`,
+    'after-call-line.js': `const cp = RegExp('a')\n  || child;\ncp.exec(cmd + x);\n`,
+    'member-of-call.js': `const cp = new RegExp('a').tool;\ncp.exec(cmd + x);\n`,
+    'after-literal.js': 'const cp = /a/ && child;\ncp.exec(cmd + x);\n',
+    'private.js': 'const cp = /^a/;\nclass A { #cp = child; run(x) { this.#cp.exec(cmd + x); } }\n',
+    'property.js': 'const cp = /^a/;\ntool. cp.exec(cmd + x);\ntool\n  .cp\n  .exec(cmd + x);\n',
+    'division.js': 'const b = 1;\nconst r = a / b / cp.exec(cmd + x);\n',
+    'letters.js': 'const cp = /^a/;\nécp.exec(cmd + x);\n',
+  };
+  const result = await scanTree(t, Object.fromEntries(Object.entries(cases).map(([name, text]) => [name, head + text])));
+  const found = new Set(byRule(result, 'repo/child-process-injection').map((finding) => finding.file));
+  assert.deepEqual([...found].sort(), Object.keys(cases).sort());
+  assert.equal(byRule(result, 'repo/child-process-injection').filter((finding) => finding.file === 'property.js').length, 2);
+});
+
+test('repo/child-process-injection ignores more ways to use a regex', async (t) => {
+  const head = `const child = require('child_process');\n`;
+  const result = await scanTree(t, {
+    'slashes.js': `${head}const m = /a\\/b[/"]/g.exec(text + x);\n`,
+    'optional.js': `${head}const RE = /a/;\nconst m = RE?.exec(text + x);\n`,
+    'lines.js': `${head}const RE = /a/\nconst m = RE\n  .exec(text + x);\n`,
+    'nested-call.js': `${head}const RE = new RegExp(join('(', list(1)), 'g');\nRE.lastIndex = 0;\nconst m = RE.exec(text + x);\n`,
+    'argument.js': `${head}const RE = /a/;\ntext.replace(RE, 'b');\ntext.match(RE);\nconst m = RE.exec(text + x);\n`,
+    'twice.js': `${head}function a() { const re = /a/; return re.exec(text + x); }\nfunction b() { const re = /b/; return re.exec(text + x); }\n`,
+    'typed.ts': `${head}const RE: RegExp = /a/;\nconst m = RE.exec(text + x);\n`,
+  });
+  assert.deepEqual(byRule(result, 'repo/child-process-injection'), []);
 });
 
 test('repo/missing-security-policy warns when no policy exists', async (t) => {
@@ -439,6 +790,40 @@ test('repo/committed-dotenv accepts placeholders with short numbers and plain lo
   assert.equal(byRule(result, 'repo/committed-dotenv').length, 0);
 });
 
+test('repo/committed-dotenv ignores masked values and examples cut short after a key prefix', async (t) => {
+  const result = await scanTree(t, {
+    '.env.example': [
+      'API_KEY=sk-...',
+      'PASSWORD=*****',
+      'TOKEN=xxxxxxxx',
+      'UPPER=XXXXXXXX',
+      'PUBLISHABLE_KEY=sb_publishable_...',
+      'QUOTED_KEY="sk-..."',
+      'MASKED="**********"',
+      'COMMENTED=sk-... # example',
+    ].join('\n') + '\n',
+  });
+
+  assert.equal(byRule(result, 'repo/committed-dotenv').length, 0);
+});
+
+test('repo/committed-dotenv still reports near misses of masked and cut short values', async (t) => {
+  for (const value of [
+    'sk-abc123...',
+    'sk-...abc123',
+    'sb_publishable_...abcdef1234567890',
+    'sb_publishable_Q7mK2vP9xR4tB8nW3zL6aH5c',
+    'sb_publishable_xxxxK3m9pQ7rT2wZ8vB5nY1',
+    'xxxxxxxx9fK2mQ7rT4wZ8vB5',
+    '********mX4kP9qL2',
+    'XXXXXXXX9',
+    'hunter2...',
+  ]) {
+    const result = await scanTree(t, { '.env': `API_KEY=${value}\n` });
+    assert.equal(byRule(result, 'repo/committed-dotenv').length, 1, value);
+  }
+});
+
 test('repo/tls-reject-unauthorized-false flags NODE_TLS_REJECT_UNAUTHORIZED set to 0', async (t) => {
   for (const source of [
     "process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';\n",
@@ -537,6 +922,16 @@ test('repo/tls-reject-unauthorized-false ignores safe values, comparisons, terna
     ].join('\n') + '\n',
   });
   assert.equal(byRule(result, 'repo/tls-reject-unauthorized-false').length, 0);
+});
+
+test('repo/tls-reject-unauthorized-false ignores compile-only type tests', async (t) => {
+  const result = await scanTree(t, {
+    'src/client.test-d.ts': 'expectAssignable<Client>(new Client("", { connect: { rejectUnauthorized: false } }));\n',
+    'src/client.ts': 'const agent = { rejectUnauthorized: false };\n',
+  });
+  const findings = byRule(result, 'repo/tls-reject-unauthorized-false');
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].file, 'src/client.ts');
 });
 
 test('repo/tls-reject-unauthorized-false ignores types, prose in templates and longer expressions', async (t) => {
@@ -712,5 +1107,720 @@ test('repo/python-tempfile-mktemp stays fast on broken files', async (t) => {
     'imports.py': 'from tempfile import ('.repeat(20000),
   });
   assert.equal(byRule(result, 'repo/python-tempfile-mktemp').length, 0);
+  assert.ok(performance.now() - start < 5000);
+});
+
+const SSL_RULE = 'repo/python-ssl-unverified-context';
+
+test('repo/python-ssl-unverified-context flags calls and default context assignments', async (t) => {
+  const result = await scanTree(t, {
+    'module.py': [
+      'import ssl',
+      'ctx = ssl._create_unverified_context()',
+      'other = ssl . _create_unverified_context()',
+    ].join('\n') + '\n',
+    'alias.py': 'import os, ssl as tls\nctx = tls._create_unverified_context()\n',
+    'direct.py': 'from ssl import _create_unverified_context\nctx = _create_unverified_context()\n',
+    'renamed.py': 'from ssl import (\n    _create_unverified_context as unverified,\n)\nctx = unverified()\n',
+    'kept.py': [
+      'import ssl',
+      'try:',
+      '    _create_unverified_https_context = ssl._create_unverified_context',
+      'except AttributeError:',
+      '    pass',
+      'else:',
+      '    ssl._create_default_https_context = _create_unverified_https_context',
+    ].join('\n') + '\n',
+    'joined.py': [
+      'import ssl',
+      'ctx = ssl.\\',
+      '    _create_unverified_context()',
+      'ssl._create_default_https_context = \\',
+      '    ssl._create_unverified_context',
+      'ssl._create_default_https_context = (',
+      '    ssl._create_unverified_context)',
+      'unverified = (ssl._create_unverified_context)',
+      'other = unverified \\',
+      '    ()',
+    ].join('\r\n') + '\r\n',
+    'called.py': 'import ssl\nssl._create_default_https_context = ssl._create_unverified_context()\n',
+    'assign.py': 'import ssl\nssl._create_default_https_context = ssl._create_unverified_context\n',
+    'assign-direct.py': 'from ssl import _create_unverified_context\nssl._create_default_https_context = _create_unverified_context\n',
+    'assign-alias.py': 'import ssl as tls\ntls._create_default_https_context = tls._create_unverified_context\n',
+  });
+  const findings = byRule(result, SSL_RULE);
+  assert.deepEqual(findings.map((f) => [f.file, f.line, f.column]), [
+    ['alias.py', 2, 7],
+    ['assign-alias.py', 2, 1],
+    ['assign-direct.py', 2, 1],
+    ['assign.py', 2, 1],
+    ['called.py', 2, 37],
+    ['direct.py', 2, 7],
+    ['joined.py', 2, 7],
+    ['joined.py', 4, 1],
+    ['joined.py', 6, 1],
+    ['joined.py', 9, 9],
+    ['kept.py', 7, 5],
+    ['module.py', 2, 7],
+    ['module.py', 3, 9],
+    ['renamed.py', 4, 7],
+  ]);
+  assert.equal(findings[0].severity, 'error');
+  assert.equal(findings[0].cwe, 'CWE-295');
+  assert.match(findings[0].message, /certificate verification/);
+});
+
+test('repo/python-ssl-unverified-context ignores clean inputs and near misses', async (t) => {
+  const result = await scanTree(t, {
+    'safe.py': [
+      'import ssl',
+      'context = ssl.create_default_context()',
+      'ssl._create_default_https_context = ssl.create_default_context',
+      'ssl._create_default_https_context == ssl._create_unverified_context',
+      'ssl._create_default_https_context = helper',
+      'ssl._create_default_https_context += ssl._create_unverified_context',
+    ].join('\n') + '\n',
+    'text.py': [
+      'import ssl',
+      '# ssl._create_unverified_context()',
+      'DOC = """from ssl import _create_unverified_context"""',
+      "MSG = 'ssl._create_unverified_context()'",
+      'ssl._create_default_https_context = None',
+    ].join('\n') + '\n',
+    'kept.py': 'import ssl\nmake = ssl.create_default_context\nssl._create_default_https_context = make\nmake()\n',
+    'other.py': 'import other\nother._create_unverified_context()\n',
+    'unimported.py': 'ssl._create_unverified_context()\nssl._create_default_https_context = ssl._create_unverified_context\n',
+    'imported-other.py': 'from helpers import _create_unverified_context\n_create_unverified_context()\n',
+    'relative.py': 'from .ssl import _create_unverified_context\n_create_unverified_context()\n',
+    'wrong-alias.py': 'import ssl as tls\nssl._create_unverified_context()\nssl._create_default_https_context = ssl._create_unverified_context\n',
+    'defined.py': 'from ssl import _create_unverified_context\n\nclass Contexts:\n    def _create_unverified_context(self):\n        pass\n',
+    'other.txt': 'import ssl\nssl._create_unverified_context()\n',
+  });
+  assert.deepEqual(byRule(result, SSL_RULE), []);
+});
+
+const FLASK_RULE = 'repo/python-flask-debug-true';
+
+test('repo/python-flask-debug-true flags run on an app made with Flask', async (t) => {
+  const result = await scanTree(t, {
+    'alias.py': 'import os, flask as f\napp = f.Flask(__name__)\napp.run(debug=True)\n',
+    'annotated.py': 'from flask import Flask as F\napp: F = F(__name__)\napp . run(debug = True)\n',
+    'attribute.py': 'import flask\nclass Server:\n    def start(self):\n        self.app = flask.Flask("a")\n        self.app.run(debug=True)\n',
+    'chained.py': 'from flask import *\napplication = app = Flask(__name__)\napplication.run(debug=True); app.run(debug=True)\n',
+    'direct.py': 'from flask import Flask\nFlask(name("a")).run(debug=True)\n',
+    'late.py': 'def main():\n    app.run(debug=True)\nfrom flask import Flask\napp = Flask(__name__)\n',
+    'long.py': 'from flask import (\r\n    Flask,\r\n)\r\napp = Flask(\r\n    __name__,\r\n)\r\napp.run(\r\n    port=port(),\r\n    debug=True,\r\n)\r\n',
+    'main.py': 'from flask import Flask\napp = Flask(__name__)\nif __name__ == "__main__":\n    app.run(host="0.0.0.0", debug=True)\n',
+    'walrus.py': 'from flask import Flask\nif (app := Flask(__name__)):\n    app.run(debug=True)\n',
+  });
+  const findings = byRule(result, FLASK_RULE);
+  assert.deepEqual(findings.map((f) => [f.file, f.line, f.column]), [
+    ['alias.py', 3, 1],
+    ['annotated.py', 3, 1],
+    ['attribute.py', 5, 9],
+    ['chained.py', 3, 1],
+    ['chained.py', 3, 30],
+    ['direct.py', 2, 1],
+    ['late.py', 2, 5],
+    ['long.py', 7, 1],
+    ['main.py', 4, 5],
+    ['walrus.py', 3, 5],
+  ]);
+  assert.equal(findings[0].severity, 'warning');
+  assert.equal(findings[0].cwe, 'CWE-489');
+  assert.match(findings[0].message, /debug=True/);
+});
+
+test('repo/python-flask-debug-true leaves safe calls, other run functions and text clean', async (t) => {
+  const result = await scanTree(t, {
+    'safe.py': [
+      'import asyncio, os',
+      'from flask import Flask, jsonify',
+      'app = Flask(__name__)',
+      'app.run()',
+      'app.run(debug=False)',
+      "app.run(host='127.0.0.1', port=5000)",
+      "app.run(debug=os.environ.get('DEBUG') == '1')",
+      'app.run(debug=TrueValue, use_debug=True)',
+      'app.run(port=pick(debug=True))',
+      'app.runner(debug=True)',
+      'app.cli.run(debug=True)',
+      'asyncio.run(main(), debug=True)',
+      'tool.run(debug=True)',
+      'reply = jsonify(a)',
+      'reply.run(debug=True)',
+      'make(worker=Flask(__name__))',
+      'worker.run(debug=True)',
+      'same = other == Flask(__name__)',
+      'same.run(debug=True)',
+      'Flask(__name__).test_client().run(debug=True)',
+      'run(debug=True)',
+      '# app.run(debug=True)',
+      'DOC = """app.run(debug=True)"""',
+      "app.run(host='debug=True')",
+      'def run(self, debug=True):',
+      '    pass',
+    ].join('\n'),
+    'other.py': 'from tools import Flask\napp = Flask(__name__)\napp.run(debug=True)\n',
+    'similar.py': 'from flask_like import Flask\nimport flaskish\napp = Flask()\napp.run(debug=True)\n',
+    'text.py': '# from flask import Flask\nDOC = "import flask"\napp = Flask(__name__)\napp.run(debug=True)\n',
+  });
+  assert.deepEqual(byRule(result, FLASK_RULE), []);
+});
+
+test('repo/python-flask-debug-true caps findings and stays fast on broken files', async (t) => {
+  const start = performance.now();
+  const head = 'from flask import Flask\napp = Flask(__name__)\n';
+  const result = await scanTree(t, {
+    'many.py': `${head}${'app.run(debug=True)\n'.repeat(60)}`,
+    'open.py': `${head}${'app.run('.repeat(60000)}`,
+    'apps.py': `${head}${'a=Flask('.repeat(60000)}`,
+    'name.py': `${head}${'a'.repeat(400000)}`,
+    'spaces.py': `${head}${`a${' '.repeat(2000)}`.repeat(200)}`,
+    'dots.py': `${head}${'a. '.repeat(100000)}`,
+    'chain.py': `${head}Flask()${' '.repeat(200000)}${'.run('.repeat(40000)}`,
+  });
+  assert.equal(byRule(result, FLASK_RULE).length, 50);
+  assert.ok(performance.now() - start < 5000);
+});
+
+const HASHLIB_RULE = 'repo/python-hashlib-weak-hash';
+
+test('repo/python-hashlib-weak-hash flags weak hashes through the module and imported names', async (t) => {
+  const result = await scanTree(t, {
+    'alias.py': 'import os, hashlib as hl\ndigest = hl.sha1(data)\n',
+    'direct.py': [
+      'from hashlib import md5, sha1 as weak, new as make_hash',
+      'a = md5(data)',
+      'b = weak(data)',
+      'c = make_hash("md5", data)',
+    ].join('\n') + '\n',
+    'module.py': [
+      'import hashlib',
+      'a = hashlib.md5(data)',
+      'b = hashlib.sha1(data)',
+      'c = hashlib.new("md5", data)',
+      "d = hashlib.new('sha1')",
+      'e = hashlib.md5(data, usedforsecurity=True)',
+      'f = hashlib . md5(data)',
+      'g = hashlib.md5(b"usedforsecurity=False")',
+      'h = hashlib.md5(build(usedforsecurity=False))',
+      'i = hashlib.new(name="sha1", data=data)',
+      'j = hashlib.new(data=data, name="MD5")',
+      'k = hashlib.new("SHA-1", data)',
+      'l = hashlib.new(  # legacy, "sha256"',
+      '    "md5",',
+      '    data)',
+    ].join('\n') + '\n',
+    'star.py': 'from hashlib import *\na = md5(data)\nb = new("sha1")\n',
+  });
+  const findings = byRule(result, HASHLIB_RULE);
+  assert.deepEqual(
+    findings.map((f) => [f.file, f.line, f.column]),
+    [
+      ['alias.py', 2, 10],
+      ['direct.py', 2, 5],
+      ['direct.py', 3, 5],
+      ['direct.py', 4, 5],
+      ['module.py', 2, 5],
+      ['module.py', 3, 5],
+      ['module.py', 4, 5],
+      ['module.py', 5, 5],
+      ['module.py', 6, 5],
+      ['module.py', 7, 5],
+      ['module.py', 8, 5],
+      ['module.py', 9, 5],
+      ['module.py', 10, 5],
+      ['module.py', 11, 5],
+      ['module.py', 12, 5],
+      ['module.py', 13, 5],
+      ['star.py', 2, 5],
+      ['star.py', 3, 5],
+    ]
+  );
+  assert.equal(findings[0].severity, 'warning');
+  assert.equal(findings[0].cwe, 'CWE-328');
+  assert.match(findings[0].message, /hashlib\.sha1/);
+  assert.match(findings[6].message, /hashlib\.new\("md5"\)/);
+});
+
+test('repo/python-hashlib-weak-hash ignores strong hashes, checksums, comments and strings', async (t) => {
+  const result = await scanTree(t, {
+    'safe.py': [
+      'import hashlib',
+      'from hashlib import sha256',
+      'a = hashlib.sha256(data)',
+      'b = hashlib.blake2b(data)',
+      'c = hashlib.md5(data, usedforsecurity=False)',
+      'd = hashlib.sha1(data, usedforsecurity = False)',
+      'e = hashlib.new("sha256", data)',
+      'f = hashlib.new("md5", data, usedforsecurity=False)',
+      'g = hashlib.new(algorithm, data)',
+      'h = sha256(data)',
+      'i = hashlib.new("sha512", b"md5")',
+      'j = hashlib.md5(',
+      '    data,',
+      '    usedforsecurity=False,',
+      ')',
+    ].join('\n') + '\n',
+    'text.py': [
+      '# hashlib.md5(data) is weak',
+      'DOC = """hashlib.sha1(data)"""',
+      "MSG = 'from hashlib import md5'",
+      'md5(data)',
+    ].join('\n') + '\n',
+    'other.py': 'from helpers import md5, new\nmd5(data)\nnew("md5")\n',
+    'method.py': 'import hashlib\nself.hashlib.md5(data)\ntool.md5(data)\nname = hashlib.md5\n',
+    'defined.py': 'from hashlib import md5\n\nclass Hashes:\n    def md5(self):\n        pass\n',
+  });
+  assert.equal(byRule(result, HASHLIB_RULE).length, 0);
+});
+
+test('repo/python-hashlib-weak-hash caps findings and stays fast on broken files', async (t) => {
+  const many = await scanTree(t, {
+    'many.py': `import hashlib\n${'hashlib.md5(data)\n'.repeat(60)}`,
+  });
+  assert.equal(byRule(many, HASHLIB_RULE).length, 50);
+
+  const start = performance.now();
+  const broken = await scanTree(t, {
+    'open.py': 'hashlib.md5('.repeat(60000),
+    'imports.py': 'from hashlib import ('.repeat(20000),
+  });
+  assert.ok(byRule(broken, HASHLIB_RULE).length <= 50);
+  assert.ok(performance.now() - start < 5000);
+});
+
+const MARSHAL_RULE = 'repo/python-marshal-loads';
+
+test('repo/python-marshal-loads flags imported module and direct calls', async (t) => {
+  const result = await scanTree(t, {
+    'module.py': 'import marshal\nmarshal.loads(raw)\nif True:\n  marshal.load(stream)\n',
+    'alias.py': 'import json, marshal as m\nm.loads(raw)\n',
+    'direct.py': 'from marshal import (\n  load, loads as decode,\n)\nload(stream)\ndecode(raw)\n',
+    'star.py': 'from marshal import *\nloads(raw)\n',
+    'gate.py': 'from marshal import dumps\nmarshal.loads(raw)\n',
+  });
+  const findings = byRule(result, MARSHAL_RULE);
+  assert.equal(findings.length, 7);
+  const moduleFindings = findings.filter((finding) => finding.file === 'module.py');
+  assert.deepEqual(moduleFindings.map(({ line, column }) => [line, column]), [[2, 1], [4, 3]]);
+  assert.match(findings[0].message, /untrusted/);
+});
+
+test('repo/python-marshal-loads ignores clean inputs and near misses', async (t) => {
+  const result = await scanTree(t, {
+    'clean.py': [
+      'import marshal', 'import json', 'json.loads(data)', 'marshal.dumps(obj)',
+      'obj.load(stream)', 'obj.loads(raw)', 'wrapper.marshal.loads(raw)',
+      '# marshal.loads(raw)', 'example = "marshal.loads(raw)"',
+      'doc = """marshal.load(stream)"""', 'def loads(raw): pass', 'loads(raw)',
+    ].join('\n'),
+    'unimported.py': 'marshal.loads(raw)\n',
+    'text.py': '# import marshal\nexample = "import marshal"\nmarshal.loads(raw)\n',
+    'other.py': 'from json import loads\nloads(raw)\n',
+    'relative.py': 'from .marshal import loads\nloads(raw)\n',
+    'alias.py': 'import marshal as m\nmarshal.loads(raw)\n',
+    'other.txt': 'import marshal\nmarshal.loads(raw)\n',
+  });
+  assert.equal(byRule(result, MARSHAL_RULE).length, 0);
+});
+
+const SHELVE_RULE = 'repo/python-shelve-open';
+
+test('repo/python-shelve-open flags imported module and direct calls', async (t) => {
+  const result = await scanTree(t, {
+    'module.py': 'import shelve\ndb = shelve.open(path)\nwith shelve.open("cache", flag="r") as cache:\n  pass\n',
+    'alias.py': 'import json, shelve as s\ns.open(path)\n',
+    'direct.py': 'from shelve import open\nopen(path)\n',
+    'renamed.py': 'from shelve import (\n  open as open_shelf,\n)\nopen_shelf(path)\n',
+    'star.py': 'from shelve import *\nopen(path)\n',
+  });
+  const findings = byRule(result, SHELVE_RULE);
+  assert.equal(findings.length, 6);
+  const moduleFindings = findings.filter((finding) => finding.file === 'module.py');
+  assert.deepEqual(moduleFindings.map(({ line, column }) => [line, column]), [[2, 6], [3, 6]]);
+  assert.equal(findings[0].severity, 'warning');
+  assert.match(findings[0].message, /pickle/);
+});
+
+test('repo/python-shelve-open ignores clean inputs and near misses', async (t) => {
+  const result = await scanTree(t, {
+    'clean.py': [
+      'import shelve', 'import gzip', 'open("data.txt")', 'gzip.open(path)', 'path.open()',
+      'self.shelve.open(path)', 'shelve.Shelf({})', '# shelve.open(path)',
+      'example = "shelve.open(path)"', 'doc = """shelve.open(path)"""',
+    ].join('\n'),
+    'local.py': 'def open(path): pass\nopen("data.txt")\n',
+    'unimported.py': 'shelve.open(path)\n',
+    'other.py': 'from gzip import open\nopen(path)\n',
+    'relative.py': 'from .shelve import open\nopen(path)\n',
+    'alias.py': 'import shelve as s\nshelve.open(path)\n',
+    'other.txt': 'import shelve\nshelve.open(path)\n',
+  });
+  assert.equal(byRule(result, SHELVE_RULE).length, 0);
+});
+
+test('repo/python-shelve-open caps findings and handles unfinished calls', async (t) => {
+  const result = await scanTree(t, {
+    'many.py': 'import shelve\n' + 'shelve.open(path)\n'.repeat(1100),
+    'broken.py': 'import shelve\nshelve.open(\n',
+  });
+  const findings = byRule(result, SHELVE_RULE);
+  assert.equal(findings.filter((finding) => finding.file === 'many.py').length, 50);
+  assert.equal(findings.filter((finding) => finding.file === 'broken.py').length, 1);
+});
+
+test('repo/python-marshal-loads caps findings and handles unfinished calls', async (t) => {
+  const result = await scanTree(t, {
+    'many.py': 'import marshal\n' + 'marshal.loads(raw)\n'.repeat(1100),
+    'broken.py': 'import marshal\nmarshal.load(\n',
+  });
+  const findings = byRule(result, MARSHAL_RULE);
+  assert.equal(findings.filter((finding) => finding.file === 'many.py').length, 50);
+  assert.equal(findings.filter((finding) => finding.file === 'broken.py').length, 1);
+});
+
+test('repo/dangerous-html-sink reports every form of assignment', async (t) => {
+  const lines = [
+    'node.innerHTML += value;',
+    'node.outerHTML+=value;',
+    'node.innerHTML ??= value;',
+    'node.innerHTML ||= value;',
+    'node.innerHTML &&= value;',
+    'node.innerHTML += "<b>" + value;',
+    'if (node.innerHTML == other) node.innerHTML += value;',
+  ];
+  const quiet = ['node.innerHTML += "<br>";', 'node.innerHTML ??= null;', 'const sum = node.innerHTML + value;', 'if (node.innerHTML || value) {}'];
+  const markup = '<script>\nnode.innerHTML += value;\n</script>\n';
+  const result = await scanTree(t, { 'src/app.js': [...lines, ...quiet].join('\n') + '\n', 'index.html': markup });
+  const findings = byRule(result, 'repo/dangerous-html-sink');
+  assert.deepEqual(findings.filter((finding) => finding.file === 'src/app.js').map((finding) => finding.line), [1, 2, 3, 4, 5, 6, 7]);
+  assert.deepEqual(findings.filter((finding) => finding.file === 'index.html').map((finding) => finding.line), [2]);
+});
+
+test('repo/dangerous-html-sink ignores a comparison with innerHTML', async (t) => {
+  const result = await scanTree(t, {
+    'src/app.js': [
+      'if (node.innerHTML == "") {}',
+      'if (node.innerHTML === saved) {}',
+      'const same = node.outerHTML == other;',
+      'if (node.innerHTML != value) {}',
+      'node.innerHTML = saved;',
+    ].join('\n') + '\n',
+  });
+  assert.deepEqual(byRule(result, 'repo/dangerous-html-sink').map((finding) => finding.line), [5]);
+});
+
+test('repo/hardcoded-token reports encrypted and PGP private key blocks', async (t) => {
+  for (const kind of ['ENCRYPTED PRIVATE KEY', 'PGP PRIVATE KEY BLOCK']) {
+    const result = await scanTree(t, {
+      'key.txt': `-----BEGIN ${kind}-----\n${PEM_BODY}\n-----END ${kind}-----\n`,
+      'docs.md': `The file must start with \`-----BEGIN ${kind}-----\`.\n`,
+      'public.txt': `-----BEGIN PGP PUBLIC KEY BLOCK-----\n${PEM_BODY}\n-----END PGP PUBLIC KEY BLOCK-----\n`,
+    });
+    assert.deepEqual(byRule(result, 'repo/hardcoded-token').map((finding) => finding.file), ['key.txt'], kind);
+  }
+});
+
+test('repo/committed-dotenv reads lines that end with a lone carriage return', async (t) => {
+  const result = await scanTree(t, {
+    'a/.env': 'DEBUG=true\rAPI_KEY=synthetic-secret-123\r',
+    'b/.env': 'DEBUG=true\n\rAPI_KEY=synthetic-secret-123\n',
+    'c/.env': 'DEBUG=true\r# API_KEY=synthetic-secret-123\r',
+  });
+  assert.deepEqual(
+    byRule(result, 'repo/committed-dotenv').map(({ file, line, column }) => [file, line, column]),
+    [['a/.env', 1, 12], ['b/.env', 2, 2]],
+  );
+});
+
+const XML_RULE = 'repo/python-xml-etree-unsafe';
+
+test('repo/python-xml-etree-unsafe flags calls that read XML', async (t) => {
+  const result = await scanTree(t, {
+    'et.py': [
+      'import xml.etree.ElementTree',
+      'import xml.etree.ElementTree as ET',
+      'from xml.etree import ElementTree, ElementTree as tree',
+      'from xml.etree.ElementTree import (',
+      '    parse,',
+      '    fromstring as read,',
+      ')',
+      'a = xml.etree.ElementTree.parse(path)',
+      'b = ET.iterparse(path)',
+      'c = ElementTree.XML(body)',
+      'd = tree . fromstringlist(parts)',
+      'e = parse("upload.xml")',
+      'f = read(body)',
+      'g = ET.fromstring(f"<a>{name}</a>")',
+      'h = ET.fromstring("<a>" + name + "</a>")',
+    ].join('\n') + '\n',
+    'dom.py': 'from xml.dom import minidom as md, pulldom\nmd.parseString(body)\npulldom.parse(path)\n',
+    'sax.py': 'import xml.sax, os\nxml.sax.parse(path, handler)\nreader = xml.sax.make_parser()\n',
+    'expat.py': 'from xml.parsers.expat import *\np = ParserCreate()\n',
+    'late.py': 'def load(body):\n    from xml import etree\n    return etree.ElementTree.fromstring(body)\n',
+  });
+
+  const findings = byRule(result, XML_RULE);
+  assert.deepEqual(
+    findings.map((f) => [f.file, f.line, f.column]),
+    [
+      ['dom.py', 2, 1], ['dom.py', 3, 1],
+      ['et.py', 8, 5], ['et.py', 9, 5], ['et.py', 10, 5], ['et.py', 11, 5],
+      ['et.py', 12, 5], ['et.py', 13, 5], ['et.py', 14, 5], ['et.py', 15, 5],
+      ['expat.py', 2, 5],
+      ['late.py', 3, 12],
+      ['sax.py', 2, 1], ['sax.py', 3, 10],
+    ],
+  );
+  assert.equal(findings[0].severity, 'warning');
+  assert.equal(findings[0].cwe, 'CWE-776');
+  assert.match(findings[0].message, /^xml\.dom\.minidom\.parseString .*defusedxml/);
+});
+
+test('repo/python-xml-etree-unsafe keeps safe uses of the same modules clean', async (t) => {
+  const result = await scanTree(t, {
+    'write.py': 'import xml.etree.ElementTree as ET\nroot = ET.Element("a")\nET.tostring(root)\nET.ElementTree(root).write("a.xml")\n',
+    'fixed.py': [
+      'import xml.etree.ElementTree as ET',
+      'ET.fromstring("<a/>")',
+      'ET.fromstring(',
+      "    b'<a/>',",
+      ')',
+      'ET.XML(r"" "" "<a>\n</a>" "" "")'.replaceAll('" "', '"'),
+    ].join('\n') + '\n',
+    'fallback.py': 'try:\n    import defusedxml.ElementTree as ET\nexcept ImportError:\n    import xml.etree.ElementTree as ET\nET.parse(path)\n',
+    'defused.py': 'import defusedxml\nimport xml.etree.ElementTree as ET\ndefusedxml.defuse_stdlib()\nET.parse(path)\n',
+    'other.py': 'import xml.etree.ElementTree\nfrom lxml import etree as ET\nET.parse(path)\nself.xml.etree.ElementTree.parse(path)\nparse(path)\n',
+    'relative.py': 'from .xml.etree import ElementTree\nElementTree.parse(path)\n',
+  });
+  assert.deepEqual(byRule(result, XML_RULE), []);
+});
+
+test('repo/python-xml-etree-unsafe ignores defusedxml and non-code mentions', async (t) => {
+  const result = await scanTree(t, {
+    'safe.py': [
+      'import defusedxml.ElementTree as ET',
+      'from defusedxml import minidom',
+      'from defusedxml import pulldom',
+      'from defusedxml.sax import make_parser',
+      'from defusedxml.expatreader import create_parser',
+      'import xml.etree.ElementPath',
+      'from xml.dom import Node',
+      'from xml.parsers import expat_errors',
+      'ET.parse(path)',
+      'minidom.parseString(body)',
+      'pulldom.parse(path)',
+      'make_parser()',
+    ].join('\n') + '\n',
+    'text.py': [
+      'import xml.etree.ElementTree as ET',
+      '# ET.parse(path)',
+      'DOC = """',
+      'ET.parse(path)',
+      '"""',
+      "MSG = 'ET.parse(path)'",
+    ].join('\n') + '\n',
+    'other.txt': 'from xml.sax import parse\nparse(path)\n',
+  });
+
+  assert.equal(byRule(result, XML_RULE).length, 0);
+});
+
+const VERIFY_RULE = 'repo/python-verify-false';
+
+test('repo/python-verify-false flags every listed requests and httpx call', async (t) => {
+  const calls = [
+    ...['get', 'post', 'put', 'delete', 'patch', 'head', 'options', 'request'].map((fn) => `requests.${fn}`),
+    ...['get', 'post', 'Client', 'AsyncClient'].map((fn) => `httpx.${fn}`),
+  ];
+  const result = await scanTree(t, {
+    'app.py': `import requests, httpx\n${calls.map((call) => `x = ${call}(url, verify=False)\n`).join('')}`,
+  });
+  const findings = byRule(result, VERIFY_RULE);
+  assert.deepEqual(findings.map((f) => [f.line, f.column]), calls.map((_, index) => [index + 2, 5]));
+  findings.forEach((finding, index) => assert.ok(finding.message.startsWith(`${calls[index]} `)));
+  assert.equal(findings[0].severity, 'error');
+  assert.equal(findings[0].cwe, 'CWE-295');
+});
+
+test('repo/python-verify-false reads imported names, long calls and CRLF', async (t) => {
+  const source = [
+    'from requests import (', '    get,', '    post as send,', ')',
+    'import httpx as h, requests as r',
+    'get(url, verify=False)',
+    'send(url, json={"a": (1, 2)}, verify = False)',
+    'r.put(', '    url,', '    headers=headers(token),', '    verify=False,', ')',
+    'with h.Client(verify=False) as client:', '    pass',
+    'requests.get(url, verify=False, data=requests.post(url, verify=False))',
+  ];
+  for (const newline of ['\n', '\r\n']) {
+    const found = byRule(await scanTree(t, { 'app.py': source.join(newline) }), VERIFY_RULE);
+    assert.deepEqual(found.map((f) => [f.line, f.column]), [[6, 1], [7, 1], [8, 1], [13, 6], [15, 1], [15, 38]]);
+    assert.match(found[1].message, /^requests\.post /);
+    assert.match(found[3].message, /^httpx\.Client /);
+  }
+});
+
+test('repo/python-verify-false leaves checked, unrelated and quoted calls clean', async (t) => {
+  const result = await scanTree(t, {
+    'clean.py': [
+      'import requests, httpx',
+      'requests.get(url)',
+      'requests.get(url, verify=True)',
+      "requests.get(url, verify='/etc/ssl/certs/ca.pem')",
+      'requests.get(url, params=build(verify=False))',
+      'requests.get(url, no_verify=False)',
+      'requests.get(url, verify=FalseValue)',
+      'requests.get(url, verify=False or True)',
+      'requests.get(url, verify=False == enabled)',
+      'requests.get(url, verify=False if testing else True)',
+      'requests.get(url, hooks={"response": lambda response, verify=False, **kw: response})',
+      'requests.get(url, hooks=lambda response, verify=False, **kw: response)',
+      'requests.codes(verify=False)',
+      'httpx.post(url, json={"verify": False})',
+      'jwt.decode(token, verify=False)',
+      'self.requests.get(url, verify=False)',
+      '# requests.get(url, verify=False)',
+      'DOC = """requests.get(url, verify=False)"""',
+      "requests.get(url, headers={'x': 'verify=False'})",
+      'def get(url, verify=False):',
+      '    pass',
+    ].join('\n'),
+    'other.py': 'from cache import get\nget(url, verify=False)\n',
+    'crossed.py': 'from requests import Client\nfrom httpx import put\nClient(verify=False)\nput(url, verify=False)\n',
+    'notes.txt': 'requests.get(url, verify=False)\n',
+  });
+  assert.deepEqual(byRule(result, VERIFY_RULE), []);
+});
+
+test('repo/python-verify-false caps findings and stays fast on open calls', async (t) => {
+  const start = performance.now();
+  const result = await scanTree(t, {
+    'many.py': 'requests.get(url, verify=False)\n'.repeat(60),
+    'open.py': 'requests.get('.repeat(60000),
+  });
+  assert.equal(byRule(result, VERIFY_RULE).length, 50);
+  assert.ok(performance.now() - start < 5000);
+});
+
+test('repo/python-verify-false finds a literal keyword beside nested expressions', async (t) => {
+  const result = await scanTree(t, {
+    'app.py': [
+      'requests.get(url, hooks=lambda response, verify=True: response, verify=False)',
+      'requests.get(url, hooks={"response": lambda response, verify=True: response},',
+      '             verify = False  # a comment before the closing delimiter',
+      ')',
+      'requests.get(url, hooks=[requests.get(url, verify=False)])',
+    ].join('\n'),
+  });
+  assert.deepEqual(byRule(result, VERIFY_RULE).map(({ line, column }) => [line, column]), [[1, 1], [2, 1], [5, 26]]);
+});
+
+test('continued strings in CRLF files keep examples out of executable code', async (t) => {
+  const result = await scanTree(t, {
+    'docs.js': ['const help = "Avoid \\', 'eval(input)";', 'eval(input);', ''].join('\r\n'),
+    'docs.py': ['help_text = "Avoid \\', 'subprocess.run(cmd, shell=True)"', 'subprocess.run(cmd, shell=True)', ''].join('\r\n'),
+  });
+  const lines = (rule) => byRule(result, rule).map((hit) => hit.line);
+  assert.deepEqual({
+    js: lines('repo/dangerous-eval'),
+    python: lines('repo/python-subprocess-shell-true'),
+  }, { js: [3], python: [3] });
+});
+
+test('a regex returned by an arrow function is not a call', async (t) => {
+  const result = await scanTree(t, {
+    'checks.js': [
+      'const isEval = word => /^eval(?:uate)?$/i.test(word);',
+      'const evaluate = input => eval(input);',
+      'const ratio = total / eval(input) / count;',
+    ].join('\n'),
+  });
+  assert.deepEqual(byRule(result, 'repo/dangerous-eval').map((hit) => hit.line), [2, 3]);
+});
+
+test('repo/python-subprocess-shell-true reads past a nested f-string', async (t) => {
+  const lines = ['f"echo {x.split("[")[0]}"', 'f"echo {x.strip("}")}"', 'f"echo {d["lambda"]}"'].map((command) => `subprocess.run(${command}, shell=True)`);
+  const result = await scanTree(t, { 'run.py': ['import subprocess', ...lines].join('\n') });
+  assert.deepEqual(byRule(result, 'repo/python-subprocess-shell-true').map((hit) => hit.line), [2, 3, 4]);
+});
+
+test('repo/python-subprocess-shell-true still reports a conditional shell=True', async (t) => {
+  const result = await scanTree(t, {
+    'run.py': [
+      'import os, subprocess',
+      "subprocess.run(cmd, shell=True if os.name == 'nt' else False)",
+      'subprocess.run(cmd, shell=True or fallback)',
+      'subprocess.run(cmd, shell=False)',
+    ].join('\n'),
+  });
+  assert.deepEqual(byRule(result, 'repo/python-subprocess-shell-true').map((hit) => hit.line), [2, 3]);
+});
+
+test('repo/dangerous-html-sink skips a comparison of dangerouslySetInnerHTML, and nothing that hands it on', async (t) => {
+  const reported = async (lines) => {
+    const result = await scanTree(t, { 'a.tsx': `${lines.join('\n')}\n// end\n` });
+    return byRule(result, 'repo/dangerous-html-sink').map(({ line }) => lines[line - 1]);
+  };
+  assert.deepEqual(await reported([
+    'if (props.dangerouslySetInnerHTML != null) warn();',
+    'if (props?.dangerouslySetInnerHTML === saved) warn();',
+    'if (rest.dangerouslySetInnerHTML) warn();',
+    'if (!rest.dangerouslySetInnerHTML?.__html) warn();',
+    "const has = typeof props.dangerouslySetInnerHTML === 'object' && props.dangerouslySetInnerHTML.__html != null;",
+    "const has = ('object' === typeof props.dangerouslySetInnerHTML && null !== props.dangerouslySetInnerHTML && null != props.dangerouslySetInnerHTML.__html);",
+    'const f = (p) => p.dangerouslySetInnerHTML == null && done();',
+    'const n = null==p?.dangerouslySetInnerHTML?.__html?1:2;',
+  ]), []);
+  const kept = [
+    'const a = <div dangerouslySetInnerHTML={{ __html: html }} />;',
+    'const a = <div dangerouslySetInnerHTML={props.children} />;',
+    "const a = h('div', { dangerouslySetInnerHTML: { __html: html } });",
+    "const a = h('div', { dangerouslySetInnerHTML });",
+    'const a = <div {...dangerouslySetInnerHTML} />;',
+    'const has = {...dangerouslySetInnerHTML == null};',
+    'props.dangerouslySetInnerHTML = { __html: html };',
+    'props.dangerouslySetInnerHTML ??= { __html: html };',
+    'props . dangerouslySetInnerHTML = { __html: html };',
+    'props.dangerouslySetInnerHTML.__html = html;',
+    "props.dangerouslySetInnerHTML['__html'] += html;",
+    'props.dangerouslySetInnerHTML! = value;',
+    'props.dangerouslySetInnerHTML!.__html = html;',
+    '(props.dangerouslySetInnerHTML as any).__html = html;',
+    'Object.assign(props.dangerouslySetInnerHTML, { __html: html });',
+    '[props.dangerouslySetInnerHTML.__html] = [html];',
+    '({ h: props.dangerouslySetInnerHTML } = JSON.parse(html));',
+    "props.dangerouslySetInnerHTML![ 'x' ] = html;",
+    'props.dangerouslySetInnerHTML[keys[0]] = html;',
+    'for (props.dangerouslySetInnerHTML.__html of list) {}',
+    'for (props.dangerouslySetInnerHTML in list) {}',
+    '(props.dangerouslySetInnerHTML) = { __html: html };',
+    'props.dangerouslySetInnerHTML.__html++;',
+    "document.body.insertAdjacentHTML('beforeend', props.dangerouslySetInnerHTML.__html);",
+    // Only looked at in part, or kept under another name.
+    'const html = props.dangerouslySetInnerHTML.__html;',
+    'if (add(props.dangerouslySetInnerHTML)) warn();',
+    'if (props.dangerouslySetInnerHTML && add(node)) warn();',
+    'if (null != props.dangerouslySetInnerHTML.set(html)) warn();',
+    'if (null != props.dangerouslySetInnerHTML?.set(html)) warn();',
+    'if (last >= props.dangerouslySetInnerHTML) warn();',
+    'const h = x===a?p.dangerouslySetInnerHTML:null;',
+    'return null!=p?p.dangerouslySetInnerHTML:null;',
+    'const h = x===a?p?.dangerouslySetInnerHTML:null;',
+    "document.body.insertAdjacentHTML('beforeend', t===1?p.dangerouslySetInnerHTML.__html:'');",
+    "res.send(t!==void_?p.dangerouslySetInnerHTML.__html:'');",
+    'render(a==b??p.dangerouslySetInnerHTML);',
+    'chain.if(p.dangerouslySetInnerHTML);',
+    '$if(p.dangerouslySetInnerHTML);',
+  ];
+  assert.deepEqual(await reported(kept), kept);
+});
+
+test('repo/dangerous-html-sink stays linear on a text with many uses of dangerouslySetInnerHTML', async (t) => {
+  const units = ['?.dangerouslySetInnerHTML', 'a?p.dangerouslySetInnerHTML:', `== ${' '.repeat(80)}p.dangerouslySetInnerHTML`, `if(${'!'.repeat(80)}p.dangerouslySetInnerHTML `];
+  const start = performance.now();
+  await scanTree(t, Object.fromEntries(units.map((unit, index) => [`${index}.js`, unit.repeat(500_000 / unit.length)])));
   assert.ok(performance.now() - start < 5000);
 });

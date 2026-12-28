@@ -5,6 +5,7 @@
  * directly at the offending value.
  */
 
+import path from 'node:path';
 import { defineRule } from '../rule-api.mjs';
 import {
   JsonDocumentError,
@@ -13,7 +14,7 @@ import {
   parseJsonDocument,
   stringValue,
 } from '../json-pos.mjs';
-import { reportFindingLimit, safeEvidenceLabel } from './helpers.mjs';
+import { positionAt, reportFindingLimit, safeEvidenceLabel, splitAnyLines } from './helpers.mjs';
 
 const DOCS = 'docs/rules.md#';
 const LIFECYCLE_SCRIPTS = new Set(['preinstall', 'install', 'postinstall']);
@@ -137,6 +138,35 @@ function classifyUnpinnedSource(spec) {
   return null;
 }
 
+// The addresses that npm surely gives to git. Behind any other https address is an
+// archive, whose "#..." is no commit, and "git@" with any other host is a folder. The
+// name of an owner has no dot, so "../lib" is none.
+const GIT_ADDRESSES = [
+  /^(?:git\+https|git\+ssh|ssh):\/\/[\w@.:-]+\/[^\s\\]+$/i,
+  /^(?:git@(?:github\.com|gitlab\.com|bitbucket\.org):|https:\/\/(?:github\.com|gitlab\.com|bitbucket\.org)\/)[\w-]+\/[\w.-]+$/i,
+  /^(?:(?:github|gitlab|bitbucket):)?[\w-]+\/[\w.-]+$/i,
+];
+
+/** True when a full commit names the code, so that a branch or tag that moves cannot change it. */
+function isPinnedToCommit(spec) {
+  // npm reads capital letters and "commit=..." as the name of a branch or tag.
+  const [, source] = /^([^#]*)#[0-9a-f]{40}$/.exec(spec) ?? [];
+  return source !== undefined && GIT_ADDRESSES.some((address) => address.test(source));
+}
+
+/**
+ * True for a package folder inside the scanned repository, whose code is reviewed
+ * like the rest. This scan has read its package.json, so it is no archive, no
+ * folder that is skipped or excluded, and no link to another folder. Other forms
+ * of the path are not resolved here.
+ */
+function isOwnFolder(spec, ctx) {
+  const folder = spec.replace(/^file:/i, '');
+  // The time to resolve a path grows faster than its length, and no real one is this long.
+  if (folder.length > 1024 || !/^(?!\/)[\w@.+ /-]+$/.test(folder)) return false;
+  return ctx.read(path.posix.join(path.posix.dirname(ctx.path), folder, 'package.json')) !== null;
+}
+
 export const gitUrlDependencyRule = defineRule({
   id: 'supply-chain/git-url-dependency',
   title: 'Package dependency uses an unpinned git, HTTP, file, or repository shorthand source',
@@ -164,6 +194,7 @@ export const gitUrlDependencyRule = defineRule({
         const spec = stringValue(entry.value);
         const sourceKind = classifyUnpinnedSource(spec);
         if (sourceKind === null) continue;
+        if (sourceKind === 'local file path' ? isOwnFolder(spec.trim(), ctx) : isPinnedToCommit(spec.trim())) continue;
         if (findings.length >= MAX_FINDINGS_PER_FILE) {
           reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
           return findings;
@@ -263,20 +294,32 @@ function requirementTokens(lines) {
   const tokens = [];
   let token = null;
   let quote = null;
+  let comment = false;
   for (let row = 0; row < lines.length; row += 1) {
     const line = lines[row];
-    const continued = line.endsWith('\\');
-    const end = continued ? line.length - 1 : line.length;
-    for (let column = 0; column < end; column += 1) {
-      const char = line[column];
-      if (quote === null && char === '#' && (column === 0 || /\s/.test(line[column - 1]))) break;
+    // pip joins the lines first. A comment behind some text also hides the lines joined to it, but a line that is
+    // only a comment never goes on.
+    const continued = line.endsWith('\\') && !/^\s*#/.test(line);
+    let end = line.length;
+    while (continued && line[end - 1] === '\\') end -= 1;
+    for (let column = 0; column < end && !comment; column += 1) {
+      let char = line[column];
+      if (quote === null && char === '#' && (column === 0 || /\s/.test(line[column - 1]))) {
+        comment = true;
+        break;
+      }
       if (quote === null && /\s/.test(char)) {
         if (token !== null) tokens.push(token);
         token = null;
         continue;
       }
       if (token === null) token = { value: '', line: row + 1, column: column + 1 };
-      if (char === quote) quote = null;
+      if (quote === null && char === '\\' && column + 1 < end) {
+        // Outside of quotes a backslash only keeps the character after it.
+        column += 1;
+        char = line[column];
+        token.value += char;
+      } else if (char === quote) quote = null;
       else if (quote === null && (char === '"' || char === "'")) quote = char;
       else token.value += char;
     }
@@ -285,10 +328,46 @@ function requirementTokens(lines) {
       tokens.push({ value: '\n' });
       token = null;
       quote = null;
+      comment = false;
     }
   }
   if (token !== null) tokens.push(token);
   return tokens;
+}
+
+function* pipConfigOptions(lines) {
+  let inSection = false;
+  let pending = null;
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (/^\s*[#;]/.test(line) || line.trim() === '') continue;
+    // ConfigParser treats deeper indentation as a continuation of a value.
+    const indent = line.length - line.trimStart().length;
+    if (pending !== null && indent > pending.indent) {
+      if (!pending.hasValue) {
+        yield { ...pending, value: line.trim() };
+        pending.hasValue = true;
+      }
+      continue;
+    }
+    pending = null;
+    // ConfigParser ignores what stands behind the name of a section.
+    if (/^\s*\[[^\]]+\]/.test(line)) {
+      inSection = true;
+      continue;
+    }
+    const entry = /^(\s*)([^:=\s]+)\s*[:=]\s*(.*)$/.exec(line);
+    if (entry === null || !inSection) continue;
+    const value = entry[3].trim();
+    pending = {
+      indent,
+      key: entry[2].toLowerCase().replace(/_/g, '-').replace(/^--/, ''),
+      line: index + 1,
+      column: indent + 1,
+      hasValue: value !== '',
+    };
+    if (pending.hasValue) yield { ...pending, value };
+  }
 }
 
 export const pipExtraIndexUrlRule = defineRule({
@@ -306,7 +385,7 @@ export const pipExtraIndexUrlRule = defineRule({
   fix: 'Replace extra-index-url with a single --index-url (or index-url in pip.conf) that combines or proxies both indexes. If both indexes must stay configured, pin exact versions with hashes.',
   appliesTo: ['**/requirements*.txt', '**/pip.conf'],
   check(ctx) {
-    const lines = ctx.text.split(/\r?\n/);
+    const { lines, starts } = splitAnyLines(ctx.text);
     const findings = [];
     const message =
       'extra-index-url configures a second package index, risking dependency confusion. Use --index-url with a single index that serves both, or pin packages with hashes.';
@@ -316,7 +395,7 @@ export const pipExtraIndexUrlRule = defineRule({
         return false;
       }
       // The URL is left out of the message because it can hold credentials.
-      findings.push({ line, column, message });
+      findings.push({ ...positionAt(ctx.text, starts[line - 1] + column - 1), message });
       return true;
     };
 
@@ -341,40 +420,110 @@ export const pipExtraIndexUrlRule = defineRule({
       return findings;
     }
 
-    let section = '';
-    let pending = null;
-    for (let index = 0; index < lines.length; index += 1) {
-      const line = lines[index];
-      if (/^\s*[#;]/.test(line) || line.trim() === '') continue;
-      // ConfigParser treats deeper indentation as a continuation of a value.
-      const indent = line.length - line.trimStart().length;
-      if (pending !== null && indent > pending.indent) {
-        if (pending.extra && !pending.reported) {
-          if (!report(pending.line, pending.column)) break;
-          pending.reported = true;
-        }
-        continue;
+    for (const option of pipConfigOptions(lines)) {
+      if (option.key === 'extra-index-url' && !report(option.line, option.column)) break;
+    }
+    return findings;
+  },
+});
+
+/** The options with one of these names and their values. pip ignores them in a line that starts with a requirement. */
+function* pipRequirementOptions(lines, names) {
+  const tokens = requirementTokens(lines);
+  let first = true;
+  let optionLine = true;
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (token.value === '\n') {
+      first = true;
+      continue;
+    }
+    if (first) optionLine = token.value.startsWith('-') && token.value !== '--';
+    first = false;
+    if (!optionLine) continue;
+    // "--name=value", or "-ivalue" for a short name.
+    const joined = names.find((name) => token.value.startsWith(name.startsWith('--') ? `${name}=` : name) && token.value !== name);
+    if (joined !== undefined) {
+      yield { ...token, value: token.value.slice(joined.startsWith('--') ? joined.length + 1 : joined.length) };
+    } else if (PIP_VALUE_OPTIONS.has(token.value) || token.value === '--extra-index-url') {
+      const next = tokens[index + 1];
+      if (next === undefined || next.value === '\n') continue;
+      if (names.includes(token.value)) yield { ...token, value: next.value };
+      index += 1;
+    }
+  }
+}
+
+function isRemoteHttpIndex(value) {
+  if (!/^http:\/\//i.test(value)) return false;
+  let hostname;
+  try {
+    hostname = new URL(value).hostname;
+  } catch {
+    return false;
+  }
+  return !hostname.includes('${') && hostname !== 'localhost' && hostname !== 'localhost.' &&
+    hostname !== '[::1]' && !/^127\.\d+\.\d+\.\d+$/.test(hostname);
+}
+
+export const pipHttpIndexUrlRule = defineRule({
+  id: 'supply-chain/pip-http-index-url',
+  title: 'pip package index uses plaintext HTTP',
+  category: 'supply-chain',
+  severity: 'warning',
+  cwe: 'CWE-319',
+  owasp: [OWASP_INTEGRITY],
+  docsUrl: `${DOCS}supply-chainpip-http-index-url`,
+  rationale: 'Plaintext HTTP leaves the package index connection open to on-path tampering.',
+  fix: 'Use the HTTPS address of the package index.',
+  appliesTo: ['**/requirements*.txt', '**/constraints*.txt', '**/pip.conf', '**/pip.ini'],
+  check(ctx) {
+    const { lines, starts } = splitAnyLines(ctx.text);
+    const isConfig = ctx.file.name === 'pip.conf' || ctx.file.name === 'pip.ini';
+    const options = isConfig ? pipConfigOptions(lines) : pipRequirementOptions(lines, ['--index-url', '-i']);
+    const findings = [];
+    for (const { key, value, line, column } of options) {
+      if ((isConfig && key !== 'index-url') || !isRemoteHttpIndex(value)) continue;
+      if (findings.length >= MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
       }
-      const header = /^\s*\[([^\]]+)\]\s*(?:[#;].*)?$/.exec(line);
-      if (header !== null) {
-        section = header[1];
-        pending = null;
-        continue;
+      // The URL can contain credentials.
+      findings.push({ ...positionAt(ctx.text, starts[line - 1] + column - 1), message: 'pip index-url uses plaintext HTTP. Use the HTTPS address of the package index.' });
+    }
+    return findings;
+  },
+});
+
+export const pipTrustedHostRule = defineRule({
+  id: 'supply-chain/pip-trusted-host',
+  title: 'pip configuration disables package host certificate verification',
+  category: 'supply-chain',
+  severity: 'error',
+  cwe: 'CWE-295',
+  owasp: [OWASP_INTEGRITY],
+  precision: 'high',
+  docsUrl: `${DOCS}supply-chainpip-trusted-host`,
+  rationale:
+    'A trusted-host option tells pip to trust a package host even without valid HTTPS, allowing package contents to be replaced on the network path.',
+  fix:
+    'Remove trusted-host and use HTTPS with a valid certificate. For a private certificate authority, configure pip cert instead.',
+  appliesTo: ['**/requirements*.txt', '**/constraints*.txt', '**/pip.conf', '**/pip.ini'],
+  check(ctx) {
+    const { lines, starts } = splitAnyLines(ctx.text);
+    const isConfig = ctx.file.name === 'pip.conf' || ctx.file.name === 'pip.ini';
+    const options = isConfig ? pipConfigOptions(lines) : pipRequirementOptions(lines, ['--trusted-host']);
+    const findings = [];
+    for (const { key, value, line, column } of options) {
+      if (value === '' || (isConfig && key !== 'trusted-host')) continue;
+      if (findings.length >= MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
       }
-      const entry = /^(\s*)([^:=\s]+)\s*[:=]\s*(.*)$/.exec(line);
-      pending = null;
-      if (entry === null || section === '') continue;
-      pending = {
-        indent,
-        extra: entry[2].toLowerCase().replace(/_/g, '-').replace(/^--/, '') === 'extra-index-url',
-        line: index + 1,
-        column: entry[1].length + 1,
-        reported: false,
-      };
-      if (pending.extra && entry[3].trim() !== '') {
-        if (!report(pending.line, pending.column)) break;
-        pending.reported = true;
-      }
+      findings.push({
+        ...positionAt(ctx.text, starts[line - 1] + column - 1),
+        message: 'trusted-host disables certificate verification for a package host. Remove it and configure cert for a private certificate authority.',
+      });
     }
     return findings;
   },
@@ -385,4 +534,6 @@ export const supplyChainRules = Object.freeze([
   gitUrlDependencyRule,
   npmrcStrictSslOffRule,
   pipExtraIndexUrlRule,
+  pipHttpIndexUrlRule,
+  pipTrustedHostRule,
 ]);

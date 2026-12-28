@@ -91,6 +91,171 @@ test('regression: shell redirection targets are analyzed as path operands', () =
   assert.equal(found[0].kind, 'redirection-target');
 });
 
+test('regression: bash here-string input is not treated as a redirection path', () => {
+  assert.equal(events('jq -r .x <<< "$TAINTED"').length, 0);
+  const found = events('cat <<< fixed > "$TAINTED"');
+  assert.equal(found.length, 1);
+  assert.equal(found[0].kind, 'redirection-target');
+  assert.equal(found[0].consumer, '>');
+});
+
+test('regression: bash array assignments store data instead of making commands', () => {
+  for (const script of [
+    'arguments+=("$TAINTED")',
+    'arguments+=(one "$TAINTED")',
+    'arguments=("$TAINTED")',
+    'arguments+=(\n  one\n  "$TAINTED"\n)',
+  ]) {
+    assert.equal(events(script).length, 0, script);
+  }
+  const command = events('arguments+=("$TAINTED")\n$arguments --run');
+  assert.equal(command.length, 1);
+  assert.equal(command[0].kind, 'command-word');
+  const evaluated = events('arguments+=("$TAINTED")\neval "${arguments[@]}"');
+  assert.equal(evaluated.length, 1);
+  assert.equal(evaluated[0].kind, 'dangerous-consumer');
+});
+
+test('regression: shells that read scripts from here-strings are reported', () => {
+  for (const script of [
+    'bash <<< "$TAINTED"',
+    'sh <<< "$TAINTED"',
+    'bash <<<$TAINTED',
+    'sh -s <<< "$TAINTED"',
+    'bash -s <<< "$TAINTED"',
+    'source /dev/stdin <<< "$TAINTED"',
+    '. /dev/stdin <<< "$TAINTED"',
+    'env bash <<< "$TAINTED"',
+    'sudo sh <<< "$TAINTED"',
+    'bash 0<<< "$TAINTED"',
+    'bash <<< "$TAINTED" > result.txt',
+  ]) {
+    const found = events(script);
+    assert.equal(found.length, 1, script);
+    assert.equal(found[0].kind, 'shell-input', script);
+  }
+
+  for (const script of [
+    'cat <<< "$TAINTED"',
+    'jq -r .x <<< "$TAINTED"',
+  ]) {
+    assert.equal(events(script).length, 0, script);
+  }
+
+  const copy = events('COPY="$TAINTED"\nbash <<< "$COPY"');
+  assert.equal(copy.length, 1);
+  assert.equal(copy[0].kind, 'shell-input');
+  assert.equal(copy[0].copied, true);
+  const printed = events('bash <<< "$(printf %s "$TAINTED")"');
+  assert.equal(printed.length, 1);
+  assert.equal(printed[0].kind, 'shell-input');
+});
+
+test('regression: here-string input taints read and mapfile target names', () => {
+  for (const script of [
+    'read x <<< "$TAINTED"\neval "$x"',
+    'read -r x <<< "$TAINTED"\neval "$x"',
+    'read <<< "$TAINTED"\neval "$REPLY"',
+    'read -a pieces <<< "$TAINTED"\neval "$pieces"',
+    'mapfile lines <<< "$TAINTED"\neval "$lines"',
+    'readarray lines <<< "$TAINTED"\neval "$lines"',
+    'while read -r x; do eval "$x"; done <<< "$TAINTED"',
+  ]) {
+    const found = events(script);
+    assert.equal(found.length, 1, script);
+    assert.equal(found[0].kind, 'dangerous-consumer', script);
+  }
+
+  const arithmetic = events('read x <<< "$TAINTED"\necho $((x + 1))');
+  assert.equal(arithmetic.length, 1);
+  assert.equal(arithmetic[0].kind, 'test-expansion');
+  assert.equal(events('read x <<< fixed\neval "$x"').length, 0);
+});
+
+test('regression: only the first word of a whole array command names the command', () => {
+  for (const script of [
+    'a=(one "$TAINTED")\n"${a[@]}"',
+    'a=(one "$TAINTED")\n${a[0]}',
+    'first=one\na=($first "$TAINTED")\n"${a[@]}"',
+    'b=(one)\na=("${b[@]}" "$TAINTED")\n"${a[@]}"',
+  ]) {
+    assert.equal(events(script).length, 0, script);
+  }
+
+  for (const [script, kind] of [
+    ['a=("$TAINTED" one)\n"${a[@]}"', 'command-word'],
+    ['a=(one "$TAINTED")\na+=(two)\n"${a[@]}"', 'command-word'],
+    ['a[0]=one\na[1]="$TAINTED"\n"${a[@]}"', 'command-word'],
+    ['a=(one "$TAINTED")\n${a[@]}', 'command-word'],
+    ['a[0]="$TAINTED"\n"${a[@]}"', 'command-word'],
+    ['first=""\na=($first "$TAINTED")\n"${a[@]}"', 'command-word'],
+    ['b=()\na=("${b[@]}" "$TAINTED")\n"${a[@]}"', 'command-word'],
+    ['a=(bash -c "$TAINTED")\n"${a[@]}"', 'dangerous-consumer'],
+    ['a=(eval "$TAINTED")\n"${a[@]}"', 'dangerous-consumer'],
+    ['a=(sh -c "$TAINTED" x)\n"${a[@]}"', 'dangerous-consumer'],
+    ['a=(env bash -c "$TAINTED")\n"${a[@]}"', 'dangerous-consumer'],
+    ['b=(bash -c)\na=("${b[@]}" "$TAINTED")\n"${a[@]}"', 'dangerous-consumer'],
+  ]) {
+    const found = events(script);
+    assert.equal(found.length, 1, script);
+    assert.equal(found[0].kind, kind, script);
+  }
+});
+
+test('regression: uncertain array element order keeps whole array command reports', () => {
+  for (const script of [
+    'a=($TAINTED)\n"${a[@]}"',
+    'COPY="$TAINTED"\na=($COPY fixed)\n"${a[@]}"',
+    'b=(one "$TAINTED")\na=(${b[@]})\n"${a[@]}"',
+  ]) {
+    const found = events(script);
+    assert.equal(found.length, 1, script);
+    assert.equal(found[0].kind, 'command-word', script);
+  }
+});
+
+test('regression: array subscripts are arithmetic and can run input', () => {
+  for (const script of [
+    'a=()\na[$TAINTED]=v',
+    'a=()\necho "${a[$TAINTED]}"',
+    'a=(fixed)\necho "${a[TAINTED]}"',
+    'a=()\na[0]="$TAINTED"\necho "${a[$TAINTED]}"',
+  ]) {
+    const found = events(script);
+    assert.equal(found.length, 1, script);
+    assert.equal(found[0].kind, 'test-expansion', script);
+  }
+  assert.equal(events('a=()\necho "${a[0]}"').length, 0);
+  const scalar = events('a=("$TAINTED")b\n[[ $(( ${a[0]} )) -eq 1 ]]');
+  assert.equal(scalar.length, 1);
+  assert.equal(scalar[0].kind, 'test-expansion');
+});
+
+test('regression: builtin eval still consumes shell text', () => {
+  for (const script of [
+    'builtin eval "$TAINTED"',
+    'case x in ?) builtin eval "$TAINTED" ;; esac',
+  ]) {
+    const found = events(script);
+    assert.equal(found.length, 1, script);
+    assert.equal(found[0].kind, 'dangerous-consumer', script);
+  }
+});
+
+test('regression: changed or keyed array order keeps whole array command reports', () => {
+  for (const script of [
+    'a=(one "$TAINTED")\nunset \'a[0]\'\n"${a[@]}"',
+    'a=(one "$TAINTED")\na=("${a[@]:1}")\n"${a[@]}"',
+    'declare -A a=([k]=one [z]="$TAINTED")\n"${a[@]}"',
+    'a=([1]=one [0]="$TAINTED")\n"${a[@]}"',
+  ]) {
+    const found = events(script);
+    assert.equal(found.length, 1, script);
+    assert.equal(found[0].kind, 'command-word', script);
+  }
+  assert.equal(events('a=([0]=one [1]="$TAINTED")\n"${a[@]}"').length, 0);
+});
+
 test('regression: shell wrappers and combined shell flags resolve to the shell code operand', () => {
   for (const script of [
     'env sh -ec "$TAINTED"',
@@ -2905,4 +3070,1277 @@ test('regression round12: incomplete container parse completeness unions identit
       row.id,
     );
   }
+});
+
+test('regression: exec runs exact array commands and direct shell operands', () => {
+  for (const [script, kind] of [
+    ['a=(bash -c "$TAINTED")\nexec "${a[@]}"', 'dangerous-consumer'],
+    ['a=(sh -c "$TAINTED")\nexec "${a[@]}"', 'dangerous-consumer'],
+    ['a=(env bash -c "$TAINTED")\nexec "${a[@]}"', 'dangerous-consumer'],
+    ['a=(bash -c "$TAINTED" x)\nexec "${a[@]}"', 'dangerous-consumer'],
+    ['a=("$TAINTED")\nexec "${a[@]}"', 'command-word'],
+    ['a=("$TAINTED" one)\nexec "${a[@]}"', 'command-word'],
+    ['a=(bash -c "$TAINTED")\nexec -c "${a[@]}"', 'dangerous-consumer'],
+    ['a=(bash -c "$TAINTED")\nexec -a name "${a[@]}"', 'dangerous-consumer'],
+    ['a=(bash -c "$TAINTED")\ncommand exec "${a[@]}"', 'dangerous-consumer'],
+    ['exec bash -c "$TAINTED"', 'dangerous-consumer'],
+    ['exec sh -c "$TAINTED"', 'dangerous-consumer'],
+    ['exec eval "$TAINTED"', 'dangerous-consumer'],
+    ['exec -c bash -c "$TAINTED"', 'dangerous-consumer'],
+    ['exec -a name bash -c "$TAINTED"', 'dangerous-consumer'],
+    ['command exec bash -c "$TAINTED"', 'dangerous-consumer'],
+  ]) {
+    const found = events(script);
+    assert.equal(found.length, 1, script);
+    assert.equal(found[0].kind, kind, script);
+  }
+});
+
+test('regression: set inside a function writes the function arguments', () => {
+  for (const script of [
+    'f() { a=("$TAINTED"); set -- "${a[@]}"; "$1"; }; f',
+    'f() { a=("$TAINTED"); set -- "${a[@]}"; eval "$1"; }; f',
+    'f() { a=("$TAINTED"); set -- one "${a[@]}"; "$2"; }; f',
+    'f() { a=("$TAINTED"); set -- "${a[@]}"; "$@"; }; f',
+    'f() { set -- "$TAINTED"; "$@"; }; f',
+  ]) {
+    const found = events(script);
+    assert.equal(found.length, 1, script);
+  }
+});
+
+test('regression: writes to an array end its exact element model', () => {
+  for (const script of [
+    'declare -a a=(one)\nread -a a <<< "$TAINTED"\neval "${a[0]}"',
+    'declare -a a=(one)\nIFS= read -a a <<< "$TAINTED"\neval "${a[0]}"',
+    'declare -a a=(one)\nmapfile a <<< "$TAINTED"\neval "${a[0]}"',
+    'declare -a a=(one)\nreadarray a <<< "$TAINTED"\neval "${a[0]}"',
+    'declare -a a=(one)\nprintf -v \'a[0]\' %s "$TAINTED"\neval "${a[0]}"',
+    'declare -a a=(one)\na[0]="$TAINTED"\neval "${a[0]}"',
+    'declare -a a=(one)\na+=("$TAINTED")\neval "${a[1]}"',
+    'declare -a a=(one)\nif [ -n "$C" ]; then read -a a <<< "$TAINTED"; fi\neval "${a[0]}"',
+    'declare -a a=(one)\nwhile [ -n "$C" ]; do read -a a <<< "$TAINTED"; done\neval "${a[0]}"',
+    'declare -a a=(one)\ndeclare a="$TAINTED"\neval "${a[0]}"',
+    'declare -a a=(one)\nfor a in "$TAINTED"; do :; done\neval "${a[0]}"',
+    'f() { read -a a <<< "$TAINTED"; }\na=(one)\nf\neval "${a[0]}"',
+  ]) {
+    const found = events(script);
+    assert.equal(found.length, 1, script);
+    assert.equal(found[0].kind, 'dangerous-consumer', script);
+  }
+});
+
+test('regression: here-strings on file descriptors feed reads and shells', () => {
+  for (const script of [
+    'exec 3<<< "$TAINTED"\nread -u 3 x\neval "$x"',
+    'exec 4<<< "$TAINTED"\nread -u 4 x\neval "$x"',
+    'exec 3<<< "$TAINTED"\nbash -s <&3',
+    'exec 3<<< "$TAINTED"\nsh <&3',
+    'exec 3<<< "$TAINTED"\n. /dev/fd/3',
+    'while read -u 3 x; do eval "$x"; done 3<<< "$TAINTED"',
+    'exec 3<<< "$TAINTED"\nwhile read -u 3 x; do eval "$x"; done',
+    'exec 3<<< "$TAINTED"\nmapfile -u 3 arr\neval "${arr[0]}"',
+    'exec 3<<< "$TAINTED"\nreadarray -u 3 arr\neval "${arr[0]}"',
+    'exec 3<<< "$TAINTED"\ncat <&3 > out\neval "$(cat out)"',
+    'cat <<< "$TAINTED" > f\nexec 3< f\nbash <&3',
+    'cat <<< "$TAINTED" > f\nbash f',
+    'exec {fd}<<< "$TAINTED"\nbash <&$fd',
+    'exec 3<<< "$TAINTED"\nfd=3\nread -u "$fd" x\neval "$x"',
+  ]) {
+    const found = events(script);
+    assert.equal(found.length, 1, script);
+  }
+});
+
+test('regression: dynamic read targets and options still carry here-string input', () => {
+  for (const script of [
+    'target=x\nread "$target" <<< "$TAINTED"\neval "$x"',
+    'target=x\nread -r "$target" <<< "$TAINTED"\neval "$x"',
+    'opts=-r\nread $opts x <<< "$TAINTED"\neval "$x"',
+    'arrname=arr\nread -a "$arrname" <<< "$TAINTED"\neval "${arr[0]}"',
+  ]) {
+    const found = events(script);
+    assert.equal(found.length, 1, script);
+  }
+});
+
+test('regression: untrusted input chooses a select menu word', () => {
+  for (const script of [
+    'select x in "echo ok" "p"; do eval "$x"; done <<< "$TAINTED"',
+    'select x in "echo ok" "bash -c p"; do eval "$x"; done <<< "$TAINTED"',
+    'select x in "echo ok" "p"; do "$x"; done <<< "$TAINTED"',
+  ]) {
+    const found = events(script);
+    assert.equal(found.length, 1, script);
+  }
+});
+
+
+test('regression: printf -v array writes drop the exact model', () => {
+  const found = events('a=(one two)\nprintf -v a \'%s\' "$TAINTED"\neval "$a"');
+  assert.equal(found.length, 1);
+  assert.equal(found[0].kind, 'dangerous-consumer');
+});
+
+test('regression: scalar assignment followed by array append keeps element zero', () => {
+  for (const script of [
+    'cmd="$TAINTED"\ncmd+=(--flag)\n"${cmd[@]}"',
+    'cmd="$TAINTED"\ncmd[1]=--flag\n"${cmd[@]}"',
+  ]) {
+    const found = events(script);
+    assert.equal(found.length, 1, script);
+    assert.equal(found[0].kind, 'command-word', script);
+  }
+});
+
+test('regression: associative array keys are string data', () => {
+  assert.equal(events('declare -A status=([ok]=0 [fail]=1)\necho "${status[$TAINTED]}"').length, 0);
+  assert.equal(events('a=(zero)\necho "${a[$TAINTED]}"').length, 1);
+});
+
+test('regression: one-line case arms stay conditional', () => {
+  const found = events('a="$TAINTED"\ncase "$MODE" in safe) a=safe ;; esac\neval "$a"');
+  assert.equal(found.length, 1);
+  assert.equal(found[0].kind, 'dangerous-consumer');
+});
+
+test('regression: descriptors behind a name, an exec or an inner shell keep their input', () => {
+  for (const script of [
+    'fd=3\nexec {fd}<<< "$TAINTED"\nread -u "$fd" V\neval "$V"',
+    'exec {fd}<<< "$TAINTED"\nread -u 10 V\neval "$V"',
+    'exec {fd}<<< "$TAINTED"\nbash /dev/fd/$fd',
+    'exec {fd}<<< "$TAINTED"\nsource "/dev/fd/${fd}"',
+    'exec 3<<< "$TAINTED" bash -c \'read -u 3 V; eval "$V"\'',
+    'exec 3<<< "$TAINTED"\nbash -c \'read -u 3 V; eval "$V"\'',
+    'exec 3<<< "$TAINTED"\nsh -c \'. /dev/fd/3\'',
+    'exec 3<<< "$TAINTED"\neval \'read -u 3 V; eval "$V"\'',
+    'exec 3<<< "$TAINTED"\neval "$(cat /dev/fd/3)"',
+    'bash -c \'read V; eval "$V"\' <<< "$TAINTED"',
+  ]) assert.equal(events(script).length, 1, script);
+});
+
+test('regression: input behind any compound command or a function call reaches what is inside', () => {
+  for (const script of [
+    '{ read V; eval "$V"; } <<< "$TAINTED"',
+    '{ read -u 3 V; eval "$V"; } 3<<< "$TAINTED"',
+    '( read V; eval "$V" ) <<< "$TAINTED"',
+    'if true; then read V; eval "$V"; fi <<< "$TAINTED"',
+    'case x in x) read V; eval "$V";; esac <<< "$TAINTED"',
+    'f() { read V; eval "$V"; }\nf <<< "$TAINTED"',
+    'f() { read -u 3 V; eval "$V"; }\nexec 3<<< "$TAINTED"\nf',
+  ]) assert.equal(events(script).length, 1, script);
+});
+
+test('regression: input of a program that can run it is reported', () => {
+  for (const script of [
+    'python3 <<< "$TAINTED"',
+    'python3 - <<< "$TAINTED"',
+    'exec 3<<< "$TAINTED"\npython3 /dev/fd/3',
+    'exec 3<<< "$TAINTED"\nnode <&3',
+    'ssh host <<< "$TAINTED"',
+    'docker exec -i box bash <<< "$TAINTED"',
+    'xargs -I{} sh -c "{}" <<< "$TAINTED"',
+    'some-unknown-tool <<< "$TAINTED"',
+    'awk -f - data.txt <<< "$TAINTED"',
+    'tee run.sh <<< "$TAINTED"\nbash run.sh',
+    'tr a b <<< "$TAINTED" > "$FILE"\nbash "$FILE"',
+    'tee a.sh <<< "$TAINTED"\ncp a.sh b.sh\nbash b.sh',
+    'python3 -c "import sys; eval(sys.stdin.read())" <<< "$TAINTED"',
+    'deno run - <<< "$TAINTED"',
+    'env -S bash <<< "$TAINTED"',
+    'g() { eval "$(cat)"; }\ng <<< "$TAINTED"',
+  ]) assert.equal(events(script).length, 1, script);
+});
+
+test('a here-string that is certain to be data stays quiet', () => {
+  for (const script of [
+    'jq -r .title <<< "$TAINTED"',
+    'if grep -q fix <<< "$TAINTED"; then echo yes; fi',
+    'grep x <<< "$TAINTED" | wc -l',
+    'jq . <<< "$TAINTED" >> "$GITHUB_STEP_SUMMARY"',
+    'gh pr comment 1 --body-file - <<< "$TAINTED"',
+    'read -r V <<< "$TAINTED"\necho "$V"',
+    'while read -r L; do echo "$L"; done <<< "$TAINTED"',
+    'while read -r L; do echo "echo ok" | bash; done <<< "$TAINTED"',
+    'X="$(jq -r .a <<< "$TAINTED")"\necho "$X"',
+    '[[ $(jq -r .a <<< "$TAINTED") == main ]]',
+    'if true; then jq . <<< "$TAINTED"; fi',
+    'for i in 1 2; do grep "$i" <<< "$TAINTED"; done',
+    'echo "id=$(jq -r .a <<< "$TAINTED")" >> "$GITHUB_OUTPUT"',
+  ]) assert.deepEqual(events(script), [], script);
+});
+
+test('a here-string that is not certain to be data is reported', () => {
+  for (const script of [
+    'python3 check.py <<< "$TAINTED"',
+    'jq . <<< "$TAINTED" > out.json',
+    'cat <<< "$TAINTED" | some-unknown-tool',
+    'say() { read -r V; echo "$V"; }\nsay <<< "$TAINTED"',
+    '{ read -r V; echo "$V"; } <<< "$TAINTED"',
+    'exec 3<<< "$TAINTED"',
+    "bash -c 'cat' <<< \"$TAINTED\"",
+    '[[ $(jq -r .a <<< "$TAINTED") -gt 3 ]]',
+    'some-tool "$(cat <<< "$TAINTED")"',
+    'bash script.sh <<< "$TAINTED"',
+    '( cat <<< "$TAINTED" ) | some-tool',
+    '{ cat <<< "$TAINTED"; } | some-tool',
+    'if true; then cat <<< "$TAINTED"; fi > run.sh\nbash run.sh',
+    'for i in 1 2; do X="$(cat <<< "$TAINTED")"; echo "$X"; done | some-tool',
+    'f() { tee "$1"; }\nf run.sh <<< "$TAINTED"\nbash run.sh',
+    'f() { eval "$1"; }\nf "$(cat <<< "$TAINTED")"',
+  ]) assert.equal(events(script).length, 1, script);
+});
+
+test('every reader in front of every program that can run text is reported', () => {
+  const readers = ['cat', 'head -1', "sed 's/a/b/'", "awk '{print}'", 'grep .', 'tr a b', 'sort', 'tac', 'jq -r .', 'tee /dev/null', 'base64 -d', 'cut -c1-9'];
+  const runners = ['bash', 'sh -s', 'sudo bash', 'python3', 'node -', 'perl', 'ruby', 'php', 'xargs -I{} sh -c "{}"', 'ssh host bash -s', 'docker exec -i box sh', 'while read -r L; do eval "$L"; done', 'some-unknown-tool'];
+  for (const reader of readers) {
+    for (const runner of runners) {
+      for (const script of [`${reader} <<< "$TAINTED" | ${runner}`, `${runner.startsWith('while') ? 'cat | ' : ''}${runner} < <(${reader} <<< "$TAINTED")`]) assert.equal(events(script).length, 1, script);
+    }
+    for (const script of [`${reader} <<< "$TAINTED" > run.sh\nbash run.sh`, `eval "$(${reader} <<< "$TAINTED")"`, `X=$(${reader} <<< "$TAINTED")\neval "$X"`]) assert.equal(events(script).length, 1, script);
+  }
+});
+
+test('text in a pipe or a process substitution is followed into what runs it', () => {
+  for (const script of [
+    'cat <<< "$TAINTED" | python3',
+    'echo "$TAINTED" | node',
+    'echo "$TAINTED" | ssh host bash',
+    "printf '%s' \"$TAINTED\" | xargs -I{} sh -c '{}'",
+    'echo "$TAINTED" | while read -r L; do eval "$L"; done',
+    'while read -r L; do eval "$L"; done < <(echo "$TAINTED")',
+    'python3 < <(cat <<< "$TAINTED")',
+    'echo "$TAINTED" | tee run.sh > /dev/null\nbash run.sh',
+    "bash -c 'cat | bash' <<< \"$TAINTED\"",
+  ]) assert.equal(events(script).length, 1, script);
+  for (const script of [
+    'echo "$TAINTED" | jq -R .',
+    'echo "$TAINTED" | python3 check.py',
+    'echo "$TAINTED" | some-unknown-tool',
+    'echo "$TAINTED" | while read -r L; do echo "$L"; done',
+    'while read -r L; do echo "$L"; done < <(echo "$TAINTED")',
+    'echo "$TAINTED" | tee title.txt\nwc -c title.txt',
+    'echo "$TAINTED" | wc -c | python3',
+  ]) assert.deepEqual(events(script), [], script);
+});
+
+test('script files carry tainted output from arguments and inherited stdout', () => {
+  for (const script of [
+    'echo "$TAINTED" > fixture.sh\nbash fixture.sh',
+    'printf "%s\\n" "$TAINTED" >> fixture.sh\nbash fixture.sh',
+    'exec > fixture.sh\ncat <<< "$TAINTED"\nbash fixture.sh',
+    'exec 1> fixture.sh\nprintf "%s" "$TAINTED"\nbash fixture.sh',
+    'cat <<< "$TAINTED" 2>&1 > fixture.sh\nbash fixture.sh',
+  ]) {
+    assert.ok(events(script).some(({ kind, consumer }) => kind === 'shell-input' && consumer === 'bash'), script);
+  }
+  for (const script of [
+    'echo "$TAINTED" > fixture.txt\nwc -c fixture.txt',
+    'exec > fixture.txt\necho "$TAINTED"\nwc -c fixture.txt',
+    'exec > fixture.sh\necho "$TAINTED" > fixture.txt\nbash fixture.sh',
+    'exec > fixture.sh\necho "$TAINTED" | wc -c\nbash fixture.sh',
+    'echo "$TAINTED" > fixture.sh\nprintf "%s" fixed > fixture.sh\nbash fixture.sh',
+    'printf "%d" "$TAINTED" > fixture.sh\nbash fixture.sh',
+    'printf -v stored "%s" "$TAINTED" > fixture.sh\nbash fixture.sh',
+    'exec > fixture.sh | cat\necho "$TAINTED"\nbash fixture.sh',
+    '(exec > fixture.sh)\necho "$TAINTED"\nbash fixture.sh',
+    'cat <<< "$TAINTED" 2>&1',
+  ]) assert.deepEqual(events(script), [], script);
+});
+
+test('a certain truncating redirection replaces previously tracked file contents', async (t) => {
+  for (const overwrite of [
+    ': > fixture.sh',
+    '> fixture.sh',
+    "{ echo 'echo fixed'; } > fixture.sh",
+    ': 2> fixture.sh',
+    'exec > fixture.sh',
+    'set -o noclobber\n: >| fixture.sh',
+    'set -C\n{ echo fixed; } >| fixture.sh',
+    ": > fixture.sh\necho 'echo fixed' >> fixture.sh",
+    ": > fixture.sh\ncat >> fixture.sh <<'EOF'\necho fixed\nEOF",
+    "cat > fixture.sh <<'EOF'\necho fixed\nEOF",
+    'cd other\necho fixed > fixture.sh',
+    'source ./env\necho fixed > fixture.sh',
+  ]) {
+    await t.test(overwrite, () => {
+      assert.deepEqual(events('echo "$TAINTED" > fixture.sh\n' + overwrite + '\nbash fixture.sh'), []);
+    });
+  }
+});
+
+test('an emptied file gets its finding back when a later command may write it', () => {
+  const run = (script) => events('echo "$TAINTED" > fixture.sh\n' + script + '\nbash fixture.sh').filter(({ kind }) => kind === 'shell-input');
+  for (const later of [
+    'cp saved.sh fixture.sh',
+    'dd if=saved.sh of=fixture.sh',
+    'rsync saved.sh fixture.sh',
+    'cp other/fixture.sh .',
+    'cp -t . other/fixture.sh',
+    'git checkout -- fixture.sh',
+    'git checkout .',
+    'tar xf saved.tar',
+    'python3 generate.py',
+    'cat saved.sh > fixture.sh',
+    'cat saved.sh > link',
+    'cat saved.sh | tee fixture.sh',
+    '{ cat saved.sh; } > fixture.sh',
+    'if cp saved.sh fixture.sh; then :; fi',
+    '( cp saved.sh fixture.sh )',
+    'eval "cp saved.sh fixture.sh"',
+    'echo "$(cp saved.sh fixture.sh)"',
+    'value=$(echo "$TAINTED" > fixture.sh)',
+    'cat <<EOF\n$(cp saved.sh fixture.sh)\nEOF',
+    'exec 3>> fixture.sh\ncat saved.sh >&3',
+    'bash other.sh',
+    'cd other',
+  ]) assert.ok(run(': > fixture.sh\n' + later).length > 0, later);
+
+  for (const script of [
+    'exec 3>> fixture.sh\n: > fixture.sh\necho "$TAINTED" >&3',
+    'exec 3>> fixture.sh\nvalue=$(cat fixture.sh)\n: > fixture.sh\necho "$value" >&3',
+    'value=$(cat fixture.sh)\n: > fixture.sh\nsed -i "1i $value" fixture.sh',
+    ': > fixture.sh\nfor i in 1 2; do bash fixture.sh; cp saved.sh fixture.sh; done',
+    ': > fixture.sh\nrun() { bash fixture.sh; }\ncp saved.sh fixture.sh\nrun',
+    ": > fixture.sh\nbash -c 'cp saved.sh fixture.sh; bash fixture.sh'",
+    ': > fixture.sh\nbash fixture.sh "$(cp saved.sh fixture.sh)"',
+    ': > fixture.sh\nbash fixture.sh < <(cp saved.sh fixture.sh)',
+  ]) assert.ok(run(script).length > 0, script);
+
+  for (const later of [
+    'chmod +x fixture.sh',
+    'bash fixture.sh',
+    '. fixture.sh',
+    'cat fixture.sh',
+    'mkdir -p other\nexport NAME=value',
+    'if [ -s fixture.sh ]; then echo "$value"; fi',
+    'echo "$value" > /dev/null 2>&1',
+    'cp saved.sh fixture.sh\n: > fixture.sh',
+  ]) assert.deepEqual(run(': > fixture.sh\n' + later), [], later);
+});
+
+test('a possible truncation or a new tainted write keeps the file finding', () => {
+  for (const overwrite of [
+    ': >> fixture.sh',
+    'if false; then : > fixture.sh; fi',
+    'true || : > fixture.sh',
+    'false && : > fixture.sh',
+    'for x in "$@"; do : > fixture.sh; done',
+    ': > fixture.sh &',
+    'echo "$TAINTED" > fixture.sh &\n: > fixture.sh',
+    'cat <(echo "$TAINTED" > fixture.sh)\n: > fixture.sh',
+    'echo fixed > >(echo "$TAINTED" > fixture.sh)\n: > fixture.sh',
+    'chmod a-w fixture.sh\n: > fixture.sh',
+    'x=$( (sleep 1; echo "$TAINTED" > fixture.sh) >/dev/null 2>&1 & )\n: > fixture.sh\nsleep 2',
+    'bash -c \'(sleep 1; echo "$TAINTED" > fixture.sh) &\'\n: > fixture.sh\nsleep 2',
+    'bash <<\'EOF\'\n(sleep 1; echo "$TAINTED" > fixture.sh) &\nEOF\n: > fixture.sh\nsleep 2',
+    'writer=\'(sleep 1; echo "$TAINTED" > fixture.sh) &\'\nbash -c "$writer"\n: > fixture.sh\nsleep 2',
+    "echo '(sleep 1; cp saved.sh fixture.sh) &' | bash\n: > fixture.sh\nsleep 2",
+    "{ echo '(sleep 1; cp saved.sh fixture.sh) &'; } | bash\n: > fixture.sh\nsleep 2",
+    'coproc { sleep 1; echo "$TAINTED" > fixture.sh; }\n: > fixture.sh\nsleep 2',
+    'coproc WRITER { sleep 1; echo "$TAINTED" > fixture.sh; }\n: > fixture.sh\nsleep 2',
+    'install -m 400 saved.sh fixture.sh\n: > fixture.sh || true',
+    'echo "$TAINTED" | sudo tee fixture.sh\n: > fixture.sh || true',
+    'set +C\nset -C\n: > fixture.sh',
+    'set -C\n(set +C)\n: > fixture.sh',
+    'set -C\ntest -n "$FLAG" && set +C\n: > fixture.sh',
+    'set -C\nset +C -C\n: > fixture.sh',
+    'set -C\nallow() { set +C; }\n: > fixture.sh',
+    ': > "$DIR"/fixture.sh',
+    ': > {fixture,other}.sh',
+    ': > *.sh',
+    'set -o noclobber\n: > fixture.sh',
+    'set -C\n: > fixture.sh',
+    'if test -n "$FLAG"; then set -Ce; fi\n: > fixture.sh',
+    'shopt -so noclobber\n: > fixture.sh',
+    'set -C\necho fixed > fixture.sh',
+    'value=$(<fixture.sh)\n: > fixture.sh\necho "$value" > fixture.sh',
+    'value=$(<fixture.sh)\n: > fixture.sh\necho "$value" | tee fixture.sh',
+    'mapfile -t lines < fixture.sh\n: > fixture.sh\nprintf "%s\\n" "${lines[@]}" > fixture.sh',
+    'sed s/a/b/ fixture.sh > saved.sh\n: > fixture.sh\nmv saved.sh fixture.sh',
+    'command set -o noclobber\n{ echo fixed; } > fixture.sh',
+    'value=$(cat fixture.sh)\necho "$value" > fixture.sh',
+    'echo "$(cat fixture.sh)" > fixture.sh',
+    '{ echo "$TAINTED"; } > fixture.sh',
+    ': > fixture.sh\necho "$TAINTED" >> fixture.sh',
+    'tidy() { : > fixture.sh; }',
+    'tidy() { echo fixed; } > fixture.sh',
+    '( : > fixture.sh ) &',
+    'false && ( echo fixed ) > fixture.sh',
+    'case "$CHOICE" in yes) : > fixture.sh;; esac',
+    '{ echo fixed; } >> fixture.sh',
+    'false && { echo fixed; } > fixture.sh',
+    '{ echo fixed; } > fixture.sh &',
+    '{ : > fixture.sh; } &',
+    ': <> fixture.sh',
+    '{ cat fixture.sh; } > fixture.sh',
+    '{ echo "$(cat fixture.sh)"; } > fixture.sh',
+    '{ if test -n "$FLAG"; then exit; fi; } > fixture.sh',
+    'cd other; : > fixture.sh; cd ..',
+    ': > other/fixture.sh',
+    'bash fixture.sh\n: > fixture.sh',
+  ]) {
+    const script = 'echo "$TAINTED" > fixture.sh\n' + overwrite + '\nbash fixture.sh';
+    assert.ok(events(script).some(({ kind, consumer }) => kind === 'shell-input' && consumer === 'bash'), overwrite);
+  }
+});
+
+test('a umask before the first write can make the truncation fail', () => {
+  const run = (mask) => events(mask + '\necho "$TAINTED" > fixture.sh\n: > fixture.sh || true\nbash fixture.sh');
+  for (const mask of ['umask 0277', 'umask 277', 'umask u=r', 'umask "$MASK"', 'command umask 0777', 'umask u-w']) assert.ok(run(mask).length > 0, mask);
+  for (const mask of ['umask 022', 'umask 0077', 'umask', 'umask -S']) assert.deepEqual(run(mask), [], mask);
+});
+
+test('text without a background command still lets a truncation end the finding', () => {
+  for (const before of [
+    "echo 'build & test'",
+    'make && make install',
+    'make > build.log 2>&1',
+    'make &> build.log',
+    'make | cat',
+    'value=$(make 2>&1 && echo done)',
+    '# build & test',
+    'set -C\nset +C',
+    'set -o noclobber\nset +o noclobber',
+  ]) assert.deepEqual(events('echo "$TAINTED" > fixture.sh\n' + before + '\n: > fixture.sh\nbash fixture.sh'), [], before);
+});
+
+test('text with an ampersand that is only written down starts nothing in the background', () => {
+  const run = (rest) => events('echo "$TAINTED" > fixture.sh\n' + rest + '\nbash fixture.sh');
+  const empty = '\n: > fixture.sh';
+  for (const before of [
+    'echo "R&D" > log.txt',
+    'echo "R&D" >> logs/build.log\necho "Q&A" >> logs/build.log',
+    'echo "R&D" >&2',
+    'echo "R&D" > /dev/null 2>&1',
+    'echo "R&D $HOME" > log.txt',
+    'printf "a & b\\n" > notes.md',
+    'echo "url=https://example.com/?a=1&b=2" >> "$GITHUB_OUTPUT"',
+    'echo "R&D" >> $GITHUB_STEP_SUMMARY',
+    "cat > log.txt <<'EOF'\nR & D\nEOF",
+  ]) assert.deepEqual(run(before + empty), [], before);
+  const later = `echo '(sleep 1; echo "$TAINTED" > fixture.sh) &'`;
+  for (const before of [
+    later + ' > other.sh\nbash other.sh',
+    later + ' > other.sh\n./other.sh',
+    later + ' > log.txt\nbash log.txt',
+    later + ' > log.txt\n. ./log.txt',
+    later + ' > log.txt\ncat log.txt | bash',
+    later + ' > log.txt\nN=log\nbash "$N.txt"',
+    later + ' > log.txt\ncat *.txt | bash',
+    later + ' > log.txt\nls | xargs -n 1 bash',
+    'bash < log.txt\n' + later + ' > log.txt',
+    later + ' >> "$GITHUB_OUTPUT"\nbash "$GITHUB_OUTPUT"',
+    later + ' > CMakeLists.txt\ncmake .',
+    later + ' > Makefile\nmake',
+    later + ' > >(bash)',
+    '{ ' + later + ' >&2; } 2>&1 | bash',
+    'exec 2> other.sh\n' + later + ' >&2\nbash other.sh',
+    'echo "$(sleep 1; echo "$TAINTED" > fixture.sh &)" > log.txt',
+    'cat > log.txt <<EOF\n$( (sleep 1; echo "$TAINTED" > fixture.sh) & )\nEOF',
+    'echo fixed > log.txt <<EOF\n$( (sleep 1; echo "$TAINTED" > fixture.sh) & )\nEOF',
+    later + ' > "$FILE"\nbash "$FILE"',
+  ]) assert.ok(run(before + empty).length > 0, before);
+  assert.ok(run(later + ' > log.txt' + empty + '\nbash log.txt').length > 0);
+});
+
+test('a written notes file found by a glob, a variable ending or another case is still run', () => {
+  const run = (rest) => events('echo "$TAINTED" > fixture.sh\n' + rest + '\nbash fixture.sh');
+  const empty = '\n: > fixture.sh';
+  const later = `echo '(sleep 1; echo "$TAINTED" > fixture.sh) &'`;
+  for (const before of [
+    later + ' > log.txt\nfor f in [lc]og.txt; do bash "$f"; done',
+    later + ' > log.txt\nbash {l,c}og.txt',
+    later + ' > log.txt\ncat "$N.txt" | bash',
+    later + ' > log.txt\ncat "${N}.txt" | bash',
+    later + ' > log.txt\ncat "$N".txt | bash',
+    later + ' > log.txt\ncat "$N.TXT" | bash',
+    later + ' > log.txt\ncat "${N:-x}.txt" | bash',
+    later + ' > log.txt\ncat "$1.txt" | bash',
+    later + ' > notes.log\ncat "$N.log" | bash',
+    later + ' > log.txt\ncat "$N.md" | bash',
+    later + ' > log.txt\ncat "$N.csv" | bash',
+    later + ' > log.txt\nbash LOG.txt',
+    later + ' > LOG.txt\nbash log.txt',
+  ]) assert.ok(run(before + empty).length > 0, before);
+  for (const before of [
+    later + ' > log.txt\n[ -f x ]',
+    later + ' > log.txt\n{ echo x; }',
+    later + ' > log.txt\ncat "$N.sh" | bash',
+    later + ' > log.txt\ncat "${N}x.txt" | bash',
+    later + ' > LOG.TXT',
+    'echo "Find R&D" > log.txt',
+  ]) assert.deepEqual(run(before + empty), [], before);
+});
+
+test('an uncertain argument overwrite keeps previously tracked file contents', () => {
+  for (const overwrite of [
+    'echo "$(sed s/x/y/ fixture.sh)" > fixture.sh',
+    'printf "%s" "$(sed s/x/y/ fixture.sh)" > fixture.sh',
+    'echo "$(<fixture.sh)" > fixture.sh',
+    'value=$(sed s/x/y/ fixture.sh)\necho "$value" > fixture.sh',
+  ]) {
+    const script = 'printf "%s" "$TAINTED" | tee fixture.sh\n' + overwrite + '\nbash fixture.sh';
+    assert.ok(events(script).some(({ kind, consumer }) => kind === 'shell-input' && consumer === 'bash'), script);
+  }
+});
+
+test('an overwrite with text the shell cannot expand replaces the tracked file contents', () => {
+  const script = (overwrite) => 'echo "$TAINTED" > fixture.sh\n' + overwrite + ' > fixture.sh\nbash fixture.sh';
+  for (const overwrite of [
+    `echo 'echo "$HOME"'`,
+    `printf '%s' 'ls *.txt ~ [a] $(date)'`,
+    'echo "echo \\$HOME \\`date\\`"',
+    'echo echo \\$HOME \\*',
+    'echo "ls *.txt ~"',
+    `echo $'echo "$HOME"'`,
+  ]) assert.deepEqual(events(script(overwrite)), [], overwrite);
+  for (const overwrite of ['echo *', `echo 'a'*`, 'echo ~', 'echo "$1"', 'echo "$?"', 'echo "$[1 + 1]"', `echo 'fixed' "$(cat fixture.sh)"`]) {
+    assert.ok(events(script(overwrite)).some(({ consumer }) => consumer === 'bash'), overwrite);
+  }
+});
+
+test('make keeps the file option after an option with an attached argument', () => {
+  for (const command of ['make -Cconf -f -', 'make -sIconfigs -f-', 'make -Oline -f /dev/stdin', 'make -j -f -']) {
+    const found = events('printf "%s" "$TAINTED" | ' + command);
+    assert.deepEqual(found.map(({ kind, consumer }) => [kind, consumer]), [['shell-input', 'make']], command);
+  }
+  assert.deepEqual(events('printf "%s" "$TAINTED" | make -Cf-'), []);
+});
+
+test('stdout can copy a file descriptor opened earlier in the same command', () => {
+  for (const redirections of ['3> fixture.sh >&3', '2> fixture.sh >&2', '3> fixture.sh 4>&3 1>&4', '3> fixture.sh 1>&3-', '3> fixture.sh >&3-', '3> fixture.sh 4>&3- 1>&4', '3> fixture.sh 1>&"3"-', '3> fixture.sh 1>&"3-" >&3', '> fixture.sh 1>&1-']) {
+    const script = 'printf "%s" "$TAINTED" | cat ' + redirections + '\nbash fixture.sh';
+    assert.ok(events(script).some(({ kind, consumer }) => kind === 'shell-input' && consumer === 'bash'), script);
+  }
+  for (const redirections of ['>&3 3> fixture.sh', '3> fixture.sh 4>&3- 1>&3', '> fixture.sh 3>&1- 1>&2']) {
+    assert.deepEqual(events('printf "%s" "$TAINTED" | cat ' + redirections + '\nbash fixture.sh'), [], redirections);
+  }
+});
+
+test('stdout follows a shell-allocated descriptor from earlier in the same command', () => {
+  const run = (command) => events('printf "%s" "$TAINTED" | ' + command + '\nbash fixture.sh');
+  for (const command of [
+    'cat {fd}>fixture.sh >&$fd',
+    'cat {script_fd}>>fixture.sh 1>& "${script_fd}"',
+    'cat {fd}>|fixture.sh 3>&"$fd" >&3',
+    'cat {fd}>fixture.sh {copy}>&$fd >&$copy',
+    'cat {fd}>fixture.sh 3>&"${fd}"- >&3',
+    'cat {fd}>fixture.sh 3>&$fd- >&3',
+    'cat {fd}>fixture.sh 3>&$fd {fd}>other.txt >&3',
+    '{ cat; } {fd}>fixture.sh >&$fd',
+  ]) assert.deepEqual(run(command).map(({ kind, consumer }) => [kind, consumer]), [['shell-input', 'bash']], command);
+
+  for (const command of [
+    'cat >&$fd {fd}>fixture.sh',
+    'cat {fd}>fixture.sh >&$other',
+    'cat {fd}>fixture.sh {fd}>&- >&$fd',
+    'cat {fd}>fixture.sh 3>&$fd- >&$fd',
+    'cat {fd}>fixture.sh 3>&"$fd-" >&3',
+    'cat {fd}>fixture.sh {fd}>other.txt >&$fd',
+    'cat {fd}>fixture.sh {fd}<other.txt >&$fd',
+    'cat {fd}>fixture.sh {fd}<<< fixed >&$fd',
+    'cat {fd}>fixture.sh >&"${fd#1}"',
+    'cat {fd}>fixture.sh >&"${fd[1]}"',
+    'cat {fd}>fixture.sh >&"${fd}0"',
+    'cat "{fd}">fixture.sh >&$fd',
+    'cat {fd}>fixture.sh >&$fd >other.txt',
+  ]) assert.deepEqual(run(command), [], command);
+
+});
+
+const runsFixture = (script) => events(script + '\nbash fixture.sh').some(({ kind, consumer }) => kind === 'shell-input' && consumer === 'bash');
+
+test('an unquoted here-document brings its expansions into a script file', () => {
+  for (const script of [
+    'cat > fixture.sh <<EOF\n$TAINTED\nEOF',
+    'cat >> fixture.sh <<EOF\n${TAINTED}\nEOF',
+    'cat <<EOF > fixture.sh\necho fixed\n$TAINTED\nEOF',
+    'cat > fixture.sh <<-EOF\n\t$TAINTED\n\tEOF',
+    'cat > fixture.sh <<EOF\n$(echo "$TAINTED")\nEOF',
+    'tee fixture.sh <<EOF\n$TAINTED\nEOF',
+    'cat <<EOF | tee fixture.sh\n$TAINTED\nEOF',
+    'sed s/a/b/ > fixture.sh <<EOF\n$TAINTED\nEOF',
+    'cat > fixture.sh <<FIRST <<LAST\nfixed\nFIRST\n$TAINTED\nLAST',
+    'exec 3<<EOF\n$TAINTED\nEOF\ncat <&3 > fixture.sh',
+  ]) assert.ok(runsFixture(script), script);
+
+  for (const script of [
+    'cat > fixture.sh <<EOF\necho fixed\nEOF',
+    'cat > fixture.sh <<EOF\n\\$TAINTED\nEOF',
+    'cat > notes.txt <<EOF\n$TAINTED\nEOF\necho fixed > fixture.sh',
+    'cat > fixture.sh <<EOF\n$TAINTED\nEOF\ncat > fixture.sh <<EOF\necho fixed\nEOF',
+    'cat > fixture.sh <<FIRST <<LAST\n$TAINTED\nFIRST\nfixed\nLAST',
+    'cat > fixture.sh <<EOF 3<<OTHER\nfixed\nEOF\n$TAINTED\nOTHER',
+  ]) assert.deepEqual(events(script + '\nbash fixture.sh'), [], script);
+});
+
+test('a here-document is input like a pipe for a program that runs it', () => {
+  for (const script of ['python3 - <<EOF\nprint("$TAINTED")\nEOF', 'node <<EOF\n$TAINTED\nEOF', 'read -r V <<EOF\n$TAINTED\nEOF\neval "$V"']) {
+    assert.equal(events(script).length, 1, script);
+  }
+  for (const script of ["python3 - <<'EOF'\nprint(1)\nEOF", 'python3 tool.py <<EOF\n$TAINTED\nEOF', 'grep -c x <<EOF\n$TAINTED\nEOF', 'cat <<EOF\n$TAINTED\nEOF']) {
+    assert.deepEqual(events(script), [], script);
+  }
+});
+
+test('output follows a descriptor that an earlier exec or a block opened', () => {
+  for (const script of [
+    'exec 3> fixture.sh\necho "$TAINTED" >&3',
+    'exec 3>> fixture.sh\necho "$TAINTED" >&3\nexec 3>&-',
+    'exec 3<> fixture.sh\necho "$TAINTED" >&3',
+    'exec {fd}> fixture.sh\necho "$TAINTED" >&$fd',
+    '{ echo "$TAINTED" >&3; } 3> fixture.sh',
+    'exec 3> fixture.sh\n{ echo "$TAINTED"; } >&3',
+    'exec 3> fixture.sh\nexec 4>&3 3>&-\necho "$TAINTED" >&4',
+    'exec 3> fixture.sh\nexec >&3\necho "$TAINTED"',
+    'exec 3> fixture.sh\necho "$TAINTED" > /dev/fd/3',
+    'exec 3> fixture.sh\necho "$TAINTED" | tee /dev/fd/3',
+    'exec 3> fixture.sh\ncat >&3 <<EOF\n$TAINTED\nEOF',
+    'exec 3> fixture.sh\nif test -n "$FLAG"; then exec 3>&-; fi\necho "$TAINTED" >&3',
+    'open() { exec 3> fixture.sh; }\nopen\necho "$TAINTED" >&3',
+    '( exec 3> fixture.sh; echo "$TAINTED" >&3 )',
+  ]) assert.ok(runsFixture(script), script);
+
+  for (const script of [
+    'exec 3> fixture.sh\nexec 3>&-\necho "$TAINTED" >&3',
+    'exec 3> fixture.sh\nexec 3> notes.txt\necho "$TAINTED" >&3',
+    'exec 3> fixture.sh\necho "$TAINTED" >&3 3> notes.txt >&3',
+    'exec 3> fixture.sh\n{ echo "$TAINTED" >&3; } 3> notes.txt',
+    'exec 3> fixture.sh\necho fixed >&3\necho "$TAINTED" >&4',
+    'exec 3> fixture.sh\necho "$TAINTED"',
+    'exec {fd}> fixture.sh\nexec {fd}>&-\necho "$TAINTED" >&$fd',
+    'exec 3>&1 > fixture.sh\nexec >&3 3>&-\necho "$TAINTED"',
+    '( exec 3> fixture.sh )\necho "$TAINTED" >&3',
+    '{ echo fixed; } 3> fixture.sh\necho "$TAINTED" >&3',
+  ]) assert.deepEqual(events(script + '\nbash fixture.sh'), [], script);
+});
+
+test('a substitution reads a file through a redirection', () => {
+  for (const read of ['$(<notes.txt)', '$(< "notes.txt")', '$(cat < notes.txt)', '$(tr a b < notes.txt)', '`<notes.txt`']) {
+    for (const use of ['value=' + read + '\nbash -c "$value"', 'eval "' + read + '"']) {
+      assert.ok(events('echo "$TAINTED" > notes.txt\n' + use).length > 0, use);
+      assert.deepEqual(events('echo "$TAINTED" > other.txt\n' + use), [], use);
+    }
+  }
+  assert.deepEqual(events('echo "$TAINTED" > notes.txt\nvalue=$(<notes.txt)\necho "$value"'), []);
+  assert.ok(runsFixture('echo "$TAINTED" > notes.txt\nvalue=$(<notes.txt)\ncat > fixture.sh <<EOF\n$value\nEOF'));
+});
+
+test('a function named echo or printf does not hide what its arguments write', () => {
+  for (const script of [
+    'echo() { builtin echo "$@"; }\necho "$TAINTED" > fixture.sh',
+    'echo "$TAINTED" > fixture.sh\necho() { cat fixture.sh; }',
+    'printf() { builtin printf "$@"; }\nprintf "%d" "$TAINTED" > fixture.sh',
+    'printf "%s" "$TAINTED" > fixture.sh\nprintf() { :; }',
+    'echo "$TAINTED" > fixture.sh\necho() { :; }\necho fixed > fixture.sh',
+    // The function can copy its input instead.
+    'echo() { cat; }\necho <<< "$TAINTED" > fixture.sh',
+    'echo() { cat; }\nprintf "%s" "$TAINTED" | echo > fixture.sh',
+    'cat <<< "$TAINTED" > input.txt\nprintf() { cat; }\nprintf fixed < input.txt > fixture.sh',
+  ]) assert.ok(runsFixture(script), script);
+  for (const script of ['echo() { builtin echo "$@"; }\necho fixed > fixture.sh', 'echo() { builtin echo "$@"; }\necho "$TAINTED"']) {
+    assert.deepEqual(events(script + '\nbash fixture.sh'), [], script);
+  }
+});
+
+test('a named descriptor can also be the output from before it', () => {
+  for (const script of [
+    'if test -n "$VERBOSE"; then exec {fd}> log.txt; else fd=1; fi\nexec > fixture.sh\necho "$TAINTED" >&$fd',
+    'exec {fd}> log.txt\nexec > fixture.sh\nfd=1\necho "$TAINTED" >&$fd',
+    'exec {fd}> log.txt\necho "$TAINTED" > fixture.sh >&$fd',
+    'exec {fd}> log.txt\n{ echo "$TAINTED" >&$fd; } > fixture.sh',
+    'exec {fd}> fixture.sh\necho "$TAINTED" > log.txt >&$fd',
+  ]) assert.ok(runsFixture(script), script);
+});
+
+test('a copy of the original output ends what a descriptor had open', () => {
+  for (const script of [
+    'exec 3> fixture.sh\nexec 3>&1\necho "$TAINTED" >&3',
+    'exec 3> fixture.sh\n{ echo "$TAINTED" >&3; } 3>&1',
+  ]) assert.deepEqual(events(script + '\nbash fixture.sh'), [], script);
+  for (const script of [
+    'exec 3> fixture.sh\nif test -n "$FLAG"; then exec 3>&1; fi\necho "$TAINTED" >&3',
+    'exec > fixture.sh\nexec 3>&1\necho "$TAINTED" >&3',
+  ]) assert.ok(runsFixture(script), script);
+});
+
+test('a here-document does not hide a script on another descriptor', () => {
+  const file = 'echo "$TAINTED" > tool.py\n';
+  for (const script of [
+    file + 'exec 3< tool.py\npython3 /dev/fd/3 <<EOF\nfixed\nEOF',
+    file + "exec 3< tool.py\npython3 /dev/fd/3 <<'EOF'\nfixed\nEOF",
+    file + 'python3 /dev/fd/3 3< tool.py <<EOF\nfixed\nEOF',
+    file + 'run() { bash /dev/fd/3; }\nexec 3< tool.py\nrun <<EOF\nfixed\nEOF',
+  ]) assert.ok(events(script).some(({ kind }) => kind === 'shell-input'), script);
+  for (const script of [
+    'exec 3< tool.py\npython3 /dev/fd/3 <<EOF\nfixed\nEOF',
+    "echo \"$TAINTED\" | python3 - <<'EOF'\nfixed\nEOF",
+  ]) assert.deepEqual(events(script), [], script);
+});
+
+test('text written to a descriptor path is found under that path too', () => {
+  for (const script of [
+    'exec 3<> notes.txt\necho "$TAINTED" > /dev/fd/3\nbash < /dev/fd/3',
+    'exec 3<> notes.txt\necho "$TAINTED" | tee /dev/fd/3\nbash < /dev/fd/3',
+    '{ echo "$TAINTED" > /dev/fd/3; bash < /dev/fd/3; } 3<> notes.txt',
+    'echo "$TAINTED" > /dev/fd/3\nbash < /dev/fd/3',
+    'exec 3<> notes.txt\necho "$TAINTED" > /dev/fd/3\ncp /dev/fd/3 fixture.sh\nbash fixture.sh',
+    'exec 3<> fixture.sh\necho "$TAINTED" > /dev/fd/3\nbash fixture.sh',
+  ]) assert.ok(events(script).some(({ kind, consumer }) => kind === 'shell-input' && consumer === 'bash'), script);
+});
+
+const runsFile = (script) => events(script).some(({ kind }) => kind === 'shell-input');
+
+test('a script file is the same file under another spelling of its path', () => {
+  for (const script of [
+    'echo "$TAINTED" > f.sh\n. ./f.sh',
+    'echo "$TAINTED" > f.sh\nsource ./f.sh',
+    'echo "$TAINTED" > f.sh\nbash ./f.sh',
+    'echo "$TAINTED" > f.sh\nbash -- ./f.sh',
+    'echo "$TAINTED" > ./f.sh\nbash f.sh',
+    'echo "$TAINTED" > dir/../f.sh\nbash f.sh',
+    'echo "$TAINTED" > a//f.sh\nbash a/f.sh',
+    'echo "$TAINTED" > a/./b/../f.sh\nbash ./a/f.sh',
+    'echo "$TAINTED" > /tmp//x/../f.sh\nbash /tmp/f.sh',
+    'echo "$TAINTED" > ../f.sh\nbash ./../f.sh',
+    'echo "$TAINTED" > f.sh\nbash "$PWD/f.sh"',
+    'echo "$TAINTED" > "${PWD}/f.sh"\nbash f.sh',
+    'echo "$TAINTED" > f.sh\nbash "$(pwd)/f.sh"',
+    'echo "$TAINTED" > ~/f.sh\nbash "$HOME/f.sh"',
+    'echo "$TAINTED" > "$DIR/f.sh"\nbash "$DIR//f.sh"',
+    'echo "$TAINTED" | tee ./f.sh\nbash f.sh',
+    'echo "$TAINTED" > f.sh\ncp ./f.sh g.sh\nbash ./g.sh',
+    'echo "$TAINTED" > f.sh\nbash < ./f.sh',
+    'echo "$TAINTED" > f.sh\ncat ./f.sh | bash',
+    'echo "$TAINTED" > ./f.sh\necho fixed >> f.sh\nbash f.sh',
+    'exec 3> ./f.sh\necho "$TAINTED" >&3\nbash f.sh',
+  ]) assert.ok(runsFile(script), script);
+  assert.ok(events('echo "$TAINTED" > f.sh\neval "$(cat ./f.sh)"').length > 0);
+  assert.ok(events('echo "$TAINTED" > f.sh\nvalue=$(<./f.sh)\nbash -c "$value"').length > 0);
+});
+
+test('a script file is run by its own path', () => {
+  for (const script of [
+    'echo "$TAINTED" > f.sh\nchmod +x f.sh\n./f.sh',
+    'echo "$TAINTED" > f.sh; chmod +x f.sh; ./f.sh one two',
+    'echo "$TAINTED" > ./f.sh\n./f.sh',
+    'echo "$TAINTED" > /tmp/f.sh\n/tmp/f.sh',
+    'echo "$TAINTED" > dir/f.sh\ndir/f.sh',
+    'echo "$TAINTED" > f.sh\n"$PWD/f.sh"',
+    'echo "$TAINTED" > f.sh\n$(pwd)/f.sh',
+    'echo "$TAINTED" > ~/f.sh\n~/f.sh',
+    'echo "$TAINTED" > "$RUNNER_TEMP/f.sh"\n"$RUNNER_TEMP/f.sh"',
+    'script=$(mktemp)\necho "$TAINTED" > "$script"\nchmod +x "$script"\n"$script"',
+    'echo "$TAINTED" > f.sh\nsudo ./f.sh',
+    'echo "$TAINTED" > f.sh\nsudo -E ./f.sh',
+    'echo "$TAINTED" > f.sh\nenv A=1 ./f.sh',
+    'echo "$TAINTED" > f.sh\nexec ./f.sh',
+    'echo "$TAINTED" > f.sh\nA=1 ./f.sh',
+    'echo "$TAINTED" > f.sh\nif ./f.sh; then echo ok; fi',
+    'echo "$TAINTED" > f.sh\nchmod +x f.sh && ./f.sh | tee log.txt',
+    'echo "$TAINTED" > f.sh\nout=$(./f.sh)',
+    "echo \"$TAINTED\" > f.sh\nbash -c './f.sh'",
+    'cat > f.sh <<EOF\n#!/bin/sh\necho $TAINTED\nEOF\n./f.sh',
+  ]) assert.ok(runsFile(script), script);
+  assert.deepEqual(events('echo "$TAINTED" > f.sh\n./f.sh').map(({ kind, consumer }) => [kind, consumer]), [['shell-input', 'the shell']]);
+});
+
+test('a script file that a substitution writes is followed', () => {
+  for (const script of [
+    'x=$(echo "$TAINTED" > f.sh)\nbash f.sh',
+    'x=$(echo "$TAINTED" > f.sh)\n./f.sh',
+    'x=`echo "$TAINTED" > f.sh`\nbash f.sh',
+    'echo "$(echo "$TAINTED" > f.sh)"\nbash f.sh',
+    'bash f.sh "$(echo "$TAINTED" > f.sh)"',
+    'cat <(echo "$TAINTED" > f.sh)\nbash f.sh',
+    'cat <(x=$(echo "$TAINTED" > f.sh))\nbash f.sh',
+    'x=$(y=$(z=$(echo "$TAINTED" | tee f.sh)))\nbash f.sh',
+    'x=$(cd dir; echo "$TAINTED" > f.sh)\nbash dir/f.sh',
+    'x=$(( $(echo "$TAINTED" > f.sh; echo 1) + 1 ))\nbash f.sh',
+    'cat <<EOF\n$(echo "$TAINTED" > f.sh)\nEOF\nbash f.sh',
+    'echo hi > "$(echo "$TAINTED" > f.sh; echo log)"\nbash f.sh',
+    '[[ -n $(echo "$TAINTED" > f.sh) ]]\nbash f.sh',
+    "bash -c 'echo \"$TAINTED\" > f.sh'\nbash f.sh",
+    "eval 'echo \"$TAINTED\" > f.sh'\nbash f.sh",
+    'x=$(echo fixed > f.sh)\necho "$TAINTED" > f.sh\nbash f.sh',
+    'echo "$TAINTED" > f.sh\nif test -n "$A"; then x=$(echo fixed > f.sh); fi\nbash f.sh',
+  ]) assert.ok(runsFile(script), script);
+  for (const script of [
+    'x=$(echo fixed > f.sh)\nbash f.sh',
+    'x=$(echo "$TAINTED" > f.sh)\necho fixed > f.sh\nbash f.sh',
+    'x=$(echo "$TAINTED" > f.sh; echo fixed > f.sh)\nbash f.sh',
+    'x=$(echo "$TAINTED" > other.sh)\nbash f.sh',
+    'x=$(cd dir; echo "$TAINTED" > f.sh)\nbash f.sh',
+    'x=$(echo "$TAINTED" > f.txt)\nwc -c f.txt',
+    "trap 'echo \"$TAINTED\" > f.sh' EXIT\nbash f.sh",
+  ]) assert.deepEqual(events(script), [], script);
+});
+
+test('a file that only looks like the written one stays quiet', () => {
+  for (const script of [
+    // Fixed text, also when another spelling of the path replaces the untrusted text.
+    'echo "echo ok" > f.sh\nchmod +x f.sh\n./f.sh',
+    'echo "echo ok" > f.sh\n. ./f.sh',
+    'echo "$TAINTED" > f.sh\necho fixed > ./f.sh\nbash f.sh',
+    'echo "$TAINTED" > ./f.sh\necho fixed > f.sh\n./f.sh',
+    'echo "$TAINTED" > f.sh\nprintf "%s" fixed > "$PWD/f.sh"\n. ./f.sh',
+    // Another file.
+    'echo "$TAINTED" > dir/f.sh\n./f.sh',
+    'echo "$TAINTED" > dir/f.sh\nbash ./f.sh',
+    'echo "$TAINTED" > f.sh\nbash ../f.sh',
+    'echo "$TAINTED" > f.sh\n/f.sh',
+    'echo "$TAINTED" > "$A/f.sh"\n"$B/f.sh"',
+    'echo "$TAINTED" > "${PWD%/*}/f.sh"\nbash f.sh',
+    'echo "$TAINTED" > "$A/../f.sh"\nbash f.sh',
+    // A name without a slash is looked up on PATH.
+    'echo "$TAINTED" > f.sh\nf.sh',
+    'echo "$TAINTED" > title\ntitle',
+    // Only read, or an argument of a fixed program.
+    'echo "$TAINTED" > f.sh\ncat ./f.sh',
+    'echo "$TAINTED" > f.sh\nwc -c < ./f.sh',
+    'echo "$TAINTED" > f.txt\n./tool f.txt',
+    'echo "$TAINTED" > f.txt\n./tool ./f.txt',
+    'echo "$TAINTED" > f.txt\nsudo -E ./tool ./f.txt',
+    'echo "$TAINTED" > f.txt\nsudo -E cat ./f.txt',
+    'echo "$TAINTED" > f.txt\n./tool < ./f.txt',
+    'echo "$TAINTED" > f.txt\nchmod +x tool\n./tool --body-file "$PWD/f.txt"',
+    'echo "$TAINTED" > ./tool.log\n./tool',
+    // A downloaded file.
+    'curl -fsSLo f.sh https://example.com/f.sh\nchmod +x f.sh\n./f.sh',
+    'curl -fsSL https://example.com/f.sh > f.sh\n. ./f.sh',
+    'curl -d "$TAINTED" https://example.com/log > f.sh\n./f.sh',
+    // The name can stand for another file by then.
+    'file=title.txt\necho "$TAINTED" > "$file"\nfile=./tool\n"$file"',
+    'log() { local file=title.txt; echo "$TAINTED" > "$file"; }\nrun() { local file=./tool; "$file"; }\nlog\nrun',
+  ]) assert.deepEqual(events(script), [], script);
+});
+
+test('a relative path belongs to the folder that the script is in', () => {
+  for (const script of [
+    'echo "$TAINTED" > f.sh\ncd dir\n./f.sh',
+    'echo "$TAINTED" > ./f.sh\ncd dir\n./f.sh',
+    'echo "$TAINTED" > f.sh\ncd dir\nbash ./f.sh',
+    'echo "$TAINTED" > f.sh\ncd "$DIR"\n. ./f.sh',
+    'echo "$TAINTED" > f.sh\nmkdir -p dir && cd dir\n./f.sh',
+    'echo "$TAINTED" > f.sh\npushd dir\n./f.sh',
+    'echo "$TAINTED" > f.sh\nenv -C dir ./f.sh',
+    'echo "$TAINTED" > ./f.sh\n(cd dir; ./f.sh)',
+    'cd dir\necho "$TAINTED" > f.sh\ncd ..\n./f.sh',
+    'file=./f.sh\necho "$TAINTED" > "$file"\ncd dir\n"$file"',
+    'move() { cd dir; }\necho "$TAINTED" > f.sh\nmove\n./f.sh',
+    'cd one\necho "$TAINTED" > f.sh\ncd ../two\n./f.sh',
+    'echo "$TAINTED" > f.sh\neval "$(cd dir; cat ./f.sh)"',
+  ]) assert.deepEqual(events(script), [], script);
+  for (const script of [
+    'cd dir\necho "$TAINTED" > f.sh\n./f.sh',
+    'cd "$DIR"\necho "$TAINTED" > f.sh\n./f.sh',
+    'cd dir\necho "$TAINTED" > f.sh\ncd ..\nbash dir/f.sh',
+    'echo "$TAINTED" > dir/f.sh\ncd dir\n./f.sh',
+    'mkdir -p dir && cd dir && echo "$TAINTED" > f.sh && ./f.sh',
+    'echo "$TAINTED" > f.sh\n(cd dir && make)\n./f.sh',
+    'echo "$TAINTED" > f.sh\nx=$(cd dir && ls)\n./f.sh',
+    'echo "$TAINTED" > f.sh\ncd dir | cat\n./f.sh',
+    'echo "$TAINTED" > f.sh\ncd "$DIR"\ncd -\n./f.sh',
+    'echo "$TAINTED" > f.sh\npushd one\npushd two\npopd\npopd\n./f.sh',
+    'echo "$TAINTED" > /tmp/f.sh\ncd dir\n/tmp/f.sh',
+    'file=$(mktemp)\necho "$TAINTED" > "$file"\ncd dir\n"$file"',
+    'cd\necho "$TAINTED" > f.sh\ncd /\n~/f.sh',
+    'echo "$TAINTED" > f.sh\nmove() { cd dir; }\n./f.sh',
+    'echo "$TAINTED" > dir/f.sh\nbash <(cd dir; cat f.sh)',
+    'echo "$TAINTED" > f.sh\nbuild() { (cd dir && make); }\nbuild\n./f.sh',
+    // The same spelling behind a cd was reported before, and the folder can be the same one.
+    'echo "$TAINTED" > f.sh\ncd "$GITHUB_WORKSPACE"\nbash f.sh',
+    'echo "$TAINTED" > ./f.sh\ncd dir\n. ./f.sh',
+  ]) assert.ok(runsFile(script), script);
+});
+
+test('fixed text that names an untrusted variable is judged like bash -c where the file is run', () => {
+  const kinds = (script) => events(script).map(({ kind }) => kind);
+  for (const [script, kind = 'unquoted'] of [
+    [`echo '$TAINTED' > f.sh\nbash f.sh`, 'command-word'],
+    [`echo 'ls $TAINTED' > f.sh\n. ./f.sh`],
+    [`echo 'ls $TAINTED' > f.sh\nchmod +x f.sh\n./f.sh`],
+    [`echo "ls \\$TAINTED" > f.sh\nsh f.sh`],
+    [`echo -e '#!/bin/sh\\nls $TAINTED' > f.sh\nbash f.sh`],
+    [`printf '%s\\n' 'set -e' 'ls $TAINTED' > f.sh\nbash f.sh`],
+    [`printf 'set -e\\nls $TAINTED\\n' > f.sh\nbash f.sh`],
+    [`cat > f.sh <<'EOF'\n$TAINTED\nEOF\nbash f.sh`, 'command-word'],
+    [`cat > f.sh <<"EOF"\n#!/usr/bin/env bash\nls $TAINTED\nEOF\n./f.sh`],
+    [`tee f.sh <<'EOF'\nls $TAINTED\nEOF\nbash f.sh`],
+    [`cat > f.sh <<'EOF'\neval "$TAINTED"\nEOF\nbash f.sh`, 'dangerous-consumer'],
+    [`cat > f.sh <<'EOF'\nX="$TAINTED"\nls $X\nEOF\nbash f.sh`],
+    [`echo '#!/bin/bash' > f.sh\necho 'ls $TAINTED' >> f.sh\nbash f.sh`],
+    [`echo 'for x in a; do' > f.sh\necho 'ls $TAINTED; done' >> f.sh\nbash f.sh`],
+    [`mkdir -p d && echo 'ls $TAINTED' > d/f.sh\nbash d/f.sh`],
+    [`x=$(echo 'ls $TAINTED' > f.sh)\nbash f.sh`],
+    [`echo 'ls $TAINTED' > f.sh\nbash f.sh\nbash f.sh`],
+    [`echo 'ls $TAINTED' > f.sh\nsudo -E bash f.sh`],
+    [`export COPY="$TAINTED"\necho 'ls $COPY' > f.sh\nbash f.sh`],
+    [`COPY="$TAINTED"\necho 'ls $COPY' > f.sh\n. ./f.sh`],
+    [`echo 'ls $COPY' > f.sh\nCOPY="$TAINTED" bash f.sh`],
+    [`echo 'ls $1' > f.sh\nbash f.sh "$TAINTED"`],
+    [`echo 'ls $TAINTED' > g.sh\nmv g.sh f.sh\nbash f.sh`],
+    [`echo 'ls $TAINTED' > f.sh\ntee -a f.sh <<'EOF'\nls\nEOF\nbash f.sh`],
+    [`echo 'ls $TAINTED' > f.sh\nif test -n "$A"; then echo ls > f.sh; fi\nbash f.sh`],
+  ]) assert.deepEqual(kinds(script), [kind], script);
+  const script = `echo hi\ncat > f.sh <<'EOF'\nset -e\nls $TAINTED\nEOF\necho 'cat $TAINTED' >> f.sh\nbash f.sh`;
+  assert.deepEqual(events(script).map(({ start, end }) => script.slice(start - 4, end)), ['\nls $TAINTED', 'cat $TAINTED'].map((text) => text.slice(-12)));
+
+  for (const quiet of [
+    `echo 'echo "$TAINTED"' > f.sh\nbash f.sh`,
+    `cat > f.sh <<'EOF'\necho "$TAINTED"\n[ -n "$TAINTED" ] && printf '%s' "$TAINTED"\nEOF\nchmod +x f.sh\n./f.sh`,
+    `echo "echo '\\$TAINTED'" > f.sh\nbash f.sh`,
+    // It is not run, or not as a shell script.
+    `echo 'ls $TAINTED' > f.sh\ncat f.sh`,
+    `echo 'ls $TAINTED' > f.txt\n./tool f.txt`,
+    `echo 'ls $TAINTED' > f.sh\nx=$(cat f.sh)\nls $x`,
+    `cat > f <<'EOF'\n#!/usr/bin/perl\nprint $TAINTED;\nEOF\n./f`,
+    `cat > f <<'EOF'\n#!/usr/bin/env python3\nprint("$TAINTED" + $TAINTED)\nEOF\n./f`,
+    // Another text or another file.
+    `echo 'ls $TAINTED' > f.sh\necho 'ls' > f.sh\nbash f.sh`,
+    `echo 'ls $TAINTED' > f.sh\ncat > ./f.sh <<'EOF'\nls\nEOF\nbash f.sh`,
+    `echo 'ls $TAINTED' > f.sh\ntee f.sh <<'EOF'\nls\nEOF\nbash f.sh`,
+    `echo 'ls $TAINTED' > f.sh\n./generate > f.sh\nbash f.sh`,
+    `echo 'ls $TAINTED' > f.sh\ncurl -fsSL https://example.com/f.sh > f.sh\nbash f.sh`,
+    `echo 'ls $TAINTED' > f.sh\ncp fixed.sh f.sh\nbash f.sh`,
+    `echo 'ls $TAINTED' > d/f.sh\nbash f.sh`,
+    `grep -c '$TAINTED' > f.sh <<'EOF'\nls $TAINTED\nEOF\nbash f.sh`,
+    `echo 'ls $TAINTED' > f.sh\ncd d\nbash f.sh`,
+    // The new shell does not get the name.
+    `COPY="$TAINTED"\necho 'ls $COPY' > f.sh\nbash f.sh`,
+    `COPY="$TAINTED"\necho 'ls $COPY' > f.sh\n./f.sh`,
+    `echo 'ls $TAINTED' > f.sh\nsudo bash f.sh`,
+    `echo 'ls $TAINTED' > f.sh\nenv -i bash f.sh`,
+    `echo 'ls $OTHER' > f.sh\nbash f.sh`,
+    `cat > f.sh <<'EOF'\nTAINTED=fixed\nls $TAINTED\nEOF\nbash f.sh`,
+  ]) assert.deepEqual(events(quiet), [], quiet);
+  // A script that starts itself ends the scan all the same.
+  assert.deepEqual(kinds(`echo 'bash f.sh; ls $TAINTED; ./f.sh' > f.sh\nbash f.sh`), ['unquoted']);
+});
+
+test('an export in a subshell or in a function that nothing calls does not reach the new shell', () => {
+  const run = (script) => events(`COPY="$TAINTED"\n${script}\necho 'ls $COPY' > f.sh\nbash f.sh`).length;
+  for (const script of [
+    '(export COPY)', '(cd d; export COPY)', '( (export COPY) )', 'x=$(export COPY)', "bash -c 'export COPY'", 'export COPY | cat', '{ export COPY; } | cat',
+    'f() { export COPY; }', 'f()\n{\n  export COPY\n}', 'function f {\n  export COPY\n}', 'f() ( export COPY )\nf', 'f() { (export COPY); }\nf',
+    'f() { export COPY; }\n# f is not called here', 'f() { export COPY; }\necho f', 'f() { export COPY; }\n(f)', 'f() { export COPY; }\nf | cat', 'f() { export COPY; }\nx=$(f)', 'f() { export COPY; }\nf &',
+    'f() { export COPY; }\n{ f; } | cat', 'f() { export COPY; }\ng() { export OTHER; }\ng', 'g() { export COPY; }\nf() { (g); }\nf', "f() { export COPY; }\nbash -c 'f'",
+    'export COPY\nexport -n COPY', 'f() { local -x COPY="$COPY"; }\nf', 'f() { declare -x COPY; }\nf',
+  ]) assert.equal(run(script), 0, script);
+  for (const script of [
+    'export COPY', '{ export COPY; }', 'test -f a && export COPY', "eval 'export COPY'", 'cd d\nexport COPY\ncd ..', '(export COPY)\nexport COPY',
+    'f() { export COPY; }\nf', 'function f {\n  export COPY\n}\nf', 'g() { export COPY; }\nf() { g; }\nf', 'f() { cd d; export COPY; cd ..; }\nf',
+    // The call can run, or the function around it can.
+    'f() { export COPY; }\nif test -f a; then f; fi', 'f() { export COPY; }\nfor i in 1 2; do f; done', 'f() { g; }\ng() { export COPY; }\nf', 'f() { export COPY; }\ntest -f a && f a b',
+    "f() { export COPY; }\neval 'f'", '"f"() { export COPY; }\n"f"', 'f() { declare -gx COPY; }\nf', 'f() {\n  g() { :; }\n  export COPY\n}\nf', 'export COPY\n(export -n COPY)', 'g() { f; }\nf() { export COPY; }\nexport -n COPY\ng', 'export -n COPY\nexport COPY', 'export COPY\ntest -f a && export -n COPY',
+  ]) assert.equal(run(script), 1, script);
+  // The file can also be run in the subshell or in the function.
+  for (const script of [
+    `(export COPY; echo 'ls $COPY' > f.sh; bash f.sh)`,
+    `(cd d; export COPY; (echo 'ls $COPY' > f.sh; bash f.sh))`,
+    `export COPY\n(echo 'ls $COPY' > f.sh; bash f.sh)`,
+    `f() { export COPY; echo 'ls $COPY' > f.sh; bash f.sh; }\nf`,
+  ]) assert.equal(events(`COPY="$TAINTED"\n${script}`).length, 1, script);
+  for (const script of [
+    `(export COPY)\n(echo 'ls $COPY' > f.sh; bash f.sh)`,
+    `f() { export COPY; }\necho 'ls $COPY' > f.sh\nbash f.sh\nf`,
+  ]) assert.equal(events(`COPY="$TAINTED"\n${script}`).length, 0, script);
+  for (const script of [
+    `f() { export COPY; }\n(f; echo 'ls $COPY' > f.sh; bash f.sh)`,
+    `f() { export COPY; }\nx=$(f; echo 'ls $COPY' > f.sh; bash f.sh)`,
+    `f() { cd d; export COPY; }\nf\necho 'ls $COPY' > f.sh\n./f.sh`,
+  ]) assert.equal(events(`COPY="$TAINTED"\n${script}`).length, 1, script);
+});
+
+test('fixed text is joined as printf and echo write it', () => {
+  for (const script of [
+    `printf '%s' 'echo fixed # ' '$TAINTED' > f.sh`,
+    `printf '%s' 'echo fixed # ' > f.sh\nprintf '%s\\n' '$TAINTED' >> f.sh`,
+    `echo -n 'echo fixed # ' > f.sh\necho '$TAINTED' >> f.sh`,
+    `printf 'echo fixed # ' > f.sh\ncat >> f.sh <<'EOF'\n$TAINTED\nEOF`,
+    `printf '%s\\n' 'echo fixed # \\n$TAINTED' > f.sh`,
+    `printf '%s %s\\n' 'echo fixed #' '$TAINTED' > f.sh`,
+  ]) assert.deepEqual(events(`${script}\nbash f.sh`), [], script);
+  for (const script of [
+    `printf '%s\\n' 'echo fixed # ' '$TAINTED' > f.sh`,
+    `printf '%s' 'ls ' '$TAINTED' > f.sh`,
+    `printf '%b' 'echo fixed # \\n' '$TAINTED' > f.sh`,
+    `echo 'echo fixed # ' > f.sh\nprintf '$TAINTED' >> f.sh`,
+    `echo '' '$TAINTED' > f.sh`,
+    `printf '%s' 'echo fixed # ' > f.sh\necho >> f.sh\nprintf '%s' '$TAINTED' >> f.sh`,
+    `printf '%s' 'echo fixed # ' > f.sh\nprintf '%s\\n' >> f.sh\nprintf '%s' '$TAINTED' >> f.sh`,
+  ]) {
+    const found = events(`${script}\nbash f.sh`);
+    assert.deepEqual(found.map(({ start, end }) => [start, end]), [[script.indexOf('$TAINTED'), script.indexOf('$TAINTED') + 8]], script);
+  }
+});
+
+test('a use in fixed text is reported at its place in the script', () => {
+  for (const script of [
+    `printf '%s\\n' \\\n  'set -e' \\\n  'echo aaaaaaaaaaaaaaaaaaaaaaaa' \\\n  'a' \\\n  'b' \\\n  'eval $TAINTED' > f.sh\nbash f.sh`,
+    `echo 'ls' \\\n    'a' \\\n    'b' '$TAINTED' > f.sh\nbash f.sh`,
+    `printf '%s\\n' 'a' \\\n  'b' > f.sh\nprintf '%s\\n' 'c' \\\n  'ls $TAINTED' >> f.sh\nbash f.sh`,
+    `cat > f.sh <<-'EOF'\n\t\tset -e\n\n\techo a\n\t\tls $TAINTED\n\tEOF\nbash f.sh`,
+  ]) {
+    const found = events(script);
+    assert.deepEqual(found.map(({ start, end }) => [start, script.slice(start, end)]), [[script.indexOf('$TAINTED'), '$TAINTED']], script);
+  }
+});
+
+test('the tabs that <<- removes are not in the script file', () => {
+  assert.deepEqual(events(`cat > f <<-'EOF'\n\t#!/usr/bin/env python3\n\tprint($TAINTED)\n\tEOF\n./f`), []);
+  assert.equal(events(`cat > f <<-'EOF'\n\t#!/bin/sh\n\tls $TAINTED\n\tEOF\n./f`).length, 1);
+});
+
+test('a script file that runs twice is judged with the arguments of each run', () => {
+  const run = (script) => analyzeShellTaint(`echo 'ls $1' > f.sh\n${script}`, ['A', 'B'].map((name) => ({ name, sourceEnv: name }))).events.map(({ sourceEnv }) => sourceEnv);
+  assert.deepEqual(run('bash f.sh "$A"\nbash f.sh "$B"'), ['A', 'B']);
+  assert.deepEqual(run('bash f.sh "$A"\nbash f.sh "$A"'), ['A']);
+});
+
+test('install -S is followed with and without a value', () => {
+  for (const options of ['-S', '-S .bak', '-S -m 755', '-m 755 -S', '-CS', '-S .bak -m 755']) {
+    assert.equal(events(`echo "$TAINTED" > f.sh\ninstall ${options} f.sh g.sh\nbash g.sh`).length, 1, options);
+  }
+});
+
+test('an emptied file is the same file under another spelling of its path', () => {
+  const run = (script) => events('echo "$TAINTED" > f.sh\n' + script).filter(({ kind }) => kind === 'shell-input');
+  for (const script of [
+    ': > ./f.sh\nbash f.sh',
+    ': > f.sh\nbash ./f.sh',
+    ': > "$PWD/f.sh"\n./f.sh',
+    '> .//f.sh\nchmod +x f.sh\n./f.sh',
+    ': > f.sh\n./f.sh\n"$PWD/f.sh"\nbash ./f.sh\n. f.sh',
+    '{ echo fixed; } > ./f.sh\n./f.sh',
+    ": > f.sh\necho 'echo fixed' >> ./f.sh\n./f.sh",
+    'cd dir\n: > f.sh\nbash f.sh',
+    'cd dir\necho "$TAINTED" > f.sh\n: > ./f.sh\n./f.sh',
+    'cd "$DIR"\necho "$TAINTED" > f.sh\n: > ./f.sh\nbash f.sh',
+    '(cd dir && make)\n: > ./f.sh\n./f.sh',
+  ]) assert.deepEqual(run(script), [], script);
+  for (const script of [
+    ': > f.sh\ncp b ./f.sh\n./f.sh',
+    ': > ./f.sh\ncp b f.sh\nbash f.sh',
+    ': > f.sh\n./generate\n./f.sh',
+    ': > f.sh\n"$PWD/generate"\n./f.sh',
+    ': > f.sh\n./f.sh "$(cp b f.sh)"\n./f.sh',
+    ': > dir/f.sh\n./f.sh',
+    'cd dir\n: > f.sh\ncd ..\n./f.sh',
+    'cd dir\n: > f.sh\nbash ../f.sh',
+    ': > f.sh\ncd "$GITHUB_WORKSPACE"\nbash f.sh',
+    'set -C\n: > ./f.sh\n./f.sh',
+    // The folder can be a link, and then the parent is another one.
+    ': > link/../f.sh\nbash f.sh',
+    'echo fixed > link/../f.sh\nbash f.sh',
+    'cd link\necho fixed > ../f.sh\ncd ..\nbash f.sh',
+    'echo fixed > link/../f.sh\necho fixed > link/../f.sh\nbash f.sh',
+  ]) assert.ok(run(script).length > 0, script);
+  for (const script of [
+    'echo "$TAINTED" > link/../f.sh\necho fixed > f.sh\nbash link/../f.sh',
+    'echo "$TAINTED" > dir/f.sh\ntest -n "$A" && cd dir\necho fixed > f.sh\ntest -n "$A" && cd ..\nbash dir/f.sh',
+    'echo "$TAINTED" > dir/f.sh\ncd dir || true\n: > f.sh\nbash "$OLDPWD/dir/f.sh"\ncd -\nbash dir/f.sh',
+  ]) assert.ok(events(script).length > 0, script);
+  for (const script of [
+    'x=$(cd dir; echo "$TAINTED" > ../f.sh)\necho fixed > f.sh\nbash f.sh',
+    'mkdir -p dir && cd dir\necho "$TAINTED" > f.sh\necho fixed > ./f.sh\n./f.sh',
+    'echo "$TAINTED" > f.sh\necho fixed > link/../f.sh\necho fixed > ./f.sh\nbash f.sh',
+  ]) assert.deepEqual(events(script), [], script);
+  for (const script of ['../f.sh', 'dir/../f.sh']) assert.deepEqual(events(`echo "$TAINTED" > ${script}\necho fixed > ${script}\nbash ${script}`), [], script);
+});
+
+test('fixed text behind a truncation can still name an untrusted variable', () => {
+  for (const script of [
+    `: > f.sh\necho 'ls $TAINTED' >> f.sh\nbash f.sh`,
+    `echo "$TAINTED" > f.sh\n: > ./f.sh\necho 'ls $TAINTED' >> f.sh\n./f.sh`,
+    `echo "$TAINTED" > f.sh\n: > f.sh\ncat >> f.sh <<'EOF'\nls $TAINTED\nEOF\nbash f.sh`,
+    `echo "$TAINTED" > f.sh\n{ echo 'ls $TAINTED'; } > f.sh\nbash f.sh`,
+    `( echo 'ls $TAINTED' ) > f.sh\nbash f.sh`,
+  ]) assert.deepEqual(events(script).map(({ kind }) => kind), ['unquoted'], script);
+  for (const script of [
+    `echo 'ls $TAINTED' > f.sh\n: > ./f.sh\nbash f.sh`,
+    `echo 'ls $TAINTED' > f.sh\n{ echo ls; } > f.sh\nbash f.sh`,
+    `echo "$TAINTED" > f.sh\n: > f.sh\necho 'echo "$TAINTED"' >> f.sh\nbash f.sh`,
+  ]) assert.deepEqual(events(script), [], script);
+  assert.deepEqual(events(`echo 'ls $TAINTED' > f.sh\nset -C\n: > f.sh\nbash f.sh`).map(({ kind }) => kind), ['unquoted']);
+});
+
+test('a command in the pattern or the offset of an expansion is read', () => {
+  for (const word of [
+    '${y#$(eval "$TAINTED")}', '"${y%$(eval "$TAINTED")}"', '${y##`eval "$TAINTED"`}', '"${y%%a$(eval "$TAINTED")*}"', '"${y#"$(eval "$TAINTED")"}"',
+    '${y/$(eval "$TAINTED")/z}', '"${y//$(eval "$TAINTED")/z}"', '${y/a/$(eval "$TAINTED")}', '${y:$(eval "$TAINTED")0}', '${y:0:`eval "$TAINTED"`1}',
+    '${y[$(eval "$TAINTED")0]}', '${y[0]#$(eval "$TAINTED")}', '${y^^$(eval "$TAINTED")}', '${1#$(eval "$TAINTED")}', '${@#$(eval "$TAINTED")}',
+    '${y#${z:-$(eval "$TAINTED")}}', '${z:-${y#$(eval "$TAINTED")}}', '${y#${z%$(eval "$TAINTED")}}', '${y#$((1 + $(eval "$TAINTED")))}', '$(echo ${y#$(eval "$TAINTED")})',
+  ]) {
+    for (const script of [`: ${word}`, `x=${word}`, `cat > ${word}`, `cat <<< ${word}`, `[[ ${word} == a ]]`, `a=(${word})`, `cat <<EOF\n${word}\nEOF`]) {
+      assert.deepEqual(events(script).map(({ kind }) => kind).filter((kind) => kind !== 'redirection-target'), ['dangerous-consumer'], script);
+    }
+  }
+  for (const script of ['n=$(( ${n#$(eval "$TAINTED")} + 1 ))', 'n=$(( ${n[$(eval "$TAINTED")0]} + 1 ))']) assert.deepEqual(events(script).map(({ kind }) => kind), ['dangerous-consumer'], script);
+  for (const script of [
+    'echo "$TAINTED" > f.sh\necho "${y%$(bash f.sh)}"',
+    ': "${y%$(echo "$TAINTED" > f.sh)}"\nbash f.sh',
+    'echo "$TAINTED" > f.sh\n: > f.sh\necho "${y%$(cp b f.sh)}"\nbash f.sh',
+  ]) assert.ok(events(script).some(({ kind }) => kind === 'shell-input'), script);
+  for (const script of [
+    'echo "${y#$(echo "$TAINTED")}"',
+    // What the pattern prints is no part of the value.
+    'bash -c "${y#$(echo "$TAINTED")}"',
+    'x="${y%"$(basename "$TAINTED")"}"\neval "$x"',
+    `: "\${y#'$(eval "$TAINTED")'}"`,
+    `: "\${y/'$(eval "$TAINTED")'/z}"`,
+    ': ${y#\\$(eval}',
+    ': "${y#$(date)}" "${y//[^a-z]/}" "${y:1:2}"',
+  ]) assert.deepEqual(events(script), [], script);
+});
+
+test('install copies a script file, and its mode is no file', () => {
+  for (const command of ['install f.sh g.sh', 'install -m 444 f.sh g.sh', 'install -m 755 f.sh ./g.sh', 'install -Dm 755 -o root -g root f.sh g.sh', 'install --mode 755 f.sh g.sh', 'install --mode=755 f.sh g.sh', 'sudo install -m 755 f.sh g.sh', 'install f.sh g.sh -m 755']) {
+    assert.ok(runsFile(`echo "$TAINTED" > f.sh\n${command}\nbash g.sh`), command);
+    assert.ok(runsFile(`echo "$TAINTED" > f.sh\n${command}\n./g.sh`), command);
+  }
+  for (const script of ['echo "$TAINTED" > f.txt\ninstall -m 755 tool.sh g.sh\nbash g.sh', 'echo "$TAINTED" > 755\ninstall -m 755 g.sh\nbash g.sh']) assert.deepEqual(events(script), [], script);
+});
+
+test('odd file names do not stop the scan', () => {
+  for (const name of ['""', '.', '..', '/', '//', './', '../..', '/..', '~', '"$PWD"', '"$HOME"', '"$PWD/"', '"${PWD:-x}"', '$()', '"$(pwd)"', '*', '{a,b}/f.sh', '$1', '"$@"', '"a\nb"', "$'\\x00'", 'x'.repeat(5000), './'.repeat(5000) + 'f.sh', '../'.repeat(3000) + 'f.sh']) {
+    for (const script of [`echo "$TAINTED" > ${name}\nbash ${name}\n${name}`, `cd ${name}\npushd ${name}\npopd\npopd\ncd -\necho "$TAINTED" > f.sh\n./f.sh`, `cd\ncd -\npopd\npushd\npushd +1\ncd a b\ncd -- ${name}`]) {
+      assert.ok(Array.isArray(events(script)), script.slice(0, 80));
+    }
+  }
+});
+
+test('a file name with a substitution that holds no command does not stop the scan', () => {
+  const kinds = (script) => events(script).map(({ kind }) => kind);
+  assert.deepEqual(kinds('eval "$TAINTED" | tee "$(\n)"'), ['dangerous-consumer']);
+  for (const script of ['echo x > "$(\n)"', '`)', 'echo ${y#$(`\n', '"$(\n)/f.sh"', 'cd "$(\n)"', 'cp "$(;)" "$(&)"', 'install -m 1 `|` f.sh', '. "$(\n)"', 'bash "$(<)"', ': > "$(\n)"']) {
+    assert.deepEqual(kinds(`eval "$TAINTED"\n${script}`), ['dangerous-consumer'], script);
+  }
+});
+
+test('a workflow that runs the script file it wrote is reported', async (t) => {
+  const run = async (script) => byRule(await scanWorkflow(t, taintedWorkflow(`      - env:
+          PR_TITLE: \${{ github.event.pull_request.title }}
+        run: ${script}
+`)), DATAFLOW);
+  for (const script of ['echo "$PR_TITLE" > f.sh; . ./f.sh', 'echo "$PR_TITLE" > f.sh; chmod +x f.sh; ./f.sh', 'x=$(echo "$PR_TITLE" > f.sh); bash f.sh']) assert.equal((await run(script)).length, 1, script);
+  assert.deepEqual(await run('echo "$PR_TITLE" > title.txt; ./tool title.txt'), []);
+});
+
+test('a filter that names its files does not read a redirected one', () => {
+  const run = (command) => events('echo "$TAINTED" > notes.txt\nvalue=$(' + command + ' < notes.txt)\neval "$value"');
+  for (const command of ['cat fixed.txt', 'cat -- fixed.txt', 'sort fixed.txt', 'sed s/a/b/ fixed.txt', 'grep -v a fixed.txt other.txt']) {
+    assert.deepEqual(run(command), [], command);
+  }
+  for (const command of ['cat -', 'cat fixed.txt -', 'cat /dev/stdin', 'cat "$FILE"', 'sort -r', 'sort -t , -k 2', 'head -n 1', 'sed s/a/b/', 'grep -v a', 'cut -d " " -f 1', 'awk 1', 'tr a b']) {
+    assert.ok(run(command).length > 0, command);
+  }
+});
+
+test('running out of work inside tee keeps the findings from before it', () => {
+  const opened = Array.from({ length: 200 }, (_, index) => `test -f a && exec 3>> log${index}`).join('\n');
+  const script = `bash -c "$TAINTED"\n${opened}\necho "$TAINTED" | tee${' /dev/fd/3'.repeat(200)}`;
+  assert.ok(events(script).some(({ consumer }) => consumer === 'bash'));
+});
+
+test('an unknown stdout descriptor keeps the file from before it', () => {
+  for (const script of [
+    'echo "$TAINTED" >fixture.sh >&$out',
+    '{ echo "$TAINTED" >&$out; } >fixture.sh',
+    '(echo "$TAINTED" >&"$out") >fixture.sh',
+    '{ echo "$TAINTED" >&${out:-1}; } >fixture.sh',
+    'for i in 1; do echo "$TAINTED" >&$out; done >fixture.sh',
+    'exec >fixture.sh\necho "$TAINTED" >&$out',
+    '{ printf "%s" "$TAINTED" | grep -v exec >&$out; } >fixture.sh',
+  ]) assert.deepEqual(events(script + '\nbash fixture.sh').map(({ kind, consumer }) => [kind, consumer]), [['shell-input', 'bash']], script);
+
+  // The usual way to put stdout back.
+  assert.deepEqual(events('exec {saved}>&1 >fixture.sh\necho fixed\nexec >&$saved\necho "$TAINTED"\nbash fixture.sh'), []);
+});
+
+test('group stdout redirections take precedence over a bare exec outside', () => {
+  for (const body of [
+    '{ echo "$TAINTED"; } > title.txt',
+    '{ echo "$TAINTED"; } >&2',
+    '{ { echo "$TAINTED"; }; } > title.txt',
+    '{ echo "$TAINTED"; } 3> title.txt >&3',
+  ]) assert.deepEqual(events('exec > fixture.sh\n' + body + '\nbash fixture.sh'), [], body);
+  for (const script of [
+    'exec > title.txt\n{ echo "$TAINTED"; echo fixed; } > fixture.sh\nbash fixture.sh',
+    '{ exec > fixture.sh; echo "$TAINTED"; } > title.txt\nbash fixture.sh',
+  ]) assert.ok(events(script).some(({ kind, consumer }) => kind === 'shell-input' && consumer === 'bash'), script);
+  assert.deepEqual(events('{ exec > fixture.sh; } > title.txt\necho "$TAINTED"\nbash fixture.sh'), []);
+});
+
+test('known remote and local programs can use piped stdin as script input', () => {
+  for (const [target, consumer] of [
+    ['ssh example.invalid psql', 'ssh'],
+    ['ssh example.invalid "make -f -"', 'ssh'],
+    ['psql -f /dev/stdin', 'psql'],
+    ['psql --file=/dev/fd/0', 'psql'],
+    ['psql -f-', 'psql'],
+  ]) {
+    const found = events('printf "%s" "$TAINTED" | ' + target);
+    assert.deepEqual(found.map(({ kind, consumer }) => [kind, consumer]), [['shell-input', consumer]], target);
+  }
+  for (const target of [
+    'ssh example.invalid "grep -c bash fixture.log"',
+    `ssh example.invalid "grep -c 'bash' fixture.log"`,
+    'psql -c --file=/dev/stdin',
+    'ssh example.invalid "make -f fixture.mk"',
+    'ssh example.invalid "psql -f fixture.sql"',
+    'psql -f fixture.sql',
+  ]) assert.deepEqual(events('printf "%s" "$TAINTED" | ' + target), [], target);
+});
+
+test('a here-string whose output goes to a file with &> or >& is reported', () => {
+  for (const script of [
+    'cat <<< "$TAINTED" &> f.sh\nbash f.sh',
+    'cat <<< "$TAINTED" &>> f.sh\nbash f.sh',
+    'cat <<< "$TAINTED" >& f.sh\nbash f.sh',
+    'cat <<< "$TAINTED" >&f.sh\nbash f.sh',
+    'cat <<< "$TAINTED" >&"$FILE"\nbash "$FILE"',
+    'if true; then cat <<< "$TAINTED"; fi &> f.sh\nbash f.sh',
+    'while read -r L; do cat; done <<< "$TAINTED" &> f.sh\nbash f.sh',
+    'echo hi &> "$TAINTED"',
+    'eval "$TAINTED" &> /dev/null',
+    'sleep 1 & eval "$TAINTED"',
+    'bash <<< "$TAINTED" &> log.txt',
+    'echo "$TAINTED" |& bash',
+    '{ echo "$TAINTED"; } 2>&1 | bash',
+  ]) assert.equal(events(script).length, 1, script);
+  for (const script of [
+    'cat <<< "$TAINTED" &> /dev/null',
+    'if grep -q x <<< "$TAINTED" &>/dev/null; then echo yes; fi',
+    'cat <<< "$TAINTED" >&2',
+    'cat <<< "$TAINTED" 2>&1',
+  ]) assert.deepEqual(events(script), [], script);
+});
+
+test('a program that can run or store its input is not a plain reader', () => {
+  for (const script of [
+    ...["w./f.sh", '1w./f.sh', '$w./f.sh', '/x/w./f.sh', 's/a/b/w f.sh', 's/a/b/;w./f.sh', 's|a|b|e', '1!e'].flatMap((program) => [`sed '${program}' <<< "$TAINTED"`, `sed -n -e '${program}' <<< "$TAINTED"`]),
+    "sed --expression='w./f.sh' <<< \"$TAINTED\"",
+    'sort --compress-program=bash <<< "$TAINTED"',
+    'while read -r L; do make -f -; done <<< "$TAINTED"',
+    'while read -r L; do ed notes.txt; done <<< "$TAINTED"',
+    'while read -r L; do psql; done <<< "$TAINTED"',
+    'read -r L <<< "$TAINTED"\ndeclare -n ref=L\neval "$ref"',
+    'read -r CALL <<< "$TAINTED"\nmapfile -C "$CALL" -c 1 -t A <<< x',
+    'ssh host "cat > f && sh f" <<< "$TAINTED"',
+    'ssh host "$COMMAND" <<< "$TAINTED"',
+    'echo "$TAINTED" | ssh -i key -p 22 host',
+    'echo "$TAINTED" | ssh host "sudo bash -s"',
+  ]) assert.equal(events(script).length, 1, script);
+  for (const script of [
+    ...['s/foo/with/', 's/foo/www/g', 's/^/  /; s/e$//', '/error here/p', '1,/^end/p', 'y/abc/wef/', 's#(a|b) w#x e#', '1d;$d'].map((program) => `sed -E '${program}' <<< "$TAINTED"`),
+    'sort -u <<< "$TAINTED"',
+    'echo "$TAINTED" | ssh host cat',
+    'echo "$TAINTED" | ssh host "wc -l"',
+    'while read -r L; do docker pull "$L"; done <<< "$TAINTED"',
+    'while read -r L; do psql -c "select 1"; done <<< "$TAINTED"',
+    'while read -r L; do make build; done <<< "$TAINTED"',
+  ]) assert.deepEqual(events(script), [], script);
 });

@@ -20,7 +20,15 @@ export {
 
 export { scan, resolveRules } from './engine.mjs';
 
+export { changedFiles, filterChanged, ChangedError } from './changed.mjs';
+
+export { explainRule, ExplainError, closestRuleIds } from './explain.mjs';
+
+export { serveMcp } from './mcp.mjs';
+
 export { loadBuiltinRules, BUILTIN_RULES, RULE_COUNT } from './rules/index.mjs';
+
+export { planFixes, applyFixes, formatFixDiff, formatFixSummary } from './fix.mjs';
 
 export { loadPluginRules, PluginError } from './plugins.mjs';
 
@@ -44,6 +52,8 @@ export {
 export {
   REPORTER_NAMES,
   formatReport,
+  formatAgent,
+  recheckCommand,
   formatJson,
   formatSarif,
   formatTerminal,

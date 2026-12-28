@@ -50,6 +50,20 @@ test('SARIF results point at the matching rule index', () => {
   assert.equal(log.runs[0].tool.driver.rules[entry.ruleIndex].id, entry.ruleId);
 });
 
+test('SARIF spans the whole Unicode tag character in an instruction file', async (t) => {
+  const tag = String.fromCodePoint(0xe0020);
+  const line = `\u{1f331}a${tag}\u200bb`;
+  const result = await scanTree(t, { 'SECURITY.md': '', 'docs and notes/AGENTS.md': `start\r\n${line}` });
+  const [run] = JSON.parse(formatSarif(result)).runs;
+  const spans = run.results.map((entry) => {
+    const { artifactLocation, region } = entry.locations[0].physicalLocation;
+    assert.equal(artifactLocation.uri, 'docs%20and%20notes/AGENTS.md');
+    assert.equal(region.startLine, 2);
+    return line.slice(region.startColumn - 1, region.endColumn - 1);
+  });
+  assert.deepEqual(spans, [tag, '\u200b']);
+});
+
 test('SARIF regions carry 1 based positions', () => {
   const log = toSarif(makeResult({ findings: [makeFinding({ line: 7, column: 12 })] }));
   const region = log.runs[0].results[0].locations[0].physicalLocation.region;
@@ -78,6 +92,24 @@ test('fingerprints do not depend on the line number', () => {
   const first = makeFinding({ line: 1, column: 1 });
   const second = makeFinding({ line: 90, column: 4 });
   assert.equal(fingerprintFor(first), fingerprintFor(second));
+});
+
+test('invalid MCP config fingerprints ignore only the parse position', async (t) => {
+  const first = await scanTree(t, { '.mcp.json': '{ "mcpServers": nope }\n' });
+  const moved = await scanTree(t, { '.mcp.json': '\n\n{ "mcpServers": nope }\n' });
+  const before = first.findings.find((finding) => finding.ruleId === 'mcp/invalid-config');
+  const after = moved.findings.find((finding) => finding.ruleId === 'mcp/invalid-config');
+  assert.ok(before !== undefined && after !== undefined);
+  assert.notEqual(before.message, after.message);
+  assert.equal(fingerprintFor(before), fingerprintFor(after));
+  assert.notEqual(
+    fingerprintFor(before),
+    fingerprintFor({ ...after, message: 'MCP configuration is not valid JSON: different at line 9, column 2.' }),
+  );
+
+  const beforeResult = toSarif(first).runs[0].results.find((result) => result.ruleId === 'mcp/invalid-config');
+  const afterResult = toSarif(moved).runs[0].results.find((result) => result.ruleId === 'mcp/invalid-config');
+  assert.deepEqual(beforeResult.partialFingerprints, afterResult.partialFingerprints);
 });
 
 test('formatSarif emits parseable text with a trailing newline', () => {
@@ -120,6 +152,17 @@ test('formatJson emits parseable text with a trailing newline', () => {
   const text = formatJson(makeResult());
   assert.equal(text.endsWith('\n'), true);
   assert.equal(JSON.parse(text).summary.findings, 1);
+});
+
+test('the JSON summary schema accepts full scans and paired --changed counts', async () => {
+  const schema = JSON.parse(await readFile(new URL('../schemas/report-summary.schema.json', import.meta.url), 'utf8'));
+  const validate = new Ajv().compile(schema);
+  const full = toJson(makeResult()).summary;
+  const changed = toJson(makeResult({ summary: { omittedUnchanged: 2, omittedRepository: 1 } })).summary;
+  assert.equal(validate(full), true, JSON.stringify(validate.errors));
+  assert.equal(validate(changed), true, JSON.stringify(validate.errors));
+  assert.equal(validate({ ...full, omittedRepository: 1 }), false);
+  assert.equal(validate({ ...changed, omittedRepository: -1 }), false);
 });
 
 test('the terminal reporter shows position, severity, rule and message', () => {
@@ -170,8 +213,33 @@ test('the terminal reporter summarises a clean scan', () => {
   assert.match(text, /no findings/);
 });
 
+test('the terminal reporter names the config file below scan root when one is used', () => {
+  const text = formatTerminal(makeResult(), { configPath: '/repo/.sentinelrc.json' });
+  const lines = text.split('\n');
+  const rootIndex = lines.findIndex((line) => line.includes('scan root '));
+  assert.equal(lines[rootIndex + 1], 'config /repo/.sentinelrc.json');
+});
+
+test('the terminal reporter cleans the config path and leaves it out when quiet', () => {
+  const text = formatTerminal(makeResult(), { configPath: '/re\u001b[2Jpo/a\nb.json' });
+  assert.equal(text.includes('\u001b'), false);
+  assert.equal(text.split('\n').filter((line) => line.startsWith('config ')).length, 1);
+  assert.equal(formatTerminal(makeResult(), { configPath: '/repo/a.json', quiet: true }).includes('config '), false);
+});
+
+test('JSON and SARIF reports do not change with a config path', () => {
+  for (const format of ['json', 'sarif']) {
+    assert.equal(formatReport(format, makeResult(), { configPath: '/repo/a.json' }), formatReport(format, makeResult()), format);
+  }
+});
+
+test('the terminal reporter omits the config line when no config is used', () => {
+  const text = formatTerminal(makeResult());
+  assert.equal(text.includes('config '), false);
+});
+
 test('formatReport dispatches by name and rejects unknown names', () => {
-  assert.deepEqual([...REPORTER_NAMES], ['terminal', 'json', 'sarif']);
+  assert.deepEqual([...REPORTER_NAMES], ['terminal', 'json', 'sarif', 'agent']);
   assert.equal(JSON.parse(formatReport('json', makeResult())).reportVersion, JSON_REPORT_VERSION);
   assert.equal(JSON.parse(formatReport('sarif', makeResult())).version, '2.1.0');
   assert.match(formatReport('terminal', makeResult()), /repo\/dangerous-eval/);
@@ -269,6 +337,7 @@ test('generated SARIF validates against the official 2.1.0 schema', async () => 
   addFormats(ajv);
   const validate = ajv.compile(schema);
   const sarif = JSON.parse(formatSarif(makeResult({
+    summary: { omittedUnchanged: 2, omittedRepository: 1 },
     findings: [
       makeFinding({
         related: [
@@ -280,6 +349,7 @@ test('generated SARIF validates against the official 2.1.0 schema', async () => 
   })));
   const valid = validate(sarif);
   assert.equal(valid, true, JSON.stringify(validate.errors));
+  assert.equal(sarif.runs[0].properties.omittedRepository, 1);
   assert.deepEqual(sarif.runs[0].results[0].relatedLocations.map((entry) => entry.id), [1, 2]);
 });
 

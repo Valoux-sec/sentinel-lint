@@ -11,12 +11,12 @@
  */
 
 import { createHash } from 'node:crypto';
-import { escapeJsonLog } from '../text.mjs';
+import { escapeJsonLog, singleLine } from '../text.mjs';
 import { VERSION } from '../version.mjs';
 
 export const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
 export const SARIF_VERSION = '2.1.0';
-export const INFORMATION_URI = 'https://github.com/draarivpatel-ui/sentinel-lint';
+const INFORMATION_URI = 'https://github.com/draarivpatel-ui/sentinel-lint';
 
 const LEVEL_BY_SEVERITY = Object.freeze({
   info: 'note',
@@ -68,7 +68,10 @@ export function artifactUri(filePath) {
  * @returns {string}
  */
 export function fingerprintFor(finding) {
-  const material = [finding.ruleId, finding.file ?? '', finding.message].join('\u0000');
+  const message = finding.ruleId === 'mcp/invalid-config'
+    ? finding.message.replace(/ at line \d+, column \d+\.$/, '.')
+    : finding.message;
+  const material = [finding.ruleId, finding.file ?? '', message].join('\u0000');
   return createHash('sha256').update(material, 'utf8').digest('hex').slice(0, 32);
 }
 
@@ -122,9 +125,9 @@ function sarifRule(rule) {
   return descriptor;
 }
 
-/** Viewers turn "[text](target)" in a message into a link. */
+/** Viewers turn "[text](target)" and "<https://...>" in a message into a link. */
 function messageText(text) {
-  return String(text).replace(/\]\(/g, '] (');
+  return singleLine(text).replace(/\]\(/g, '] (').replace(/<(?=[a-z][a-z0-9+.-]*:)/gi, '< ');
 }
 
 function sarifLocation(file, line, column, endLine, endColumn) {
@@ -154,7 +157,7 @@ function sarifResult(finding, ruleIndex) {
     ruleId: finding.ruleId,
     ...(ruleIndex === undefined ? {} : { ruleIndex }),
     level: LEVEL_BY_SEVERITY[finding.severity] ?? 'warning',
-    message: { text: messageText(finding.message) },
+    message: { text: messageText(finding.note === undefined ? finding.message : `${finding.message} ${finding.note}`) },
     ...(finding.baselineState === undefined ? {} : { baselineState: finding.baselineState }),
     locations: [location],
     ...(relatedLocations.length === 0 ? {} : { relatedLocations }),
@@ -183,9 +186,14 @@ export function toSarif(result, options = {}) {
   const indexById = new Map(rules.map((rule, index) => [rule.id, index]));
 
   const incomplete = result.incomplete ?? [];
-  const missing = new Set(incomplete.map((reason) => `${reason.code}|${reason.message}`));
-  const notifications = result.diagnostics.map((diagnostic) => ({
-    level: missing.has(`${diagnostic.code}|${diagnostic.message}`) ? 'error' : 'warning',
+  // The engine caps ordinary diagnostics and incomplete reasons separately.
+  // Keep the reason for a failed invocation even after the first cap is full.
+  const key = (entry) => JSON.stringify([entry.code, entry.ruleId, entry.message]);
+  const missing = new Set(incomplete.map(key));
+  const reported = new Set(result.diagnostics.map(key));
+  const diagnostics = [...result.diagnostics, ...incomplete.filter((entry) => !reported.has(key(entry)))];
+  const notifications = diagnostics.map((diagnostic) => ({
+    level: missing.has(key(diagnostic)) ? 'error' : 'warning',
     message: { text: messageText(diagnostic.message) },
     descriptor: { id: diagnostic.code },
     properties: { ...(diagnostic.ruleId === undefined ? {} : { ruleId: diagnostic.ruleId }) },
@@ -220,6 +228,8 @@ export function toSarif(result, options = {}) {
         properties: {
           severityCounts: { ...result.summary.bySeverity },
           suppressed: result.summary.suppressed,
+          ...(result.summary.omittedUnchanged === undefined ? {} : { omittedUnchanged: result.summary.omittedUnchanged }),
+          ...(result.summary.omittedRepository === undefined ? {} : { omittedRepository: result.summary.omittedRepository }),
           ...(result.baseline === undefined
             ? {}
             : {

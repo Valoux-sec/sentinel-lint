@@ -13,6 +13,10 @@ const fill = (text) => text.repeat(Math.ceil(SIZE / text.length));
 const HEAD = 'on: issue_comment\npermissions: {}\njobs:\n  a:\n    steps:\n';
 const shellStep = (script) => `${HEAD}      - env:\n          T: \${{ github.event.issue.title }}\n        run: |\n          ${script}\n`;
 
+const powerShellStep = (script) => shellStep(script).replace('        run:', '        shell: pwsh\n        run:');
+
+const cmdStep = (script) => shellStep(script).replace('        run:', '        shell: cmd\n        run:');
+
 const INPUTS = {
   'blanks in an instruction file': ['CLAUDE.md', `${fill(' ')}x\n`],
   'many downloads in an instruction file': ['CLAUDE.md', `${fill('curl ')}\n`],
@@ -28,14 +32,57 @@ const INPUTS = {
   'nested aliases': ['k8s/a.yaml', `x0: &x0 [a]\n${Array.from({ length: 150 }, (_, i) => `x${i + 1}: &x${i + 1} [${`*x${i}, `.repeat(9)}]\n`).join('')}args: *x150\n`],
   'one context used many times': ['k8s/a.yaml', `x: &x {${fill('a: 1, ')}}\n${'---\nsecurityContext: {<<: *x}\n'.repeat(3000)}`],
   'downloads in a Dockerfile': ['Dockerfile', `FROM a\nRUN ${fill('curl ')}\n`],
+  'exec calls on one line': ['a.js', `child_process;${fill('a.exec(b);')}`],
+  'exec calls on a regex': ['a.js', `child_process;const a = /x/;${fill('a.exec(b);')}`],
+  'regex constants': ['a.js', `child_process;${fill('const a = RegExp(')}`],
+  'types without a value': ['a.ts', `child_process;${fill('const a:')}`],
+  'blanks before exec': ['a.js', `child_process;const a = /x/;a${fill(' ')}.exec(b)`],
+  'XML calls in Python': ['a.py', `import xml.etree.ElementTree as ET\n${fill('ET.fromstring(')}`],
+  'open strings in XML calls': ['a.py', `import xml.etree.ElementTree as ET\n${fill("ET.XML('a\n")}`],
+  'SSL names in Python': ['a.py', `import ssl\n${fill('a = ssl._create_unverified_context\n')}`],
+  'open SSL assignments in Python': ['a.py', `import ssl\n${fill('ssl._create_default_https_context = (')}`],
+  'joined lines in Python': ['a.py', `import ssl\n${fill('ssl \\\n')}`],
+  'long dotted names in Python': ['a.py', `import flask, hashlib, marshal, shelve, tempfile, xml  # mktemp, debug=True\n${fill('a . ')}`],
   'nested exec calls': ['a.js', `child_process ${fill('exec(')}`],
   'tests that never close': ['.github/workflows/a.yml', shellStep(fill('[[ $T && '))],
+  'copies of one descriptor on a nested block': [
+    '.github/workflows/a.yml',
+    shellStep(`${'{ '.repeat(200)}{ echo "$T"; } ${'1>&$A '.repeat(12_000)}${Array.from({ length: 12_000 }, (_, i) => `${i + 5}>&1`).join(' ')}${'; }'.repeat(200)}`),
+  ],
+  'files written under other spellings': ['.github/workflows/a.yml', shellStep(`${Array.from({ length: 20_000 }, (_, i) => `echo "$T" > ./a/../f${i};`).join('')} bash f1`)],
+  'one very long path': ['.github/workflows/a.yml', shellStep(`echo "$T" > ${fill('../')}f; bash ${fill('./')}f`)],
+  'many changes of the folder': ['.github/workflows/a.yml', shellStep(`${fill('cd a;')} echo "$T" > f; bash ./f; x=$(${fill('cd a;')} cat ./f)`)],
+  'one written file run many times': ['.github/workflows/a.yml', shellStep(`echo "$T" > f; ${fill('./f;')}`)],
+  'files written in nested substitutions': ['.github/workflows/a.yml', shellStep(`${'x=$('.repeat(7)}${fill('echo "$T" > f;')}${')'.repeat(7)}; ${fill('x=$(y=$(echo "$T" > f));')} bash f`)],
+  'fixed text added to a file many times': ['.github/workflows/a.yml', shellStep(`${fill("echo 'ls $T' >> f;")} ${fill('bash f;')}`)],
+  'a written file that runs itself': ['.github/workflows/a.yml', shellStep(`echo '${fill('bash f; ls $T; ')}' > f; ${fill('bash f;')}`)],
+  'very long names of written files': ['.github/workflows/a.yml', shellStep(`echo "$T" > f; echo "x & y" > ${fill('a')}; echo "x & y" > ${fill('b')}; : > f; bash f`)],
+  'commands in patterns': ['.github/workflows/a.yml', shellStep(fill(': "${y#$(eval "$T")}" ${y/$(a)/b};'))],
+  'nested patterns with commands': ['.github/workflows/a.yml', shellStep(`: ${fill('${y/')}$(eval "$T")${fill('/z}')}; : ${fill('${y#$(a ')}`)],
+  'exports in nested subshells': ['.github/workflows/a.yml', shellStep(`${fill('(export A; ')}echo '${fill('ls $T; ')}' > f; bash f`)],
+  'functions in many substitutions': ['.github/workflows/a.yml', shellStep(fill('x=$(f(){ :;}; f);'))],
+  'many calls of functions that export': ['.github/workflows/a.yml', shellStep(`f() { ${fill('export A; ')}}; ${fill('f; (f); x=$(f);')}`)],
+  'a written file of many arguments': ['.github/workflows/a.yml', shellStep(`printf '%s\\n' ${fill("'ls $T' ")} > f; ${fill('bash f;')}`)],
   'parentheses in a test': ['.github/workflows/a.yml', shellStep(`[[ ${fill('( ')}`)],
   'right sides of a test': ['.github/workflows/a.yml', shellStep(`[[ a =~ ${fill('x|$T')} ]]`)],
   'nested alternatives': ['.github/workflows/a.yml', shellStep(fill('${T:+'))],
   'filters of a lookup': ['.github/workflows/a.yml', shellStep(`x=$(gh api "$T" --jq '${fill('.a | ')}.id')`)],
   'copies through pipes': ['.github/workflows/a.yml', shellStep(`x=$(echo "$T" ${fill('| cat ')})`)],
+  'open brackets in PowerShell': ['.github/workflows/a.yml', powerShellStep(fill('$('))],
+  'braces that never close in PowerShell': ['.github/workflows/a.yml', powerShellStep(`"${fill('${')}"`)],
+  'members in PowerShell': ['.github/workflows/a.yml', powerShellStep(`$x${fill('.a')}`)],
+  'calls in PowerShell': ['.github/workflows/a.yml', powerShellStep(`function f($p) { iex $p } ${fill('; f $env:T')}`)],
+  'parameters and calls in PowerShell': ['.github/workflows/a.yml', powerShellStep(`function f(${Array.from({ length: 2500 }, (_, i) => `$p${i}`).join(', ')}) { iex $p1 } ${'; f @a $env:T'.repeat(1500)}`)],
+  'functions in PowerShell': ['.github/workflows/a.yml', powerShellStep(Array.from({ length: 5000 }, (_, i) => `function f${i} { iex $x${i} }; $x${i} = $env:T; f${i}`).join('; '))],
+  'percent pairs in cmd': ['.github/workflows/a.yml', cmdStep(fill('call echo 100%% %%T%% %T:~0,5% & '))],
+  'open blocks in cmd': ['.github/workflows/a.yml', cmdStep(fill('if "%T%"=="x" ( '))],
+  'blanks and values in a sed command': ['.github/workflows/a.yml', shellStep(`sed -i "${' '.repeat(5000)}${fill('$T ')}" f.sh`)],
+  'a long printf format with many arguments': ['.github/workflows/a.yml', shellStep(`printf '${fill('%%')}%s' ${'a '.repeat(199)} > f.sh`)],
+  'programs that start programs': ['.github/workflows/a.yml', shellStep(`${fill('timeout 5 xargs ')}bash -c "$T"`)],
+  'cmd remarks that end in a caret': ['.github/workflows/a.yml', cmdStep(fill('rem x ^ & '))],
+  'cmd blocks in pipes': ['.github/workflows/a.yml', cmdStep(fill('(echo %%T%%) | x & '))],
   'eval calls': ['a.js', 'eval('.repeat(200_000)],
+  'line breaks in an HTML text': ['a.js', `a.innerHTML = \`${'\n'.repeat(400_000)}x\` y`],
   'downloads with pipes on one line': ['AGENTS.md', 'run curl | '.repeat(90_000)],
   'RUN and downloads on one line': ['Dockerfile', `FROM a\n${'RUN curl '.repeat(110_000)}\n`],
   'placeholder tokens': ['a.txt', fill(`AKIA${'A'.repeat(16)} example `)],
@@ -55,6 +102,8 @@ const INPUTS = {
   ],
   'substitutions in a request that never close': ['CLAUDE.md', `curl -d $A_TOKEN ${fill('"$(`')}\n`],
   'substitutions that never close': ['.github/workflows/a.yml', shellStep(fill('x=$(echo "$T" '))],
+  'arithmetic in commands in parentheses': ['.github/workflows/a.yml', shellStep(fill('x=$((echo "$(echo $((1)))"); a) '))],
+  'copies in arithmetic': ['.github/workflows/a.yml', shellStep(fill('x=$(( $(echo "$T") + 1 )); '))],
   'parentheses that are no arithmetic': ['.github/workflows/a.yml', shellStep(fill('x=$((a) b '))],
   'uses behind here-documents without an end': ['.github/workflows/a.yml', shellStep(fill('bash <<E\n          $T\n          '))],
   'here-documents without an end': ['.github/workflows/a.yml', shellStep('cat <<EOF $T\n          '.repeat(10_000))],
@@ -108,6 +157,26 @@ const LARGE_INPUTS = {
   'one list of containers for many pods': ['k8s/a.yaml', `x: &x [${lines('{ports: [a]}, ')}]\n${lines('---\nkind: Pod\nspec: {containers: *x}\n')}`],
   'one env for many steps': [W, `${MANY_NAMES}${HEAD}${lines('      - {run: a, env: *x}\n')}`, true],
   'one with for many steps': [W, `${MANY_NAMES}${HEAD}${lines('      - {uses: a, with: *x}\n')}`, true],
+  'one with for many steps of many jobs': [W, `${MANY_NAMES}y: &y\n${lines('  - {uses: a, with: *x}\n', HALF / 2)}${JOBS}${numbered((i) => `  j${i}: {steps: *y}\n`, HALF / 60)}`, true],
+  'one with for many calls': [W, `${MANY_NAMES}${JOBS}${numbered((i) => `  j${i}: {uses: ./.github/workflows/a.yml, with: *x}\n`, HALF / 65)}`, true],
+  'many starts of workflows': [W, `on: workflow_dispatch\njobs: {a: {steps: [{run: 'echo \${{ inputs.a }}'}]}}\n${lines('# x\n', HALF / 4)}x: |\n${lines(' await f(`/workflows/${a}/dispatches`)\n', HALF)}`],
+  'one long line of commands': [W, `on: workflow_dispatch\njobs: {a: {steps: [{run: 'echo \${{ inputs.a }}'}]}}\nx: "${lines('gh workflow run -f ', 2 * HALF)}"\n`],
+  'words that could be commands': [W, `on: workflow_dispatch\njobs: {a: {steps: [{run: 'echo \${{ inputs.a }}'}]}}\nx: "${lines('gh workflow ', 2 * HALF)}"\n`],
+  'sentences that could be commands': [W, `on: workflow_dispatch\njobs: {a: {steps: [{run: 'echo \${{ inputs.a }}'}]}}\nx: "${lines('workflow run ', 2 * HALF)}"\n`],
+  'one quote in front of many commands': [W, `on: workflow_dispatch\njobs: {a: {steps: [{run: 'echo \${{ inputs.a }}'}]}}\nx: |\n  "${lines('gh workflow run a.yml -f a="$(', 2 * HALF)}\n`],
+  'an address with many expressions': [W, `on: workflow_dispatch\njobs: {a: {steps: [{run: 'echo \${{ inputs.a }}'}]}}\nx: |\n${lines(`  /workflows/${'\${{{{}}}}'.repeat(30)} /dispatches\n`)}`],
+  'many commands with an option in front': [W, `on: workflow_dispatch\njobs: {a: {steps: [{run: 'echo \${{ inputs.a }}'}]}}\nx: "${lines('gh -R workflow -R a ', 2 * HALF)}"\n`],
+  'many names that a script sets': [W, `on: workflow_dispatch\njobs:\n  a:\n    steps:\n      - run: a\n      - env: {A: "${'${{ inputs.a }}'}"}\n        run: |\n${numbered((i) => `          a${i}[b=$c${i}; eval $A $d${i}\n`, HALF / 30)}`],
+  'many lists of words': [W, `on: workflow_dispatch\njobs: {a: {steps: [{run: 'echo \${{ inputs.a }}'}]}}\nx: [${lines('[gh, workflow, run, a], ')}]\n`],
+  'many copies written to GITHUB_ENV': [W, `on: workflow_dispatch\njobs:\n  a:\n    steps:\n      - run: |\n${lines('          X=a; echo "${{ inputs.a }}$X" >> $GITHUB_ENV\n')}`],
+  ...Object.fromEntries([['braces', '${'], ['lists', 'a=('], ['lists in a line', '=(a'], ['blocks', '{ '], ['tests', '[[ '], ['quotes', '\n"'], ['commands', '$(echo '], ['loops', 'do ']].map(([name, part]) => [
+    `an input beside ${name} that never close`, [W, `on: workflow_dispatch\njobs:\n  a:\n    steps:\n      - run: |\n          echo \${{ inputs.a }}\n          ${lines(part.split('\n').join('\n          '), HALF / part.length)}\n`],
+  ])),
+  ...Object.fromEntries([['numbered names', '$part100 + '], ['names of digits', '$00$'], ['strings', '"`" + "'], ['braces', '${a']].map(([name, part]) => [
+    `a PowerShell value with ${name}`, [W, `on: workflow_dispatch\njobs:\n  a:\n    steps:\n      - shell: pwsh\n        run: |\n          echo \${{ inputs.a }}\n          $total = ${lines(part)} | Out-String\n`],
+  ])),
+  'an input beside a heredoc with a long name': [W, `on: workflow_dispatch\njobs:\n  a:\n    steps:\n      - run: |\n          echo \${{ inputs.a }}\n          cat <<${lines('a.', HALF / 2)}\n${lines('          a.a\n', HALF / 2)}`],
+  'many env for one script': [W, `on: workflow_dispatch\njobs:\n  a:\n    steps:\n      - env: {${numbered((i) => `T${i}: "${'${{ inputs.a }}'}", U${i}: "${'${{ steps.a.outputs.b }}'}", `, HALF / 80)}}\n        run: |\n          ${lines('A="$T1 $U1"; eval $A;', HALF / 9)}\n`],
   'one env for many jobs': [W, `${MANY_NAMES}${JOBS}${numbered((i) => `  j${i}: {env: *x, steps: [{run: a}]}\n`, HALF / 45)}`, true],
   'one env repeated in a step': [W, `${MANY_NAMES}${HEAD}      - run: a\n${lines('        env: *x\n')}`, true],
   'one env repeated in the file': [W, `${MANY_NAMES}${lines('env: *x\n')}${HEAD}      - run: a\n`, true],
@@ -129,7 +198,7 @@ const LARGE_INPUTS = {
   'indented here-documents that never end': ['Dockerfile', `FROM a\n${lines('RUN <<-a\n', 2 * HALF)}`],
   'digits before a here-document': ['Dockerfile', `FROM a\nRUN sh ${lines('1', 2 * HALF)} <<a\na\n`],
   'scripts in scripts': ['Dockerfile', `FROM a\nRUN curl ${lines('sh -c "sh -c \'', 2 * HALF)}\n`],
-  'regular expressions that never close': ['a.js', lines(' /[', 2 * HALF)],
+  'regular expressions that never close': ['a.js', `eval;${lines(' /[', 2 * HALF)}`],
 };
 
 function staysFast(name, [file, text, limited = false]) {
@@ -164,4 +233,29 @@ test('ordinary use of aliases stays far below the limits', async (t) => {
   const jobs = numbered((i) => `  job-${i}: {runs-on: ubuntu-latest, env: *env, steps: *steps}\n`, 40);
   const result = await scanTree(t, { [W]: `${env}${steps}${JOBS}${jobs}` });
   assert.equal(result.complete, true);
+});
+
+test('stays fast: very long local paths', async (t) => {
+  const manifest = JSON.stringify({ dependencies: { a: `file:${'../'.repeat(330_000)}` } });
+  const files = Object.fromEntries(['a', 'b', 'c', 'd', 'e', 'f'].map((name) => [`${name}/package.json`, manifest]));
+  const start = process.cpuUsage();
+  const result = await scanTree(t, files);
+  const { user } = process.cpuUsage(start);
+  assert.equal(result.findings.filter((finding) => finding.ruleId === 'supply-chain/git-url-dependency').length, 6);
+  assert.ok(user / 1000 < LIMIT_MS, `${user / 1000} ms`);
+});
+
+test('stays fast: a very long path in uses, which lowers no finding', async (t) => {
+  const script = 'on:\n  workflow_dispatch:\n    inputs:\n      a: {type: string}\npermissions: {}\njobs:\n  a:\n    steps:\n      - run: echo "${{ inputs.a }}"\n';
+  const severities = async (uses) => {
+    const result = await scanTree(t, { '.github/workflows/a.yml': script, '.github/workflows/b.yml': `${HEAD}      - uses: ${uses}\n` });
+    return result.findings.filter((finding) => finding.ruleId === 'actions/script-injection').map((finding) => [finding.file, finding.lesser === true]);
+  };
+  // The note about a local action that was not read keeps the severity.
+  assert.deepEqual(await severities('./.github/actions/x'), [['.github/workflows/a.yml', false]]);
+  assert.deepEqual(await severities('owner/repo@v1'), [['.github/workflows/a.yml', true]]);
+  const start = process.cpuUsage();
+  for (const path of [`./${'../'.repeat(330_000)}x`, `owner/repo/${'../'.repeat(330_000)}x@v1`]) assert.deepEqual(await severities(path), [['.github/workflows/a.yml', false]]);
+  const { user } = process.cpuUsage(start);
+  assert.ok(user / 1000 < LIMIT_MS, `${user / 1000} ms`);
 });

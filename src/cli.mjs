@@ -14,10 +14,20 @@ import { promises as fs, realpathSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
-import { applyBaseline, BaselineError, formatBaseline, loadBaseline } from './baseline.mjs';
+import { applyBaseline, BaselineError, COPY_LEFT, copyKey, formatBaseline, heldCopies, knownLeftNotice, loadBaseline, withCopies } from './baseline.mjs';
+import { ChangedError, changedSince, filterChanged } from './changed.mjs';
+import { explainRule, ExplainError } from './explain.mjs';
+import { serveMcp } from './mcp.mjs';
 import { ConfigError, CONFIG_FILE, DEFAULT_CONFIG, loadConfig } from './config.mjs';
 import { resolveRules, scan } from './engine.mjs';
+import { assertValidGlob } from './globs.mjs';
 import { formatReport, REPORTER_NAMES } from './reporters/index.mjs';
+import { BASELINE_NAME, firstFindings, nextStep } from './reporters/overview.mjs';
+import { formatOmissions, needsOverview } from './reporters/terminal.mjs';
+import { readRepositoryName } from './repository-name.mjs';
+import { applyFixes, byPosition, FIXABLE_RULE, formatFixDiff, formatFixSummary, planFixes } from './fix.mjs';
+import { ApiSettingsError, createLookup, readApiSettings } from './github-refs.mjs';
+import { formatPinJson, formatPinSummary, isPinComplete, planPins, scanUnpinned } from './pin.mjs';
 import { PluginError, loadPluginRules } from './plugins.mjs';
 import { loadBuiltinRules, RULE_COUNT } from './rules/index.mjs';
 import { meetsThreshold, SEVERITIES } from './rule-api.mjs';
@@ -27,7 +37,7 @@ import { isSameFile, writeTarget, writeWithoutLinks } from './write-target.mjs';
 
 export const EXIT_CODES = Object.freeze({ ok: 0, findings: 1, usage: 2, internal: 3, incomplete: 4 });
 
-const COMMANDS = new Set(['scan', 'rules', 'init', 'help', 'version']);
+const COMMANDS = new Set(['scan', 'pin', 'rules', 'explain', 'init', 'mcp', 'help', 'version']);
 
 const HELP = `sentinel-lint ${VERSION}
 
@@ -35,13 +45,17 @@ Usage: sentinel-lint <command> [path] [options]
 
 Commands:
   scan [path]      Scan a repository or file (default command)
+  pin [path]       Show how to pin third-party actions to commits. The only command
+                   that uses the network: it asks api.github.com for the commits
   rules            List the security rules that are active
+  explain <id>     Explain one rule as plain text, with its ignore comment
+  mcp [path]       Serve read only scan tools over stdio (Model Context Protocol)
   init [path]      Write a starter ${CONFIG_FILE}
   help             Show this text
   version          Print the version
 
 Scan options:
-  --format <name>        terminal, json or sarif (default: terminal)
+  --format <name>        terminal, json, sarif or agent (default: terminal)
   --json                 Shorthand for --format json
   --sarif                Shorthand for --format sarif
   -o, --output <file>    Write the report to a file, "-" means stdout
@@ -52,10 +66,24 @@ Scan options:
   --plugin <file>        Load an extra rule module, repeatable
   --max-findings <n>     Cap the findings printed by the terminal reporter
   -q, --quiet            Print only the summary line
-  --baseline <file>      Fail only on findings that are not in this baseline
+  --baseline <file>      Fail only on findings that are not in this baseline, and
+                         let --fix and pin leave the known ones alone
+  --changed[=ref]        Report and fail only on findings in files changed
+                         against ref (default HEAD), plus staged and untracked
+                         files. Use the = form when a path follows the flag
   --write-baseline <file>
                          Record the current findings as a baseline and exit 0
+  --fix                  Move untrusted expressions in run: scripts into env:, then
+                         report what is left; unclear cases are skipped and listed
+  --fix-dry-run          Print the changes --fix would make and write nothing
   --color / --no-color   Force ANSI colors on or off
+
+Pin options (also --baseline, --changed, --include, --exclude, --config, --quiet
+and --format json):
+  --write                Change the files instead of printing a diff
+  --branches             Pin branches such as main too, not only tags
+                         GITHUB_TOKEN or GH_TOKEN raises the request limit.
+                         GITHUB_API_URL names a GitHub Enterprise server
 
 Init options:
   --force                Overwrite an existing ${CONFIG_FILE}
@@ -67,6 +95,7 @@ General:
 Exit codes: 0 clean, 1 findings at or above the threshold, 2 usage, config or baseline error, 3 internal error,
 4 scan incomplete: a file or rule could not be checked, so the result is not a pass.
 --fail-on off always exits 0 after a scan.
+pin: 0 nothing left to pin, 1 references that are not pinned, 4 some could not be looked up.
 `;
 
 export class UsageError extends Error {
@@ -97,6 +126,10 @@ const BOOLEAN_FLAGS = new Set([
   'color',
   'no-color',
   'force',
+  'fix',
+  'fix-dry-run',
+  'write',
+  'branches',
   'help',
   'version',
 ]);
@@ -134,7 +167,12 @@ export function parseArgv(argv) {
     plugins: [],
     baseline: null,
     writeBaseline: null,
+    changed: null,
     force: false,
+    fix: false,
+    fixDryRun: false,
+    write: false,
+    branches: false,
     help: false,
     version: false,
   };
@@ -174,6 +212,24 @@ export function parseArgv(argv) {
         throw new UsageError(`unknown option "${token}"`);
       }
       name = SHORT_FLAGS[short];
+    }
+
+    if (name === 'changed') {
+      if (inlineValue !== null) {
+        if (inlineValue === '') throw new UsageError('option "--changed" needs a revision, for example --changed=HEAD');
+        options.changed = inlineValue;
+      } else if (index < argv.length && !argv[index].startsWith('-') && argv[index] !== '-') {
+        // A bare token after --changed is the revision. When the scan path
+        // follows the flag instead, use the unambiguous --changed=ref form.
+        options.changed = argv[index];
+        index += 1;
+      } else {
+        options.changed = 'HEAD';
+      }
+      if (options.changed.startsWith('-')) {
+        throw new UsageError(`refusing revision "${options.changed}": a revision must not start with "-"`);
+      }
+      continue;
     }
 
     if (BOOLEAN_FLAGS.has(name)) {
@@ -217,10 +273,13 @@ export function parseArgv(argv) {
         throw new UsageError('--max-findings must be a positive integer');
       }
       options.maxFindings = parsed;
-    } else if (name === 'include') {
-      options.include.push(value);
-    } else if (name === 'exclude') {
-      options.exclude.push(value);
+    } else if (name === 'include' || name === 'exclude') {
+      try {
+        assertValidGlob(value);
+      } catch (error) {
+        throw new UsageError(`--${name} contains an invalid glob: ${singleLine(error.message)}`);
+      }
+      options[name].push(value);
     } else if (name === 'plugin') {
       options.plugins.push(value);
     } else if (name === 'baseline' || name === 'write-baseline') {
@@ -238,17 +297,47 @@ export function parseArgv(argv) {
   options.target = positionals.length === 1 ? positionals[0] : null;
   options.command = options.command ?? 'scan';
 
-  if (options.command !== 'scan' && (options.include.length > 0 || options.exclude.length > 0)) {
-    throw new UsageError(`--include and --exclude are only valid for scan`);
+  const readsFiles = options.command === 'scan' || options.command === 'pin';
+  if (!readsFiles && (options.include.length > 0 || options.exclude.length > 0)) {
+    throw new UsageError('--include and --exclude are only valid for scan and pin');
   }
   if (options.command !== 'scan' && options.plugins.length > 0) {
     throw new UsageError('--plugin is only valid for scan');
   }
-  if (options.command !== 'scan' && (options.baseline !== null || options.writeBaseline !== null)) {
-    throw new UsageError('--baseline and --write-baseline are only valid for scan');
+  if (!readsFiles && options.baseline !== null) {
+    throw new UsageError('--baseline is only valid for scan and pin');
+  }
+  if (options.command !== 'scan' && options.writeBaseline !== null) {
+    throw new UsageError('--write-baseline is only valid for scan');
+  }
+  if (!readsFiles && options.changed !== null) {
+    throw new UsageError('--changed is only valid for scan and pin');
   }
   if (options.baseline !== null && options.writeBaseline !== null) {
     throw new UsageError('--baseline and --write-baseline cannot be used together');
+  }
+  if (options.command !== 'scan' && (options.fix || options.fixDryRun)) {
+    throw new UsageError('--fix and --fix-dry-run are only valid for scan');
+  }
+  if (options.fix && options.fixDryRun) {
+    throw new UsageError('--fix and --fix-dry-run cannot be used together');
+  }
+  if (options.fixDryRun && (options.output !== null || options.writeBaseline !== null)) {
+    throw new UsageError('--fix-dry-run writes no files, so it cannot be used with --output or --write-baseline');
+  }
+  if (options.fixDryRun && options.format !== null && options.format !== 'terminal') {
+    throw new UsageError('--fix-dry-run prints a diff, so it cannot be used with another format');
+  }
+  if (options.command !== 'pin' && (options.write || options.branches)) {
+    throw new UsageError('--write and --branches are only valid for pin');
+  }
+  if (options.command === 'pin') {
+    if (options.output !== null || options.failOn !== null || options.maxFindings !== null) {
+      throw new UsageError('--output, --fail-on and --max-findings are not valid for pin');
+    }
+    if (options.format !== null && options.format !== 'terminal' && options.format !== 'json') {
+      throw new UsageError('pin prints a diff or, with --format json, a list. It has no other format');
+    }
   }
   if (options.command !== 'init' && options.force) {
     throw new UsageError('--force is only valid for init');
@@ -268,7 +357,7 @@ function summarize(result) {
   } ${summary.filesScanned === 1 ? 'file' : 'files'}`;
   if (result.baseline === undefined) return line;
   const stale = result.baseline.stale.length;
-  return `${line} (${result.baseline.known} known, ${result.baseline.new} new, ${stale} stale baseline ${
+  return `${line} (${result.baseline.known} known, ${result.baseline.new} new, ${stale} ${result.complete === false ? 'unmatched' : 'stale'} baseline ${
     stale === 1 ? 'entry' : 'entries'
   })`;
 }
@@ -322,6 +411,35 @@ export function incompleteNotice(result, limit = 10) {
   return `${lines.join('\n')}\n`;
 }
 
+/**
+ * Plan the edits for some findings of a scan. Equal copies that a baseline
+ * cannot tell apart are all repaired or all left. A single file named through a
+ * link stays as it is.
+ */
+async function planScanFixes(target, scanned, wanted, config) {
+  let findings = wanted.filter((finding) => finding.ruleId === FIXABLE_RULE);
+  const held = [];
+  let plan;
+  for (;;) {
+    plan = planFixes({ ...scanned, findings }, { maxFileSize: config.maxFileSize });
+    const place = (entry) => `${entry.file}:${entry.line}:${entry.column}`;
+    const reasons = new Map(plan.skipped.map((entry) => [place(entry), entry.reason]));
+    const keys = heldCopies(findings, (finding) => reasons.has(place(finding)));
+    if (keys.size === 0) break;
+    // Without them the plan for the rest can differ, so it is made again.
+    for (const finding of findings) {
+      const { file, line, column } = finding;
+      if (keys.has(copyKey(finding))) held.push({ file, line, column, reason: reasons.get(place(finding)) ?? COPY_LEFT });
+    }
+    findings = findings.filter((finding) => !keys.has(copyKey(finding)));
+  }
+  plan.skipped = [...plan.skipped, ...held].sort(byPosition);
+  const stat = await fs.lstat(target);
+  if (!stat.isSymbolicLink() || (await fs.stat(target)).isDirectory()) return plan;
+  const refused = plan.fixed.map(({ file, line, column }) => ({ file, line, column, reason: 'the scan path is a link to a file' }));
+  return { files: [], fixed: [], skipped: [...plan.skipped, ...refused] };
+}
+
 export async function loadRulesForScan(configResult, cliPlugins) {
   const builtin = loadBuiltinRules();
   const configured = Array.isArray(configResult.config.plugins) ? configResult.config.plugins : [];
@@ -341,16 +459,45 @@ export async function loadRulesForScan(configResult, cliPlugins) {
   return [...builtin, ...pluginRules];
 }
 
-async function commandScan(options, io) {
+/** What a command for the same scan has to repeat. */
+function scanOptions(options) {
+  return {
+    target: options.target ?? '.',
+    ...(options.changed === null ? {} : { changed: options.changed }),
+    include: options.include,
+    exclude: options.exclude,
+    ...(options.config === null ? {} : { config: options.config }),
+    ...(options.baseline === null ? {} : { baseline: options.baseline }),
+    plugins: options.plugins,
+  };
+}
+
+function writeWarnings(io, warnings) {
+  for (const warning of warnings) {
+    write(io.stderr, `sentinel-lint: warning: ${singleLine(warning)}\n`);
+  }
+}
+
+async function isFile(file) {
+  try {
+    await fs.lstat(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The path to read, and the configuration that belongs to it. */
+async function openTarget(options, io) {
   const target = path.resolve(io.cwd, options.target ?? '.');
   let stat;
   try {
     stat = await fs.stat(target);
   } catch {
-    throw new UsageError(`scan path not found: ${options.target ?? '.'}`);
+    throw new UsageError(`${options.command} path not found: ${options.target ?? '.'}`);
   }
   if (!stat.isDirectory() && !stat.isFile()) {
-    throw new UsageError(`scan path is not a file or directory: ${options.target ?? '.'}`);
+    throw new UsageError(`${options.command} path is not a file or directory: ${options.target ?? '.'}`);
   }
 
   const configResult = await loadConfig({
@@ -358,16 +505,18 @@ async function commandScan(options, io) {
     cwd: io.cwd,
     ...(options.config === null ? {} : { configPath: options.config }),
   });
-  for (const warning of configResult.warnings) {
-    write(io.stderr, `sentinel-lint: warning: ${singleLine(warning)}\n`);
-  }
-
+  writeWarnings(io, configResult.warnings);
   const config = {
     ...configResult.config,
     include: [...configResult.config.include, ...options.include],
     exclude: [...configResult.config.exclude, ...options.exclude],
     failOn: options.failOn ?? configResult.config.failOn,
   };
+  return { target, stat, configResult, config };
+}
+
+async function commandScan(options, io) {
+  const { target, stat, configResult, config } = await openTarget(options, io);
 
   const resolvePath = (value) => (value === null ? null : path.resolve(io.cwd, value));
   const baselinePath = resolvePath(options.baseline);
@@ -384,16 +533,80 @@ async function commandScan(options, io) {
   // Read the baseline before scanning so that a broken one fails fast.
   const baseline = baselinePath === null ? null : await loadBaseline(baselinePath, options.baseline);
 
-  const rules = await loadRulesForScan(configResult, options.plugins);
-  const scanned = await scan({ root: target, config, rules });
-  const result = baseline === null ? scanned : applyBaseline(scanned, baseline);
+  // Resolve the changed file list before any plugin module is loaded: a
+  // failure here must not run code the repository or its config named.
+  let changedPaths = null;
+  let changedCommit = null;
+  if (options.changed !== null) {
+    ({ commit: changedCommit, files: changedPaths } = await changedSince(target, options.changed));
+  }
 
+  const rules = await loadRulesForScan(configResult, options.plugins);
+  let scanned = await scan({ root: target, config, rules });
+  let fixDiff = null;
+  // The baseline runs on the full result so known findings stay known even
+  // when --changed later hides them; the filter is the last step.
+  const compare = (found) => (baseline === null ? found : applyBaseline(found, baseline));
+  const limit = (found) => (changedPaths === null ? found : filterChanged(found, changedPaths));
+  if (options.fix || options.fixDryRun) {
+    const before = limit(compare(scanned));
+    const wanted = withCopies(before);
+    let plan = await planScanFixes(target, before, wanted, config);
+    if (options.fixDryRun) {
+      fixDiff = formatFixDiff(plan.files);
+    } else {
+      for (const file of plan.files) {
+        for (const other of [reportPath, writeBaselinePath]) {
+          if (other !== null && (await isSameFile(file.absolutePath, other))) {
+            throw new UsageError('the report or baseline would replace a file that --fix changes');
+          }
+        }
+      }
+      plan = await applyFixes(await fs.realpath(scanFolder), plan);
+      // Report what is on disk now, not what the first scan saw.
+      if (plan.files.length > 0) scanned = await scan({ root: target, config, rules });
+    }
+    write(io.stderr, formatFixSummary(plan, { dryRun: options.fixDryRun, quiet: options.quiet }));
+    write(io.stderr, knownLeftNotice(before, wanted, FIXABLE_RULE, 'fix').text);
+  }
+  const fullResult = compare(scanned);
+  const result = limit(fullResult);
+
+  const threshold = config.failOn ?? DEFAULT_CONFIG.failOn;
   const format = options.format ?? 'terminal';
-  const report = formatReport(format, result, {
+  const { isTTY, rows, columns } = io.stdout;
+  const screen = isTTY === true && (options.output === null || options.output === '-') ? { rows, columns } : {};
+  let overview = {};
+  if (format === 'terminal' && fixDiff === null && !options.quiet && needsOverview(result, screen)) {
+    const plan = await planScanFixes(target, result, withCopies(result, firstFindings(result)), config);
+    overview = {
+      next: nextStep(result, {
+        scan: { ...scanOptions(options), ...(options.failOn === null ? {} : { failOn: options.failOn }) },
+        fixable: plan.fixed.length,
+        recorded: options.writeBaseline,
+        isPartial: options.changed !== null || options.maxFindings !== null || (options.writeBaseline === null && (await isFile(path.resolve(io.cwd, BASELINE_NAME)))),
+        rules,
+      }),
+      repository: (stat.isDirectory() ? await readRepositoryName(target) : null) ?? undefined,
+    };
+  }
+  const fixable = format === 'agent' && fixDiff === null ? (await planScanFixes(target, result, withCopies(result), config)).fixed.length : 0;
+  const report = fixDiff ?? formatReport(format, result, {
+    screen,
+    ...overview,
+    fixable,
     version: VERSION,
     quiet: options.quiet,
     color: options.color ?? undefined,
+    failOn: threshold,
+    recheck: {
+      ...scanOptions(options),
+      // The commit id, because HEAD moves when the work is committed.
+      ...(changedCommit === null ? {} : { changed: changedCommit }),
+      failOn: threshold,
+    },
     ...(options.maxFindings === null ? {} : { maxFindings: options.maxFindings }),
+    ...(configResult.path === null ? {} : { configPath: configResult.path }),
   });
 
   if (options.output !== null) {
@@ -401,7 +614,12 @@ async function commandScan(options, io) {
       write(io.stdout, report);
     } else {
       const outputPath = path.resolve(io.cwd, options.output);
-      await writeInside(outputPath, options.output, guardedFolders, report);
+      try {
+        await writeInside(outputPath, options.output, guardedFolders, report);
+      } catch (error) {
+        if (error instanceof UsageError) throw error;
+        throw new UsageError(`could not write report file ${options.output}: ${error.code ?? error.message}`);
+      }
       if (!options.quiet) {
         write(io.stderr, `sentinel-lint: wrote ${format} report to ${path.relative(io.cwd, outputPath) || outputPath}\n`);
       }
@@ -413,20 +631,23 @@ async function commandScan(options, io) {
     }
   }
 
-  if (!result.complete && (format !== 'terminal' || (options.output !== null && options.output !== '-'))) {
+  if (!result.complete && (fixDiff !== null || format !== 'terminal' || (options.output !== null && options.output !== '-'))) {
     write(io.stderr, incompleteNotice(result));
   }
 
-  const threshold = config.failOn ?? DEFAULT_CONFIG.failOn;
+  if (fixDiff !== null && result.summary.omittedUnchanged !== undefined) {
+    write(io.stderr, `sentinel-lint: ${formatOmissions(result.summary)} because --changed is active\n`);
+  }
+
   if (writeBaselinePath !== null) {
     try {
-      await writeInside(writeBaselinePath, options.writeBaseline, guardedFolders, formatBaseline(result.findings));
+      await writeInside(writeBaselinePath, options.writeBaseline, guardedFolders, formatBaseline(fullResult.findings));
     } catch (error) {
       if (error instanceof UsageError) throw error;
       throw new BaselineError(`could not write baseline file ${options.writeBaseline}: ${error.code ?? error.message}`);
     }
     if (!options.quiet) {
-      const count = result.findings.length;
+      const count = fullResult.findings.length;
       write(
         io.stderr,
         `sentinel-lint: wrote baseline with ${count} ${count === 1 ? 'finding' : 'findings'} to ${options.writeBaseline}\n`,
@@ -442,6 +663,36 @@ async function commandScan(options, io) {
   return exitCodeFor(result, threshold);
 }
 
+/**
+ * Pin actions. A lookup that failed comes before findings in the exit code,
+ * unlike in a scan: the same command can do more when it runs again.
+ */
+async function commandPin(options, io) {
+  const { target, stat, config } = await openTarget(options, io);
+  if (!stat.isDirectory() && (await fs.lstat(target)).isSymbolicLink()) {
+    throw new UsageError('the pin path is a link to a file. Give the path of the real file instead');
+  }
+  const lookup = createLookup(readApiSettings(io.env), io.fetch);
+  const baseline = options.baseline === null ? null : await loadBaseline(path.resolve(io.cwd, options.baseline), options.baseline);
+  const changed = options.changed === null ? null : await changedSince(target, options.changed);
+  let result = await scanUnpinned(target, config);
+  if (baseline !== null) result = applyBaseline(result, baseline);
+  if (changed !== null) result = filterChanged(result, changed.files);
+  if (result.rules.length === 0) writeWarnings(io, ['actions/unpinned-action is off in the configuration, so there is nothing to pin']);
+  let plan = await planPins(result, lookup, { branches: options.branches, maxFileSize: config.maxFileSize });
+  if (options.write) plan = await applyFixes(await fs.realpath(stat.isDirectory() ? target : path.dirname(target)), plan);
+
+  const show = { write: options.write, quiet: options.quiet, host: lookup.host, stats: lookup.stats };
+  if (options.format === 'json') write(io.stdout, formatPinJson(plan, result, show));
+  else if (!options.write) write(io.stdout, formatFixDiff(plan.files));
+  write(io.stderr, formatPinSummary(plan, result, show));
+  if (!result.complete) write(io.stderr, incompleteNotice(result));
+
+  if (!isPinComplete(plan, result)) return EXIT_CODES.incomplete;
+  const isLeft = plan.skipped.length > 0 || (!options.write && plan.fixed.length > 0);
+  return isLeft ? EXIT_CODES.findings : EXIT_CODES.ok;
+}
+
 async function commandRules(options, io) {
   const target = path.resolve(io.cwd, options.target ?? '.');
   const configResult = await loadConfig({
@@ -449,9 +700,11 @@ async function commandRules(options, io) {
     cwd: io.cwd,
     ...(options.config === null ? {} : { configPath: options.config }),
   });
+  writeWarnings(io, configResult.warnings);
 
   const rules = await loadRulesForScan(configResult, options.plugins);
-  const { rules: active } = resolveRules(rules, configResult.config);
+  const { rules: active, diagnostics } = resolveRules(rules, configResult.config);
+  writeWarnings(io, diagnostics.map((entry) => entry.message));
 
   if (options.format === 'json') {
     write(
@@ -490,6 +743,44 @@ async function commandRules(options, io) {
   return EXIT_CODES.ok;
 }
 
+async function commandMcp(options, io) {
+  const target = path.resolve(io.cwd, options.target ?? '.');
+  let stat;
+  try {
+    stat = await fs.stat(target);
+  } catch {
+    throw new UsageError(`mcp root not found: ${options.target ?? '.'}`);
+  }
+  if (!stat.isDirectory()) throw new UsageError(`mcp root is not a directory: ${options.target ?? '.'}`);
+  await serveMcp({
+    root: await fs.realpath(target),
+    input: io.stdin ?? process.stdin,
+    output: io.stdout,
+  });
+  return EXIT_CODES.ok;
+}
+
+async function commandExplain(options, io) {
+  if (options.target === null) {
+    write(io.stderr, 'sentinel-lint: explain needs a rule id, for example "sentinel-lint explain actions/script-injection"\n');
+    return EXIT_CODES.usage;
+  }
+  try {
+    write(io.stdout, await explainRule(options.target));
+    return EXIT_CODES.ok;
+  } catch (error) {
+    if (error instanceof ExplainError) {
+      write(io.stderr, `sentinel-lint: ${singleLine(error.message)}\n`);
+      if (error.suggestions.length > 0) {
+        write(io.stderr, 'sentinel-lint: closest known ids:\n');
+        for (const suggestion of error.suggestions) write(io.stderr, `sentinel-lint:   ${suggestion}\n`);
+      }
+      return EXIT_CODES.usage;
+    }
+    throw error;
+  }
+}
+
 const STARTER_CONFIG = {
   $schema: 'https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/schemas/sentinelrc.schema.json',
   failOn: 'warning',
@@ -523,7 +814,12 @@ async function commandInit(options, io) {
     }
   }
 
-  await writeInside(configPath, CONFIG_FILE, [target], `${JSON.stringify(STARTER_CONFIG, null, 2)}\n`);
+  try {
+    await writeInside(configPath, CONFIG_FILE, [target], `${JSON.stringify(STARTER_CONFIG, null, 2)}\n`);
+  } catch (error) {
+    if (error instanceof UsageError || !error.code) throw error;
+    throw new UsageError(`could not write ${CONFIG_FILE}: ${error.code}`);
+  }
   write(io.stdout, `sentinel-lint: wrote ${path.relative(io.cwd, configPath) || configPath}\n`);
   return EXIT_CODES.ok;
 }
@@ -536,13 +832,18 @@ async function commandInit(options, io) {
  * @param {NodeJS.WritableStream} [io.stdout]
  * @param {NodeJS.WritableStream} [io.stderr]
  * @param {string} [io.cwd]
+ * @param {Record<string, string | undefined>} [io.env] Only pin reads it, for the address and the token.
+ * @param {typeof fetch} [io.fetch] Only pin calls it.
  * @returns {Promise<number>} Exit code.
  */
 export async function run(argv, io = {}) {
   const streams = {
     stdout: io.stdout ?? process.stdout,
     stderr: io.stderr ?? process.stderr,
+    stdin: io.stdin,
     cwd: io.cwd ?? process.cwd(),
+    env: io.env ?? process.env,
+    fetch: io.fetch ?? globalThis.fetch,
   };
 
   let options;
@@ -567,7 +868,10 @@ export async function run(argv, io = {}) {
 
   try {
     if (options.command === 'scan') return await commandScan(options, streams);
+    if (options.command === 'pin') return await commandPin(options, streams);
     if (options.command === 'rules') return await commandRules(options, streams);
+    if (options.command === 'explain') return await commandExplain(options, streams);
+    if (options.command === 'mcp') return await commandMcp(options, streams);
     if (options.command === 'init') return await commandInit(options, streams);
     throw new UsageError(`unknown command "${options.command}"`);
   } catch (error) {
@@ -575,7 +879,10 @@ export async function run(argv, io = {}) {
       error instanceof UsageError ||
       error instanceof ConfigError ||
       error instanceof PluginError ||
-      error instanceof BaselineError
+      error instanceof BaselineError ||
+      error instanceof ExplainError ||
+      error instanceof ChangedError ||
+      error instanceof ApiSettingsError
     ) {
       write(streams.stderr, `sentinel-lint: ${singleLine(error.message)}\n`);
       return EXIT_CODES.usage;

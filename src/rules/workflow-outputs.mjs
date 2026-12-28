@@ -8,7 +8,7 @@
 import { lexShell } from './expression-taint.mjs';
 import { describeExpression, findExpressions } from './expressions.mjs';
 import { scriptLines } from './run-script.mjs';
-import { posixShellScope, sourcePositionAt } from './workflow-steps.mjs';
+import { shellScope, sourcePositionAt } from './workflow-steps.mjs';
 import { lowerText, mapEntries, resolveNode, scalarNode, scalarOffset } from './yaml-reader.mjs';
 
 const MAX_PROPAGATION_PASSES = 64;
@@ -28,7 +28,7 @@ const ECHO_FLAGS = new Set(['-n', '-e', '-E', '-ne', '-en', '-nE', '-En']);
 const ASSIGNMENT_BUILTINS = new Set(['export', 'readonly', 'declare', 'local']);
 const COMMAND_SEPARATORS = new Set(['newline', ';', ';;', '&', '&&', '||', '|', '(', ')']);
 const REDIRECTION_OPERATORS = new Set(['<', '>', '>>', '<<', '<<-', '>|', '<>']);
-const OUTPUT_WRITE_REDIRS = new Set(['>', '>>', '>|', '<>']);
+const OUTPUT_WRITE_REDIRS = new Set(['>', '>>', '>|']);
 const CONDITIONAL_SEPARATORS = new Set(['&&', '||', '|', '(', ')']);
 const RESERVED_PREFIXES = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', '!', 'time', '{']);
 const OUTPUT_RESERVED_RE = /(?:then|do|else|elif|if|while|until|time)(?=[\s;&|()<>]|$)|[!{](?=\s)/y;
@@ -634,6 +634,8 @@ function dropFdPrefix(words, operatorToken) {
 }
 
 function isStdoutWriteRedir(redir) {
+  // `<>` alone opens stdin for read/write; only `1<>` writes to stdout.
+  if (redir.operator === '<>') return redir.fd === '1' && isGithubOutputTarget(redir.word);
   return OUTPUT_WRITE_REDIRS.has(redir.operator) && (redir.fd === null || redir.fd === '1') && isGithubOutputTarget(redir.word);
 }
 
@@ -650,8 +652,8 @@ function isStaticWord(word, set) {
 function parseStepScript(step, diagnostics) {
   if (step.run === null || step.duplicateRun || step.duplicateEnv) return null;
   if (!GITHUB_OUTPUT_RE.test(step.run.text)) return null;
-  const { shell, posix, explicit } = posixShellScope(step);
-  if (!posix) return null;
+  const { shell, reader, explicit } = shellScope(step);
+  if (reader !== 'posix') return null;
 
   const expressions = findExpressions(step.run.text);
   const mask = maskExpressions(step.run.text, expressions);

@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { parseJsonDocument } from '../src/json-pos.mjs';
 import { analyzeShellTaint, lexShell } from '../src/rules/expression-taint.mjs';
 import { buildMcpToxicGraph, mitigationFor, packageIdentity } from '../src/rules/mcp-graph.mjs';
-import { getEntries, getMember } from '../src/json-pos.mjs';
+import { getMember } from '../src/json-pos.mjs';
 import { getMcpServers } from '../src/rules/helpers.mjs';
 import { correlateChainEvidence } from '../src/rules/correlation.mjs';
-import { indexWorkflowSteps, posixShellScope } from '../src/rules/workflow-steps.mjs';
+import { indexWorkflowSteps, shellScope } from '../src/rules/workflow-steps.mjs';
 
 function events(script, name = 'TAINTED') {
   return analyzeShellTaint(script, [{ name, sourceEnv: name }]).events;
@@ -42,12 +42,12 @@ test('workflow step model marks duplicate run keys ambiguous', () => {
 
 test('workflow step shell scope skips explicit non POSIX shells', () => {
   const [step] = indexWorkflowSteps(`jobs:\n  test:\n    steps:\n      - shell: pwsh\n        run: echo $env:X\n`);
-  assert.equal(posixShellScope(step).posix, false);
+  assert.equal(shellScope(step).reader, 'powershell');
 });
 
 test('workflow step shell scope analyzes unspecified Linux shells', () => {
   const [step] = indexWorkflowSteps(`jobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hi\n`);
-  assert.equal(posixShellScope(step).posix, true);
+  assert.equal(shellScope(step).reader, 'posix');
 });
 
 test('shell lexer treats single quotes and comments as non uses', () => {

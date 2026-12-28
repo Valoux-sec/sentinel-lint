@@ -8,7 +8,7 @@
 
 import { defineRule } from '../rule-api.mjs';
 import { reportFindingLimit } from './helpers.mjs';
-import { YAML_FALSE_WORDS, YAML_TRUE_WORDS, readYamlFile } from './yaml-file.mjs';
+import { YAML_FALSE_WORDS, YAML_TRUE_WORDS, keptTree, readYamlFile } from './yaml-file.mjs';
 import { lowerWord, readYaml, resolveNode, scalarNode, scalarOffset, visitEntries } from './yaml-reader.mjs';
 
 const DOCS = 'docs/rules.md#';
@@ -157,6 +157,27 @@ function maskHelmActions(text) {
 }
 
 /**
+ * What a mapping merges, the winner first. With several `<<` keys the last one wins, because Kubernetes
+ * applies them in the order of the file.
+ */
+const mergeSources = (entries = []) => entries.map((entry) => entry.value).reverse();
+
+/** Earlier mappings of a list win, including the defaults they inherit themselves. */
+function* mergeOrder(sources, mergesOf, step) {
+  const stack = [...sources].reverse();
+  const visited = new Set();
+  while (stack.length > 0 && step()) {
+    const node = resolveNode(stack.pop());
+    if (node === null || visited.has(node)) continue;
+    visited.add(node);
+    if (node.kind === 'map') yield node;
+    else if (node.kind !== 'seq') continue;
+    const children = node.kind === 'seq' ? node.items : mergesOf(node);
+    for (let i = children.length - 1; i >= 0; i -= 1) stack.push(children[i]);
+  }
+}
+
+/**
  * Looks up settings by name. The own entry of a mapping replaces those that
  * come in through `<<` merge keys. What is known about a mapping is kept, so a
  * large one is read once, and so is a merged one that many others share.
@@ -189,24 +210,16 @@ function settingReader(names) {
     return !reader.limited;
   }
 
-  /** The entries of a name in all mappings that merge keys bring in. */
+  /** Keep duplicate keys in the first mapping that supplies the setting. */
   function findMerged(sources, name) {
-    const found = [];
-    const visited = new Set();
-    const queue = [...sources];
-    for (let next = 0; next < queue.length; next += 1) {
-      if (!step()) return found;
-      const map = queue[next];
-      if (map === null || visited.has(map)) continue;
-      visited.add(map);
-      if (map.kind === 'seq') for (const item of map.items) queue.push(resolveNode(item));
-      if (map.kind !== 'map') continue;
-      const fields = fieldsOf(map);
-      for (const entry of fields.get(name) ?? []) found.push(entry);
-      for (const entry of fields.get('<<') ?? []) queue.push(resolveNode(entry.value));
+    const mergesOf = (map) => mergeSources(fieldsOf(map).get('<<'));
+    for (const map of mergeOrder(sources, mergesOf, step)) {
+      const own = fieldsOf(map).get(name);
+      if (own === undefined) continue;
+      reader.steps += own.length;
+      return own;
     }
-    reader.steps += found.length;
-    return found;
+    return [];
   }
 
   /** The same list for the same source, so that a caller can know it again. */
@@ -220,7 +233,7 @@ function settingReader(names) {
       reader.steps += own.length;
       return own;
     }
-    const sources = (fields.get('<<') ?? []).map((entry) => resolveNode(entry.value));
+    const sources = mergeSources(fields.get('<<')).map(resolveNode);
     if (sources.length !== 1) return findMerged(sources, name);
     let known = shared.get(sources[0]);
     if (known === undefined) shared.set(sources[0], known = new Map());
@@ -230,7 +243,7 @@ function settingReader(names) {
   return reader;
 }
 
-const manifests = new WeakMap();
+const syntaxReported = new WeakSet();
 
 /**
  * The YAML trees of a manifest. Comments can hold braces too, so a file that is
@@ -238,19 +251,16 @@ const manifests = new WeakMap();
  */
 function readManifest(ctx) {
   const manifest = readYamlFile(ctx);
-  let readings = manifests.get(ctx.file);
-  if (readings === undefined) {
-    const helm = ctx.text.includes('{{');
-    readings = manifest.errors.length === 0 || !helm ? [manifest] : [];
-    if (helm) {
-      const masked = readYaml(maskHelmActions(ctx.text));
-      readings.push(masked);
-      if (masked.errors.length > 0) {
-        const [error] = masked.errors;
-        ctx.diagnostic?.('yaml-syntax', `${ctx.path}: not valid YAML after Helm actions were masked at line ${error.line}, column ${error.column}: ${error.message}; the rest was still read`);
-      }
+  const readings = [manifest];
+  if (ctx.text.includes('{{')) {
+    const masked = keptTree(ctx, 'masked', () => readYaml(maskHelmActions(ctx.text)));
+    if (manifest.errors.length > 0) readings.pop();
+    readings.push(masked);
+    if (masked.errors.length > 0 && !syntaxReported.has(ctx.file)) {
+      syntaxReported.add(ctx.file);
+      const [error] = masked.errors;
+      ctx.diagnostic?.('yaml-syntax', `${ctx.path}: not valid YAML after Helm actions were masked at line ${error.line}, column ${error.column}: ${error.message}; the rest was still read`);
     }
-    manifests.set(ctx.file, readings);
   }
   if (readings.some((yaml) => yaml.truncated)) {
     ctx.diagnostic?.('yaml-work-limit', `${ctx.path}: YAML reader limit reached; later content was not analyzed`);
@@ -266,7 +276,7 @@ const isTrue = (value) => isBoolean(value, YAML_TRUE_WORDS);
 const isFalse = (value) => isBoolean(value, YAML_FALSE_WORDS);
 
 /** The number zero in any YAML spelling. As above, a quoted one needs a tag. */
-function isZero(value) {
+export function isZero(value) {
   return value !== null && (value.style === 'plain' ? !STRING_TAGS.has(value.tag) : INTEGER_TAGS.has(value.tag)) && /^[-+]?0(?:[0_]*(?:\.0+)?|[xob][0_]*0)$/.test(value.value);
 }
 
@@ -726,6 +736,7 @@ function apparmorAnnotationCheck(settings) {
         known.names.add(key);
         if (scalarNode(entry.value)?.value === 'unconfined') known.unconfined.push([key, entry]);
       }
+      known.merges.reverse(); // The last `<<` wins, as in mergeSources.
       index.set(map, known);
     }
     return known;
@@ -743,13 +754,10 @@ function apparmorAnnotationCheck(settings) {
       start = merges[0];
     }
 
-    const maps = new Set([start]);
-    for (const map of maps) {
-      if (map?.kind === 'seq') for (const item of map.items) maps.add(resolveNode(item));
-      if (map?.kind === 'map') for (const merged of read(map).merges) maps.add(merged);
+    const sources = [];
+    for (const map of mergeOrder([start], (node) => read(node).merges, settings.step)) {
+      sources.push(read(map));
     }
-    const sources = [...maps].filter((map) => map?.kind === 'map').map(read);
-    settings.steps += maps.size;
     if (sources.every((source) => source.unconfined.length === 0)) return;
     const names = new Set();
     for (const source of sources) {
@@ -886,9 +894,60 @@ export const writableRootFilesystemRule = defineRule({
   },
 });
 
+// Kubernetes v1.38 safe set, checked 2026-12-24:
+// https://kubernetes.io/docs/tasks/administer-cluster/sysctl-cluster/
+const SAFE_SYSCTLS = new Set([
+  'kernel.shm_rmid_forced', 'net.ipv4.ip_local_port_range',
+  'net.ipv4.tcp_syncookies', 'net.ipv4.ping_group_range',
+  'net.ipv4.ip_unprivileged_port_start', 'net.ipv4.ip_local_reserved_ports',
+  'net.ipv4.tcp_keepalive_time', 'net.ipv4.tcp_fin_timeout',
+  'net.ipv4.tcp_keepalive_intvl', 'net.ipv4.tcp_keepalive_probes',
+  'net.ipv4.tcp_rmem', 'net.ipv4.tcp_wmem',
+  'net.ipv4.tcp_slow_start_after_idle', 'net.ipv4.tcp_notsent_lowat',
+]);
+
+export const unsafeSysctlsRule = defineRule({
+  id: 'k8s/unsafe-sysctls',
+  title: 'Kubernetes pod configures an unsafe sysctl',
+  category: 'k8s',
+  severity: 'error',
+  cwe: 'CWE-250',
+  owasp: ['A05:2021-Security Misconfiguration'],
+  docsUrl: `${DOCS}k8sunsafe-sysctls`,
+  rationale:
+    'Sysctls outside the Kubernetes safe set can affect node stability or weaken isolation between pods. A compromised workload can gain influence beyond its container.',
+  fix: 'Remove unsafe sysctls from the pod securityContext or use only names in the documented Kubernetes safe set. Review any required exception with the cluster administrator.',
+  appliesTo: KUBERNETES_GLOBS,
+  check(ctx) {
+    const lists = new Set();
+    return checkPodSpecs(ctx, ['securityContext', 'sysctls', 'name'], (spec, settings, add) => {
+      for (const list of follow(settings, spec, ['securityContext', 'sysctls'])) {
+        if (list?.kind !== 'seq' || lists.has(list)) continue;
+        lists.add(list);
+        for (const item of new Set(list.items.map(resolveNode))) {
+          for (const setting of settings.find(item, 'name')) {
+            const node = scalarNode(setting.value);
+            // A name that a Helm template fills in is not known here.
+            // An action in front of the text, as in `{{ .Values.x }}-size`, is not part of the node.
+            if (node === null || ctx.text.slice(node.start, node.end).includes('{{') || /\}\}[ \t]*$/.test(ctx.text.slice(Math.max(0, node.start - 64), node.start))) continue;
+            const name = node.value;
+            // All safe names have separator dots only. Kubernetes swaps dots
+            // and slashes when the first separator is a slash; mixed spellings
+            // therefore cannot name any member of this safe set.
+            const normalized = name.includes('.') ? name : name.replaceAll('/', '.');
+            if (name && !SAFE_SYSCTLS.has(normalized)) {
+              add(setting, `This pod configures unsafe sysctl ${name}. Remove it or use a name in the documented Kubernetes safe set.`);
+            }
+          }
+        }
+      }
+    });
+  },
+});
+
 export const kubernetesRules = Object.freeze([
   privilegedContainerRule, hostNetworkEnabledRule, allowPrivilegeEscalationRule, runAsRootUserRule,
   hostPathVolumeRule, dangerousLinuxCapabilitiesRule, procMountUnmaskedRule,
   shareProcessNamespaceRule, automountServiceAccountTokenRule, seccompProfileUnconfinedRule,
-  apparmorProfileUnconfinedRule, writableRootFilesystemRule, hostPortExposedRule,
+  apparmorProfileUnconfinedRule, writableRootFilesystemRule, hostPortExposedRule, unsafeSysctlsRule,
 ]);

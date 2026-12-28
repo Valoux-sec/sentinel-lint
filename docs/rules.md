@@ -11,16 +11,111 @@ Severity meanings:
 - `warning`: supply chain or disclosure hygiene, fail the build by default
 - `info`: reserved for plugin rules that annotate without blocking
 
+## Who can write an input
+
+The title of a pull request is written by anyone. An input is not: it is set by
+the person who starts the workflow by hand, or by the workflow that calls it.
+`actions/script-injection`, `actions/env-file-injection` and
+`actions/expression-dataflow` therefore report a finding as a `warning` when it is
+about an input that no outside contributor can write, and when everything else in
+the script is known as well. These inputs are:
+
+- `inputs.NAME` and `github.event.inputs.NAME` in a workflow with
+  `workflow_dispatch` and without `workflow_call`, which takes write access to
+  start, when nothing in the repository starts it
+- the input of a reusable workflow, or of an action below `.github`, that is
+  called in this repository, when every call passes a value that is surely fixed
+
+The calls are followed through other reusable workflows and local actions, and a
+`default:` counts as well. A note on the finding says what decided:
+
+```text
+233:24  CRITICAL actions/script-injection  Untrusted expression "${{ inputs.branch }}" ...
+        note: Outside contributors can reach this input: .github/workflows/ci.yml:12 passes "${{ github.head_ref }}".
+41:18   CRITICAL actions/script-injection  Untrusted expression "${{ inputs.title }}" ...
+        note: Not known who writes this input: .github/workflows/ci.yml:19 passes "${{ steps.meta.outputs.title }}".
+```
+
+These values are surely fixed: text in the file, `github.sha`, `github.run_id`,
+`github.repository`, `github.ref`, `github.ref_name`, `github.actor` and the like,
+numbers, hashes and account names of the event, `runner`, `vars` and `secrets`,
+the result of a step or job, and `env` and `matrix` values made from these.
+`github.ref_name` is one of them because no event puts the branch of a fork there.
+
+Everything else is not known, and the severity of the rule stays:
+
+- A call passes the output of a step or job, a matrix made from one, or another
+  field of the event. The output may hold fixed text all the same, but the
+  scanner does not follow it.
+- A call passes a variable that no `env:` lists, or one of the workflow or job
+  behind the first step. Every step, action or program can write it again through
+  `GITHUB_ENV`.
+- Fixed text has a shell variable or a command in it, such as `'$TITLE'`.
+- The script uses anything else that is not known, see below.
+- A script or workflow here can start the workflow with inputs: `gh workflow run`,
+  the REST API, `createWorkflowDispatch` or an action made for it. When the name
+  of the workflow is not fixed there, that counts for all of them. Fixed inputs
+  and a start without inputs do not count, as long as the whole command is easy to
+  read. One inside a quoted text or a list of words always counts, because other
+  code can add to it.
+- Such a script is in a place without findings: a folder such as `build`, `dist`,
+  `target`, `vendor`, `coverage` or `out`, a path that is excluded, or a file that is
+  too large. These files are searched for this one thing. Up to 50,000 files and
+  folders and 64 MB of text are searched, and beyond that nothing is known.
+- A workflow was not read, because it is excluded, too large, a link or not valid
+  YAML, or because the scan is of one file or folder only. So was a local action
+  that a workflow uses, for example one from another checkout.
+- The callers are not in this repository: an action outside `.github`, which other
+  repositories use, or a reusable workflow or action that nothing here calls with
+  `./`.
+
+The whole script of the step has to be known, wherever and however it uses a
+value. `./deploy.sh ${{ inputs.tag }} "$TITLE"` keeps the severity although the
+quotes are right. Known are:
+
+- every `${{ }}` whose value is known by the list above
+- a variable from the `env:` around the step, by the same rules, when the script does
+  not run another file first that can change it, as `. ./vars.sh`, `call vars.cmd` and
+  every `.ps1` file can
+- variables that the runner sets, such as `GITHUB_SHA`, `RUNNER_TEMP` and `HOME`, but
+  not `GITHUB_HEAD_REF` or `GITHUB_EVENT_PATH`. Names such as `HOME` and `PATH` stop
+  being known when an earlier step of the job writes more than fixed text to
+  `GITHUB_ENV` or `GITHUB_PATH`, and they are not known in an action
+- a variable that the script itself surely set before, from known text only
+- the output of a command such as `date` or `echo "$NAME" | tr a-z A-Z`, which prints
+  only what it was given, and of `git rev-parse HEAD`
+
+The output of any other command is not known, and neither is what this reader does
+not understand, such as a group `{ ... } >> "$GITHUB_ENV"`. JavaScript, Python and
+other languages are not followed, so a finding there keeps its severity, also in
+`actions/github-script-injection`.
+
+Four things are not looked at. A program or file that the script starts can get text
+by itself, for example the title from an API, or set `PATH` for later steps. Another repository can call a reusable
+workflow that is also called here, and it can start a workflow here with a token. The
+scanner only sees this one. A program that is installed or downloaded can start a
+workflow as well, also one in `node_modules` or another folder of a tool. And a script
+that puts the command together from single words, or keeps it in a text or Markdown
+file, is not recognized.
+
+With `--fail-on error`, or `fail-on: high` in the GitHub Action, a warning does
+not fail the build. To give every finding of a rule the same severity again, name
+it in the configuration, also when it is the default:
+
+```json
+{ "rules": { "actions/script-injection": "critical" } }
+```
+
 ## actions/script-injection
 
-- Severity: critical
+- Severity: critical, or warning for [inputs that only the project sets](#who-can-write-an-input)
 - CWE: CWE-94
 - Files: `.github/workflows/*.yml`, `.github/workflows/*.yaml`, `action.yml` and `action.yaml` in any folder
 
 Catches a GitHub expression from an attacker controlled context placed directly
 inside a `run:` script, including block scalars. Pull request titles, issue
-bodies, commit messages, branch names and `workflow_dispatch` inputs are all
-outside contributor controlled.
+bodies, commit messages and branch names are all written by outside contributors.
+Inputs of workflows and actions are reported too.
 
 ```yaml
 # finding
@@ -46,8 +141,26 @@ Workflow inputs count as one line there.
 An env value that can only be fixed text, true or false, such as
 `${{ startsWith(github.event.issue.title, 'x') }}`, is not untrusted.
 
-Not covered: `defaults.run.shell`, and untrusted text that arrives through a step output or a matrix
-value. The `script:` input of `actions/github-script` has its own rule, below.
+The same holds for an expression directly in `run:`.
+`${{ inputs.beta && '--tag beta' || '' }}` can only print text that you wrote, so
+it is not reported. `${{ inputs.beta || '--tag beta' }}` can print the input, so
+it is reported. So is `${{ secrets[inputs.name] }}`, where the input picks the value.
+An input with the type `boolean` is not reported in a workflow that only has the
+triggers `workflow_dispatch` and `workflow_call`, and neither is a `number` when
+`workflow_call` is the only one. `github.event.inputs` always holds text.
+An input that only chooses between values you named, such as
+`${{ inputs.prod && secrets.LIVE || secrets.TEST }}`, is not reported.
+
+A named matrix key in a job can carry untrusted text when an axis value or
+an entry under `strategy.matrix.include` can print that text. Accessing a
+specific property keeps fixed sibling properties clean. The same key in
+another job is checked with that job's own matrix.
+
+Not covered: `defaults.run.shell`, step outputs, and a whole matrix or
+`include` list built by an expression. The `script:` input of
+`actions/github-script` has its own rule, below.
+
+[`--fix`](configuration.md#fixing-findings) can repair many findings of this rule.
 
 ## actions/github-script-injection
 
@@ -81,27 +194,120 @@ runs that input as JavaScript, so the expanded text becomes code.
 An expression inside a JavaScript comment is still reported, because a newline
 in the value ends the comment. The rule uses the same list of untrusted contexts
 as `actions/script-injection` and reads the same spellings of an expression and
-of the YAML around it, including `env.NAME` with an untrusted value.
+of the YAML around it, including `env.NAME` with an untrusted value. An
+expression that can only be fixed text, true or false is not reported here
+either.
 
 ## actions/expression-dataflow
 
-- Severity: error
+- Severity: error, or warning for [inputs that only the project sets](#who-can-write-an-input)
 - CWE: CWE-94
 - Files: workflow files and composite action metadata
 
 Tracks only one bounded dataflow shape: an untrusted GitHub expression assigned
-in a step `env:` mapping and then used in the same step's POSIX-like `run:`
-script. Safe double-quoted `"$NAME"` data uses are accepted. Unquoted expansion,
+in a step `env:` mapping and then used in the same step's POSIX-like, PowerShell
+or cmd `run:` script. PowerShell and cmd are explained below. In POSIX-like
+shells, safe double-quoted `"$NAME"` data uses are accepted. Unquoted expansion,
 command-position use, `eval`, `source`, `trap` and shell `-c` consumers are
 reported, including simple copies such as `COPY="$TAINTED"`, `COPY+=`,
-`printf -v`, `${COPY:=...}` and `set --`. The script in `trap '...'` is read
+`printf -v`, `${COPY:=...}`, `set --` and `for COPY in "$TAINTED"`. The script in `trap '...'` is read
 with the values that stand in front of it. So is a command that prints the text
 for a shell to run, as in `echo "$NAME" | bash`, `eval "$(echo "$NAME")"` and
 `bash <(echo "$NAME")`. Text quoted with `printf %q` or `@sh` of `jq` is
 accepted there.
 
-In `(( ))`, `$(( ))` and `let`, bash also reads a bare `NAME` and runs a command
-in a subscript of its value. That is reported, unless a program made the value.
+In Bash, `files=($CHANGED_FILES)` splits the value into words and expands
+filename patterns before storing the elements. The rule reports the use in
+`tar "${files[@]}"` and points back to the assignment. The quotes around the
+array cannot put a file name with spaces back together. For a single value,
+use `files=("$CHANGED_FILES")`. To replace the entire array with one file name
+per line in Bash 4 or later, use `mapfile -t files <<< "$CHANGED_FILES"`.
+This gives one empty element for empty input. To keep other arguments, quote
+the value in place or read the lines into a separate array and append them
+with `files+=("${extra[@]}")`. Keep the quotes around `"${files[@]}"`.
+
+Code on the command line of another program is reported in the same way:
+`python3 -c`, `perl -e`, `ruby -e`, `node -e` and `-p`, `bun -e`, `deno eval`,
+`php -r`, `Rscript -e`, `lua -e`, `osascript -e` and the program of `awk`.
+Keep that code fixed and read the value from the environment inside it, as in
+`python3 -c 'import os; print(os.environ["NAME"])'`. An argument behind the code
+is accepted for `python3` and `deno`, and `awk` takes the value with
+`-v name="$NAME"`. Other programs do not take it as plain data:
+
+- `node`, `bun`, `ruby`, `php` and `osascript` go on reading options, so a value
+  that starts with a dash, such as `--eval=...` for `node`, can change what runs.
+  Put `--` in front of it, as in
+  `node -e 'console.log(process.argv[1])' -- "$NAME"`.
+- `perl` does the same, and with `-n`, `-p`, `-a`, `-F` or `<>` it also opens its
+  arguments, where a name that ends in `|` runs as a command. Use `$ENV{NAME}`.
+- `lua` runs its first argument as a script, so use `os.getenv`.
+- `Rscript` reads a later `-e`, so use `Sys.getenv` for more than one value.
+
+A program behind `sudo` or `env` is followed too, but not one that another tool
+starts, such as `uv run python -c`.
+
+The input of a command counts as well. A here-string such as `<<< "$NAME"` and
+text in a pipe are followed into shells, interpreters such as `python3`, `read`,
+loops, functions, files and the script of `bash -c`. A here-string is accepted
+only where it is certain to be data: for `read` and `mapfile`, whose variables are
+followed, and for programs such as `jq`, `grep` or `git commit -F -` when their
+output goes to the log, to `$GITHUB_OUTPUT`, to the job summary, into a variable
+or into a comparison in `[[ ]]`. Every other here-string is reported. Behind a
+plain pipe, as in `echo "$NAME" | tool`, a program that sentinel-lint does not
+know is not reported.
+
+Within the same script, the rule tracks text that echo or printf writes to a
+file, the expansions of an unquoted here-document such as `cat > file <<EOF`,
+and output sent there by a bare exec redirection or by the redirection of a
+block. That includes a numbered or named descriptor, as in `exec 3> file` and
+later `>&3`, or `{ ... >&3; } 3> file`, until it is closed, opened on another
+file or made a copy of another output, as in `exec 3>&1`. Text read back with `$(<file)` or `$(cat < file)` is
+tracked too. A here-document with a quoted delimiter expands nothing while the
+file is written. A descriptor copy such as 2>&1 does not end the command or hide
+the next redirection.
+
+A file is the same one under another spelling of its path, such as `./file`, and
+a `cd` is followed. Running it by its path, as in `./file`, counts like
+`bash file`. A name without a slash is looked up on PATH and is not followed. A
+variable in the path, as in `"$file"` or `"$dir/file"`, is replaced by its value
+when the script surely gives it one fixed text before. Without a known value,
+`"$file"` is only the same file as another `"$file"`. A
+write inside `$(...)`, `<(...)` or `bash -c '...'` counts for the commands behind
+it, but emptying the file there does not end the finding. Fixed text in the file,
+also from a here-document with a quoted delimiter, is judged where the file is
+run, like `bash -c '...'`: an unquoted `$NAME` in it is reported when `NAME` holds
+untrusted text and is exported, as every `env` name is. A file that `.` or
+`source` reads also sees names that are not exported. The text of a `printf` with
+a fixed format of `%s` and `%b` counts as well.
+
+A file that gets the text of such a file is followed too, as with `cp`, `mv`, `cat`,
+`sed`, `head` or `grep`. After `cp f.sh dir/` the copy is `dir/f.sh`, also with
+`cp -t dir f.sh` or `--target-directory=dir`. `cp -r`, `mv` and `rsync -a` bring the files
+of a folder along, and a `*` in the name of a file that one of them copies stands for
+every file that the script wrote there. Behind 500 such files the rest of the script is
+read without following more copies. A value that `sed` puts into a script counts as
+well, as in `sed -i "s|VERSION|$NAME|" deploy.sh; ./deploy.sh`. Programs that only
+start another one do not hide it: `timeout`, `nohup`, `setsid`, `stdbuf`, `xargs` and
+`find -exec`. The files that `xargs` or `find` put in place of `{}` are not known.
+
+The finding ends when the file is surely emptied before it runs, as in
+`: > file` or `: > "$file"`, or gets only fixed text, also from
+`cp safe.sh file`, `mv` or `cat safe.sh > file` when this script wrote `safe.sh`. It stays when the redirection might be
+skipped, when it appends, when noclobber can block `>` (also from `shell: bash -C {0}`
+or SHELLOPTS in env), after a `umask` that takes away the write permission, and
+when an earlier command can still write in the background. It comes back when a
+later command is not known to leave files alone, such as `cp`, `git checkout` or
+a program of your own, because that can put the old text back. The rule also
+recognizes standard input as script input for psql with a file option naming
+/dev/stdin or an equivalent descriptor, and for simple SSH commands that run
+psql or make with its makefile on standard input. An argument to a plain
+remote reader, such as the search word in grep, does not name a program to run.
+
+In `(( ))`, `$(( ))`, `$[ ]` and `let`, Bash also reads a bare `NAME` and runs a
+command in a subscript of its value. That is reported, unless a program made
+the value. The rule also checks text copied into arithmetic by a command
+such as `echo`, including inside a simple group or `if`. Both operands of a
+numeric comparison such as `[[ $(echo "$NAME") -gt 0 ]]` count as arithmetic.
 
 A digit test such as `[[ $NAME =~ ^[0-9]+$ ]]` makes the value a number only
 where it guards the use: behind `test || exit 1`, `test || return` in a function
@@ -109,6 +315,84 @@ or `test || { ...; exit 1; }` in the same block, behind `test &&`, in the branch
 of an `if` that the test chooses, and after an `if` whose other branch ends in
 `exit` or `return`. A test with any other form around it changes nothing, and
 neither does one whose name can be written again before the use.
+
+**PowerShell.** A step is read as PowerShell when its shell is `pwsh` or
+`powershell`, from the step, the job defaults or the workflow defaults. So is a
+step without a shell when `runs-on` has only Windows labels. A `runs-on` from a
+matrix is still read as Bash. These uses are reported:
+
+- `Invoke-Expression` and `iex`, also behind a pipe as in `$env:NAME | iex`
+- `& $env:NAME` and `. $env:NAME`, where the value picks the command
+- `[scriptblock]::Create($env:NAME)`
+- `pwsh -Command`, `-c` and the other short forms, the same for `powershell`, a
+  script on standard input as in `$env:NAME | pwsh -Command -`, and
+  `powershell "$env:NAME"`, because Windows PowerShell takes a bare argument as
+  the command
+- `cmd /c`, `bash -c`, `python -c`, `node -e` and similar inline code
+
+Copies are followed through assignments, strings, `+`, `-f`, `-replace`,
+`-split`, `-join`, methods such as `.Trim()`, pipelines, script blocks, loops
+and functions of the same script. Each parameter gets its own argument, by name, alias
+or position. An option that a simple function does not know goes to `$args` with
+the argument behind it. A parameter with `ValueFromRemainingArguments` gets what is
+left over. `Func @table` gives the values of `$table = @{ Name = $env:NAME }` to the
+parameters with these names, unless other code uses the table before. When it is not
+clear which parameter gets what, as with a list behind `@`, every parameter gets all of
+them. A function that is defined more than once can run with any of its definitions.
+The arguments of `Start-Job`
+and `Invoke-Command` go to their script block, also as `-ArgumentList:$env:NAME`. An `[int]`, `[switch]` or `[scriptblock]` parameter carries no text.
+`Write-Output $env:NAME` and
+`git checkout $env:NAME` are accepted, because PowerShell does not split a value
+into words. Windows PowerShell 5.1 does not escape double quotes inside a value
+when it starts another program, so there a value can still turn into more
+arguments. Fixed code is read as a script of its own: `iex 'tool $env:NAME'` is
+accepted, and `pwsh -Command 'iex $env:NAME'` is reported. Fixed text that is
+changed before it runs, as with `-f`, is not read again. Numbers and
+comparisons, such as `[int]$env:NAME` and `$env:NAME -eq 'x'`, end the finding.
+A pattern such as `if ($env:NAME -match '^\w+$')` does not. `$Matches` is clean
+only inside the `if` of a clean match, because a match that fails keeps the old
+text in it.
+
+Not covered yet: text that is written to a script file and run later,
+splatting into a command that is not a function of the script, `Start-Process`, `Add-Type`, `-EncodedCommand`, `Invoke-Command`
+with text, `$ExecutionContext.InvokeCommand`, aliases that the script makes, `Tee-Object
+-Variable`, `-OutVariable`, a calculated property as in
+`Select-Object @{N='x'; E={iex $_}}`, the
+message of a thrown error, and a value that is read with
+`[Environment]::GetEnvironmentVariable` or `Get-Item env:NAME`. A string or a
+bracket that never closes, or nesting that is too deep, gives a diagnostic.
+
+**cmd.** An effective shell of `cmd` or `cmd.exe` selects the batch reader,
+including settings inherited from job or workflow defaults. Percent expansion
+puts the value in the line before cmd reads its syntax. The rule reports
+`%NAME%` inside double quotes, in blocks, in tests, and in assignments, also
+with substring or replacement modifiers. `"%NAME:"=%"` is accepted for `echo`,
+`set`, `if`, `curl` and common `git` and `gh` commands, because no quote is left that
+could end the quoted text, and so is `"%COPY%"` after `set "COPY=%NAME:"=%"`. In a
+pipe, in `cmd /c`, in a block `( )` and after `setlocal EnableDelayedExpansion` that does
+not help (in a block a line break in the value ends the line), and
+neither does it when the text goes to a file, which another shell can run. Only
+`GITHUB_OUTPUT`, `GITHUB_ENV` and `GITHUB_STEP_SUMMARY` are known as files with data. A
+plain `%%NAME%%` is quiet, and so is `call echo %%NAME%%` with the same exception for
+files, because a real cmd.exe runs nothing there, while `call echo.%%NAME%%`, which starts
+a program for a path such as `\..\tool.cmd`, `call cmd /c echo %%NAME%%`
+and a block in a pipe, as in `(echo %%NAME%%) | tool`, are read again. Labels and
+remarks are skipped. A caret at the end of a remark does not join the next line.
+
+After `setlocal EnableDelayedExpansion`, `echo !NAME!` keeps the value as
+data. The rule reports delayed values handed to inline code such as `cmd /c`,
+`for /f` command input, `powershell -Command`, `bash -c`, `python -c` or
+`node -e`, and a delayed value that chooses the command. `echo !NAME! | tool` is
+reported too: cmd starts another cmd for its own commands in a pipe, and that one
+reads the text again. `cmd /v:on /c "echo !NAME!"` stays quiet. The rule follows
+simple `set` copies. A fixed assignment clears a binding when it is sure to run.
+
+The batch reader does not work out where a `goto` leads. In a script with jumps no
+assignment clears a binding. It does not follow subroutine arguments, `for`
+variables, files, values changed in a pipe, or copies through `set /p` and
+`for /f` output. It recognizes common inline code options without reading the
+full grammar of a child script. Unread constructs and analysis limits give a
+diagnostic.
 
 The rule is deterministic and also follows untrusted values written to
 `$GITHUB_OUTPUT` across steps in the same job (or composite action) and across
@@ -162,6 +446,10 @@ maintainer account takeover followed by a retag.
 # safe
 - uses: some-org/some-action@0123456789abcdef0123456789abcdef01234567
 ```
+
+`sentinel-lint pin` looks up the commits and shows the change as a diff, and
+`sentinel-lint pin --write` makes it. It asks `api.github.com`, while a scan never uses
+the network. See [pinning actions](configuration.md#pinning-actions).
 
 First-party `actions/*` and `github/*` references, workspace-local `./path`
 actions, self-repository `$/path` actions and `docker://` references are exempt.
@@ -297,7 +585,7 @@ finding still matters because those defaults can change without a code review.
 
 ## actions/env-file-injection
 
-- Severity: critical
+- Severity: critical, or warning for [inputs that only the project sets](#who-can-write-an-input)
 - CWE: CWE-94
 - OWASP: A03:2021-Injection
 - Files: workflow files and composite action metadata
@@ -322,6 +610,10 @@ write to `GITHUB_ENV` does not become dangerous merely because a later command
 prints untrusted text to stdout. `${{ github.env }}`, `$env:GITHUB_ENV`,
 `%GITHUB_ENV%` and a `{ ... } >> file` group count as the file. Continuation lines, heredocs, CRLF input and
 multiline GitHub expressions are followed.
+
+An expression that can only be fixed text, true or false, such as
+`${{ inputs.beta && 'beta' || 'latest' }}`, is not reported. A matrix key can
+carry untrusted text from an axis or an `include` entry in the same job.
 
 ## actions/self-hosted-runner-on-pr
 
@@ -425,12 +717,41 @@ whose answer a shell runs, as in `bash -c "$(curl ...)"`, is no ordinary one. Fo
 or keep its address in a variable.
 Protective warnings that tell the reader never to run the command are ignored.
 
+## agent/t3-code-auto-run-remote-script
+
+- Severity: error
+- CWE: CWE-494
+- OWASP: A08:2021-Software and Data Integrity Failures
+- Files: `t3.json` at any depth
+
+Flags a T3 Code project file (`t3.json`) whose `scripts` entry sets
+`runOnWorktreeCreate` or `runOnSettle` to the boolean `true` and whose
+`command` pipes downloaded content into a shell, such as
+`curl ... | sh`, `wget ... | bash`, `bash <(curl ...)` or
+`sh -c "curl ... | sh"`. Once a contributor has imported the scripts, T3 Code
+runs such a script by itself for each new worktree or each settled thread. The
+command then runs whatever the host returns that day, and nobody looks at it
+again.
+
+A script that only a person starts (neither flag set to `true`) is not
+reported. The string `"true"` is not the boolean `true` and stays silent, as
+do `false`, a missing flag, a non-string `command`, a `scripts` value that is
+not an array, and ordinary setup commands such as `pnpm install` or
+`curl -o file` without a shell pipe. Comments and trailing commas are read as T3 Code reads them. The detection
+is the same remote-shell reader that the Dockerfile and agent instruction
+rules use.
+
 ## container/missing-non-root-user
 
 - Severity: warning
 - CWE: CWE-250
 - OWASP: A05:2021-Security Misconfiguration
 - Files: `Dockerfile`, `Dockerfile.*` and `*.dockerfile`
+
+`Dockerfile.md` is documentation and is not read, in upper or lower case. A
+name with a common source code extension, such as `dockerfile.py` or
+`dockerfile.test.ts`, is not read either when it starts in lower case.
+`Dockerfile.go` is still read as a Dockerfile.
 
 Flags a final image stage with no effective `USER` instruction. A variable such
 as `USER ${APP_USER}` counts as an explicit decision because the scanner cannot
@@ -458,6 +779,13 @@ the exemption. `ENTRYPOINT`,
 `SHELL`, and other runtime-oriented instructions keep the finding. A normally
 named final stage never receives the literal-scratch shortcut. The artifact
 suppression never applies to `container/explicit-root-user`.
+
+Without that setting, a last literal `FROM scratch` stage with nothing but
+`COPY`, `ADD`, `ARG` and `LABEL` is reported as `info` with a note. Such an
+image has no command of its own, so a program in it only runs when somebody
+names it, as in `docker run IMAGE PROGRAM` or in the `command:` of a Compose file.
+Every other instruction keeps the `warning`, and so does an `ADD` of an archive,
+which can unpack a whole system.
 
 The rule also recognizes a narrow external non-root contract: the image must
 be exactly the configured repository, or below a configured namespace prefix
@@ -490,7 +818,9 @@ switches back; only the runtime image is reported.
 Flags `RUN` instructions that pipe `curl` or `wget` output into `sh`, `bash` or
 another shell, including `sudo` and `env` wrappers, shells named by path, shell
 `-c` wrappers, exec form, here-documents, `ONBUILD`, `bash <(curl ...)`,
-`eval "$(curl ...)"` and backslash continuations. A quoted echo example that only prints text is not flagged.
+`eval "$(curl ...)"` and backslash continuations. A here-string for a shell, as
+in `bash <<< "$(curl ...)"`, a pipe into `source /dev/stdin` and a variable that
+gets the download first, as in `x=$(curl ...); eval "$x"`, are flagged as well. A quoted echo example that only prints text is not flagged.
 A script given to `-c` is flagged when it runs the download. It is not flagged
 when all of it is plain text that can be read and no shell gets the download, as
 in `sh -c "curl ... | tar xz"`. A script with variables, backslashes, joined
@@ -501,7 +831,43 @@ A here-document is read when the `RUN` starts with it or with a shell, as in
 `RUN <<EOF` and `RUN bash <<EOF`. One that reaches a shell later in the line, as in
 `RUN cat <<EOF | sh`, is not.
 
+The rule is about shells and about one command that hands the download over. A
+download into another interpreter, as in `curl ... | python3`, a file that is
+saved and started later, and PowerShell are not covered.
+
 Use a pinned artifact and verify a checksum or signature before execution.
+
+## container/mutable-base-image
+
+- Severity: warning
+- CWE: CWE-1357
+- OWASP: A08:2021-Software and Data Integrity Failures
+- Files: Dockerfiles
+
+Flags every `FROM` instruction whose base image reference has no tag, uses
+`latest` (any case), or uses a floating channel tag (`stable`, `edge`,
+`nightly` or `canary`). Unpinned base images change whenever the publisher
+pushes a new build, which breaks reproducible builds and can introduce
+unreviewed changes without editing the repository.
+
+```dockerfile
+# finding
+FROM ubuntu
+FROM node:latest
+FROM debian:stable
+
+# safe
+FROM node:20.11.1-bookworm-slim
+FROM alpine@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+```
+
+Version tags, dated snapshot tags such as `stable-20240101` and images pinned
+with a valid digest (`@sha256:...`) are accepted. `FROM scratch`, references to
+earlier `AS <alias>` stages and values containing build variables such as
+`FROM $BASE` or `FROM node:${TAG}` are skipped. Default values declared in
+`ARG` (for example `ARG TAG=latest` with `FROM node:${TAG}`) are not resolved.
+Leading `FROM` flags such as `--platform=` are ignored when reading the image
+reference, and findings are capped at 100 per file.
 
 ## container/remote-add
 
@@ -642,6 +1008,60 @@ under `environment` or other settings stay clean. Sharing the host PID or
 IPC namespace removes process or shared-memory isolation between the container
 and the host. Remove both settings or scope IPC to `ipc: shareable` or a named
 service instead.
+
+## container/compose-apparmor-unconfined
+
+- Severity: error
+- CWE: CWE-250
+- OWASP: A05:2021-Security Misconfiguration
+- Files: Compose YAML files
+
+Flags `security_opt` entries that disable AppArmor confinement, such as
+`apparmor:unconfined` or `apparmor=unconfined`. Quoted and unquoted values,
+inline flow lists, YAML aliases, `<<` merge keys and Compose
+`${VAR:-default}` expressions are recognized, and matches are case-insensitive.
+
+```yaml
+services:
+  app:
+    image: example/app:1.0.0
+    security_opt:
+      - no-new-privileges:true    # clean
+      - apparmor:docker-default   # clean
+      - apparmor:unconfined       # finding
+```
+
+Remove the unconfined entry and use the default profile or an approved named
+profile such as `apparmor:docker-default`. A service's own `security_opt`
+overrides a merged `<<` key. Comments and other `security_opt` values stay
+clean.
+
+## container/compose-user-root
+
+- Severity: error
+- CWE: CWE-250
+- OWASP: A05:2021-Security Misconfiguration
+- Files: Compose YAML files
+
+Flags Compose services that explicitly set `user` to `root` or uid `0`,
+including `root:root`, `0:0`, `0:<gid>`, `root:<gid>`, quoted values, YAML
+aliases, `<<` merge keys and defaults such as `${APP_USER:-root}`. Only the user
+part before `:` is checked, so values like `1000:0` and `1000:root` stay clean.
+
+```yaml
+services:
+  app:
+    image: example/app:1.0.0
+    user: "1000:1000"   # clean
+    # user: root        # clean (comment)
+  admin:
+    image: example/app:1.0.0
+    user: "0:1000"      # finding
+```
+
+Set `user` to a dedicated non-root account or non-zero `uid:gid` and ensure any
+writable volumes match that account. A service's own `user` overrides a merged
+`<<` key, and `user` keys under `environment` or extension blocks stay clean.
 
 ## k8s/privileged-container
 
@@ -883,6 +1303,49 @@ spec:
 number, which Kubernetes rejects, and a value that a Helm template fills in. A
 port with `hostIP: 127.0.0.1` is reported too, because every process on the node
 can still reach it.
+
+## k8s/unsafe-sysctls
+
+- Severity: error
+- CWE: CWE-250
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Reports each `name` outside the Kubernetes safe sysctl set in a pod's
+`spec.securityContext.sysctls` sequence. Uses the same workload kinds and lists
+as `k8s/host-network-enabled`, including Pod, Deployment, StatefulSet, DaemonSet,
+Job and CronJob. Unsafe kernel parameters can affect node stability or weaken
+isolation between pods. Remove them or review required exceptions with the
+cluster administrator.
+
+```yaml
+kind: Pod
+spec:
+  securityContext:
+    sysctls:
+    - name: kernel.shmmax # finding
+      value: "65536"
+    - name: net.ipv4.tcp_syncookies # clean
+      value: "1"
+```
+
+The allowlist follows the [Kubernetes v1.38 documentation](https://kubernetes.io/docs/tasks/administer-cluster/sysctl-cluster/),
+checked 2026-12-24: `kernel.shm_rmid_forced`, `net.ipv4.ip_local_port_range`,
+`net.ipv4.tcp_syncookies`, `net.ipv4.ping_group_range`,
+`net.ipv4.ip_unprivileged_port_start`, `net.ipv4.ip_local_reserved_ports`,
+`net.ipv4.tcp_keepalive_time`, `net.ipv4.tcp_fin_timeout`,
+`net.ipv4.tcp_keepalive_intvl`, `net.ipv4.tcp_keepalive_probes`,
+`net.ipv4.tcp_rmem`, `net.ipv4.tcp_wmem`,
+`net.ipv4.tcp_slow_start_after_idle` and `net.ipv4.tcp_notsent_lowat`.
+The last two entered the safe set in Kubernetes 1.37. Slash-separated safe
+names such as `net/ipv4/tcp_syncookies` are also accepted.
+
+This is a static name allowlist check. It does not infer cluster or kernel
+versions, validate values, determine node configuration, or assess host-network
+restrictions on otherwise safe names. Container security contexts, disconnected
+mappings, comments and strings that merely describe YAML are ignored. Aliases,
+merge keys, flow mappings and scalar names use the shared YAML reader. Missing
+or non-scalar names and names that a Helm template fills in are not reported;
+findings are capped at 100 per file.
 
 ## k8s/writable-root-filesystem
 
@@ -1175,9 +1638,21 @@ messages or evidence.
 
 Finds vendor credential shapes for AWS access key ids, GitHub tokens (classic
 and fine grained), Slack tokens, Stripe live keys, Google API keys, npm tokens,
-Anthropic and OpenAI style keys, Hugging Face tokens and PEM private key
+Anthropic and OpenAI keys, Hugging Face tokens, Neon API keys, Neon
+database passwords (also inside a connection string) and PEM private key
 headers. A match with a word such as `example`, `placeholder` or `your_` within
 120 characters on the same line is skipped.
+
+A PEM private key header is skipped only when nothing in the file looks like
+its key. All of this has to be true:
+
+- a closing quote, a backtick, a slash that ends a regular expression or `...`
+  comes right after the header
+- no key-like text comes after it, which is 16 or more base64 characters with a
+  digit or a plus sign among them, also when they are split over several
+  strings or lines
+- the file has no `-----END` marker and no run of 40 or more such characters,
+  before or after the header
 
 The patterns match synthetic formats only. No real credential is embedded in
 this repository or its tests.
@@ -1201,18 +1676,31 @@ and column values still match the source.
 - Files: the same JavaScript and markup globs
 
 Flags `dangerouslySetInnerHTML`, `.innerHTML =` / `.outerHTML =` and
-`document.write`. Use `textContent`, an escaping template engine or a
+`document.write`. The assignment can also be `+=`, `??=`, `||=` or `&&=`, and a
+comparison is not one. Assignments to `innerHTML` or `outerHTML` are ignored when
+the entire value is fixed: a single string literal, a template literal without
+interpolation, fixed strings joined with `+`, or `null`, with brackets around
+the value or a joined piece allowed. One variable among the joined pieces and
+interpolated templates are still reported. `props.dangerouslySetInnerHTML` and its
+`__html` are ignored in a comparison with `==`, `!=`, `===` or `!==`, also behind
+`typeof`, and as the whole condition in `if (props.dangerouslySetInnerHTML)`. Every
+other use is reported. Use `textContent`, an escaping template engine or a
 maintained sanitizer.
 
 ## repo/child-process-injection
 
 - Severity: error
 - CWE: CWE-78
-- Files: JavaScript globs that mention `child_process`
+- Files: JavaScript globs that mention `child_process` outside a comment, or
+  quote it as a module name anywhere
 
 Flags `exec` and `execSync` calls whose first argument is a template literal
 with interpolation or a concatenation. Use `execFile` or `spawn` with an
 argument array so no shell parses the data.
+
+`exec` on a regular expression runs no command, so `/^a/.exec(text + x)` is not
+reported. That is also true for a `const` that holds a regular expression, when
+no parameter, import or other variable of the file has the same name.
 
 ```js
 // finding
@@ -1244,11 +1732,14 @@ expose sensitive configuration. Non-placeholder values are not necessarily
 credentials, so the rule reports a warning.
 
 Example and sample files are also scanned. Empty values, `true` and `false`,
-obvious placeholders, local addresses such as `http://localhost:8080/api` and
-standalone environment variable references are ignored. A placeholder word or a
-local host next to the shape of a token, a random looking value, a password or
-a query string is not. Only the first
-non-placeholder assignment per file is reported, without exposing its value.
+obvious placeholders, local addresses such as `http://localhost:8080/api`,
+standalone environment variable references, and masked values are ignored. A
+masked value is only asterisks or only the letter `x`, such as `*****` or
+`xxxxxxxx`. A key prefix `sk-` or `sb_publishable_` followed by `...`, such as
+`sk-...`, is ignored too. A placeholder word or a local host next to the shape
+of a token, a random looking value, a password or a query string is not. Only
+the first non-placeholder assignment per file is reported, without exposing its
+value.
 
 ```dotenv
 # finding
@@ -1258,6 +1749,8 @@ API_KEY=synthetic-secret-123
 API_KEY=your-api-key-here
 PASSWORD=sample-password
 TOKEN=changeme
+OPENAI_API_KEY=sk-...
+MASKED_KEY=*****
 ```
 
 Review committed dotenv values, move sensitive configuration to a secret
@@ -1362,6 +1855,208 @@ fd, path = tempfile.mkstemp()
 Use `tempfile.NamedTemporaryFile` or `tempfile.mkstemp`. Both create the file
 when they choose its name.
 
+## repo/python-flask-debug-true
+
+- Severity: warning
+- CWE: CWE-489
+- Files: `**/*.py`
+
+Flags `run(..., debug=True)` on a name that the file assigns from `Flask(...)`,
+and on `Flask(...)` directly. Flask then starts the Werkzeug debugger, whose
+console runs Python code from the browser and is protected only by a PIN.
+
+```python
+from flask import Flask
+app = Flask(__name__)
+app.run(debug=True)  # finding
+app.run(debug=os.environ.get("DEBUG") == "1")  # clean
+```
+
+A call under `if __name__ == "__main__":` is reported too, because
+`python app.py` also starts it on a server. Imported names such as
+`import flask as f` are followed. Other `run` functions, such as
+`asyncio.run(main(), debug=True)`, are not reported, and comments and string
+literals are ignored.
+
+The rule goes by the name in the whole file. Once a file assigns `app` from
+`Flask(...)`, every `app.run(debug=True)` in it is reported, also where a
+function has a parameter or another object with that name.
+
+Not covered: an app that only comes from another file or from a subclass of
+`Flask`, `app.debug = True`, and `debug` set in the app configuration, passed by
+position, or taken from a variable or `**kwargs`. A name such as `app` in
+`app = create_app()` is followed only if the file also assigns it from
+`Flask(...)`.
+
+## repo/python-hashlib-weak-hash
+
+- Severity: warning
+- CWE: CWE-328
+- Files: `**/*.py`
+
+Flags Python calls to `hashlib.md5`, `hashlib.sha1` and
+`hashlib.new("md5", ...)` or `hashlib.new("sha1", ...)`, including under an
+imported name such as `from hashlib import md5` or `import hashlib as hl`. A
+`md5(...)` that was not imported from `hashlib` is not reported, and neither
+are comments and string literals. A call that passes
+`usedforsecurity=False` is not reported, because that argument states the
+hash has no security purpose.
+
+MD5 and SHA-1 are cryptographically broken. Practical collision attacks exist
+for both, so neither is safe for signatures, integrity checks or password
+hashing.
+
+```python
+# finding
+digest = hashlib.md5(data).hexdigest()
+digest = hashlib.new("sha1", data).hexdigest()
+
+# safe
+digest = hashlib.sha256(data).hexdigest()
+digest = hashlib.blake2b(data).hexdigest()
+checksum = hashlib.md5(data, usedforsecurity=False).hexdigest()
+```
+
+Use `hashlib.sha256` or a stronger algorithm, and a password hash such as
+`hashlib.scrypt` for passwords. If MD5 or SHA-1 is only a checksum with no
+security purpose, pass `usedforsecurity=False` to say so.
+
+Not covered: an algorithm name taken from a variable, as in
+`hashlib.new(algorithm, data)`, and `usedforsecurity` passed through
+`**kwargs`.
+
+## repo/python-marshal-loads
+
+Severity: `error` | CWE: CWE-502 | Applies to: `**/*.py`
+
+Flags `marshal.load(...)` and `marshal.loads(...)` in Python files with a
+`marshal` import. These functions are unsafe on untrusted or maliciously crafted
+input and can crash the interpreter. Use a data-only format such as JSON for
+untrusted input, or restrict marshal data to trusted sources.
+
+```python
+import marshal
+value = marshal.loads(raw)
+```
+
+Recognizes module aliases, direct `from marshal import load, loads` imports
+(including aliases and parenthesized imports), and star imports. A
+`from marshal import ...` statement also enables the qualified `marshal` name.
+Comments and string contents are masked; `json.loads`, `marshal.dumps` and
+unrelated objects' `load` methods are ignored.
+
+This is a static source check: imports apply across the file, without Python
+scope or reassignment tracking. Dynamic imports and indirect calls are not
+resolved, and the rule does not determine whether the input is trusted.
+
+## repo/python-shelve-open
+
+Severity: `warning` | CWE: CWE-502 | Applies to: `**/*.py`
+
+Flags `shelve.open(...)` in Python files with a `shelve` import. `shelve` stores
+its values with `pickle`, so reading a value from a database file that someone
+else prepared can run arbitrary code. Use `sqlite3` or a JSON file for data that
+can come from outside, and only open shelve files that the program wrote itself.
+
+```python
+import shelve
+db = shelve.open(uploaded_path)
+```
+
+Recognizes module aliases, direct `from shelve import open` imports (including
+aliases and parenthesized imports), and star imports. Comments and string
+contents are masked. The built-in `open(...)`, a local function named `open` and
+other objects' `open` methods are ignored unless `open` comes from `shelve`.
+
+This is a static source check: imports apply across the file, without Python
+scope or reassignment tracking. Direct use of `shelve.Shelf` and
+`shelve.DbfilenameShelf` is not covered, and the rule does not determine whether
+the file is trusted.
+
+## repo/python-xml-etree-unsafe
+
+Severity: `warning` | CWE: CWE-776 | Applies to: `**/*.py`
+
+Flags calls that read XML with the Python standard library: `parse`,
+`iterparse`, `fromstring`, `fromstringlist`, `XML` and `XMLID` of
+`xml.etree.ElementTree` and `xml.etree.cElementTree`, `parse` and `parseString`
+of `xml.dom.minidom`,
+`xml.dom.pulldom` and `xml.sax`, `xml.sax.make_parser` and
+`xml.parsers.expat.ParserCreate`. These parsers expand entities, so with older
+versions of the expat library a small XML file can use up memory or processor
+time.
+
+```python
+# finding
+import xml.etree.ElementTree as ET
+tree = ET.parse(upload)
+
+# safe
+import defusedxml.ElementTree as ET
+tree = ET.parse(upload)
+```
+
+The import alone is not reported, because writing XML is safe. Imports with
+another name and `from ... import ...` are followed. XML text that is one fixed
+string is not reported, and neither is a name that is also imported from
+`defusedxml`, or a file that calls `defusedxml.defuse_stdlib()`. Methods of
+objects, such as `ElementTree().parse(...)`, are not covered, and the rule does
+not determine whether the XML is trusted.
+
+## repo/python-ssl-unverified-context
+
+Severity: `error` | CWE: CWE-295 | Applies to: `**/*.py`
+
+Flags `ssl._create_unverified_context(...)` in Python files and
+`_create_unverified_context` imported from `ssl` when it is called or assigned to
+`ssl._create_default_https_context`. This disables TLS certificate verification,
+exposing traffic to man-in-the-middle interception.
+
+```python
+# finding
+import ssl
+context = ssl._create_unverified_context()
+ssl._create_default_https_context = ssl._create_unverified_context
+
+# safe
+context = ssl.create_default_context()
+```
+
+Recognizes module aliases such as `import ssl as tls`, direct
+`from ssl import _create_unverified_context` imports (including aliases and
+parenthesized imports), whitespace around dots, and the function kept under
+another name first, as in `unverified = ssl._create_unverified_context`. Comments,
+strings and docstrings are masked. `ssl.create_default_context()`, another
+module's `_create_unverified_context` and a file that does not import `ssl` are ignored.
+
+This is a static source check: imports apply across the file, without Python
+scope or reassignment tracking. Dynamic imports and indirect calls are not
+resolved.
+
+## repo/python-verify-false
+
+- Severity: error
+- CWE: CWE-295
+- Files: `**/*.py`
+
+Flags Python calls that pass `verify=False` to `requests.get`, `post`, `put`,
+`delete`, `patch`, `head`, `options` or `request`, or to `httpx.get`, `post`,
+`Client` or `AsyncClient`. The client then accepts any TLS certificate, so
+anyone on the network path can read and change the traffic.
+
+```python
+requests.get(url, verify=False)  # finding
+requests.get(url, verify="/etc/ssl/certs/ca.pem")  # clean
+```
+
+Imported names such as `from requests import get` or `import httpx as h` are
+followed, as in `repo/python-subprocess-shell-true`. Comments and string
+literals are ignored.
+
+Not covered: calls on a session or client object, `session.verify = False`,
+other `httpx` functions, and a value that comes from a variable or from
+`**kwargs`.
+
 ## supply-chain/lifecycle-script
 
 Severity: `error` | CWE: CWE-829 | OWASP: A08:2021-Software and Data Integrity Failures | Applies to: `**/package.json`
@@ -1395,6 +2090,19 @@ Flags entries in `dependencies`, `devDependencies`, `optionalDependencies` and
 repository shorthand such as `owner/repo`, `github:owner/repo` or `gist:<id>`
 instead of a registry semver version.
 
+Two forms are accepted, because a tag or branch that moves cannot change them:
+
+- a git address that ends in a full 40 character commit: `owner/repo#<commit>`,
+  also with `github:`, `gitlab:` or `bitbucket:` before it or as an `https://` or
+  `git@` address of one of the three, `git+https://`, `git+ssh://` and `ssh://`.
+  A tag, a branch, a `semver:` range and a short commit are reported, also a commit
+  in capital letters or behind `commit=`, which npm reads as the name of a branch,
+  and so is every address without encryption
+- a folder inside the scanned folder whose `package.json` this scan has read, as in
+  `file:../lib`. A path that leaves the scanned folder, a folder that is not
+  scanned, such as `node_modules`, `vendor`, `dist` or an excluded one, a path
+  through a link, an absolute path and an archive such as `lib.tgz` are reported
+
 ```json
 {
   "dependencies": {
@@ -1403,6 +2111,8 @@ instead of a registry semver version.
     "bad-gist": "gist:11081aaa281",
     "bad-http": "http://example.com/pkg.tgz",
     "bad-shorthand": "example/pkg",
+    "good-commit": "github:example/pkg#0123456789abcdef0123456789abcdef01234567",
+    "good-folder": "file:./packages/lib",
     "good-semver": "^1.4.2",
     "good-workspace": "workspace:*"
   }
@@ -1465,6 +2175,61 @@ credentials. Comments, `index-url` alone, empty values and entries outside a
 single `--index-url` that combines or proxies both indexes, or pin exact
 versions with hashes. Findings are capped at 100 per file.
 
+## supply-chain/pip-http-index-url
+
+- Severity: warning
+- CWE: CWE-319
+- Files: `**/requirements*.txt`, `**/constraints*.txt`, `**/pip.conf`, `**/pip.ini`
+
+Reports plaintext `http://` package indexes set through `--index-url` or
+`-i` in requirements and constraints files, or through `index-url` inside
+a section of `pip.conf` or `pip.ini`. Use the HTTPS address of the index to
+protect downloads from on-path tampering.
+
+```text
+# finding
+--index-url http://packages.example.com/simple
+
+# safe
+--index-url https://packages.example.com/simple
+```
+
+Localhost and IPv4 and IPv6 loopback indexes stay clean. Finding messages omit
+URLs, which may contain credentials. Findings are capped at 100 per file.
+
+## supply-chain/pip-trusted-host
+
+- Severity: `error`
+- CWE: CWE-295
+- Files: `**/requirements*.txt`, `**/constraints*.txt`, `**/pip.conf`, `**/pip.ini`
+
+Reports nonempty `--trusted-host HOST` and `--trusted-host=HOST` options in
+requirements and constraints files, and `trusted-host` entries in pip configuration sections.
+Configuration keys are lowercased, underscores become hyphens and a leading
+`--` is removed, so `trusted_host` and `--trusted-host` are also recognized.
+These options let pip accept a package host without valid HTTPS certificate
+verification, allowing an attacker on the network path to replace packages.
+Remove the option, use HTTPS, and configure `cert` for a private certificate
+authority instead.
+
+```text
+# Finding in requirements.txt:
+--trusted-host packages.example.test
+# Clean:
+--index-url https://packages.example.test/simple
+demo==1.2.3
+```
+
+In `pip.conf` or `pip.ini`, `[global]` followed by `trusted-host = packages.example.test`
+is a finding. `cert = ca.pem` is clean. Requirements comments, quoted option
+values and continued lines are handled; pip configuration comments and indented
+multiline values are respected. A multiline trusted-host value produces one
+finding at its key. Findings point at the option or configuration key, omit host
+values, and are capped at 100 per file. pip ignores the option in a line that starts with a requirement, so that is clean.
+A shortened `--trusted` is not recognized. The rule does not resolve included files
+or environment variables, or infer which pip command will use a configuration
+section. Plain HTTP index URLs have a rule of their own.
+
 ## terraform/public-bucket-acl
 
 Severity: `critical` | CWE: CWE-732 | Applies to: `**/*.tf`
@@ -1498,6 +2263,308 @@ reported in every block, because modules, objects and S3-compatible storage
 take the same ones. Values that come from a variable or an expression are not
 resolved. Comments and heredoc text are skipped. Findings are capped at 100 per
 file.
+
+## terraform/unencrypted-ebs-volume
+
+Severity: `warning` | CWE: CWE-311 | Applies to: `**/*.tf`
+
+Flags an `aws_ebs_volume` resource that explicitly sets `encrypted = false`.
+Unencrypted block storage can expose data at rest to unauthorized access.
+
+```hcl
+# finding
+resource "aws_ebs_volume" "data" {
+  encrypted = false
+}
+
+# clean
+resource "aws_ebs_volume" "data" {
+  encrypted = true
+}
+```
+
+Set `encrypted = true` and use an appropriate KMS key. The string `"false"`
+counts too, because Terraform reads it as `false`. Comments, strings and heredoc
+bodies are skipped. Only direct attributes of the resource are checked, so
+nested blocks and other resource types do not match. Variables are not resolved.
+Missing attributes, provider defaults and account encryption settings are
+outside this rule's scope. Findings are capped at 100 per file.
+
+## terraform/unencrypted-rds-instance
+
+Severity: `warning` | CWE: CWE-311 | Applies to: `**/*.tf`
+
+Flags `aws_db_instance` and `aws_rds_cluster` resources that explicitly set
+`storage_encrypted = false`. Data and snapshots of an unencrypted RDS
+resource are stored without encryption at rest.
+
+```hcl
+# finding
+resource "aws_db_instance" "example" {
+  storage_encrypted = false
+}
+
+# safe
+resource "aws_rds_cluster" "example" {
+  storage_encrypted = true
+}
+```
+
+Set `storage_encrypted = true`. An existing instance has to be restored from an
+encrypted copy of its snapshot. The string `"false"` counts too, because
+Terraform reads it as `false`. Comments, strings and heredoc text are skipped.
+Only direct attributes of the resource are checked, and variables are not
+resolved. Findings are capped at 100 per file.
+
+## terraform/docdb-unencrypted-cluster
+
+Severity: `warning` | CWE: CWE-311 | Applies to: `**/*.tf`
+
+Flags `aws_docdb_cluster` resources that explicitly set
+`storage_encrypted = false`. The cluster data and snapshots are then stored
+without encryption at rest.
+
+```hcl
+# finding
+resource "aws_docdb_cluster" "example" {
+  storage_encrypted = false
+}
+
+# safe
+resource "aws_docdb_cluster" "example" {
+  storage_encrypted = true
+}
+```
+
+Set `storage_encrypted = true` when creating the cluster. An existing
+unencrypted cluster cannot be encrypted in place; create an encrypted
+replacement and migrate its data. When the setting changes on an existing
+cluster, Terraform plans to delete the cluster and create a new one, so read the
+plan before you apply it. The string `"false"` counts too, because Terraform
+reads it as `false`. Comments, strings and heredoc text are skipped. Only direct
+attributes of `aws_docdb_cluster` resources are checked, and variables are not
+resolved. Findings are capped at 100 per file.
+
+A new cluster without the setting is not encrypted either, because the default of
+the AWS provider is `false`. This rule does not report that, so write the setting
+down there.
+
+## terraform/neptune-unencrypted-cluster
+
+Severity: `warning` | CWE: CWE-311 | Applies to: `**/*.tf`
+
+Flags `aws_neptune_cluster` resources that explicitly set
+`storage_encrypted = false`. The cluster data and snapshots are then stored
+without encryption at rest, which can expose sensitive graph data if the
+underlying storage is accessed without authorization.
+
+```hcl
+# finding
+resource "aws_neptune_cluster" "example" {
+  storage_encrypted = false
+}
+
+# safe
+resource "aws_neptune_cluster" "example" {
+  storage_encrypted = true
+}
+```
+
+Set `storage_encrypted = true` when creating the cluster. An existing
+unencrypted cluster cannot be encrypted in place; create an encrypted
+replacement and migrate its data. When the setting changes on an existing
+cluster, Terraform plans to delete the cluster and create a new one, so read the
+plan before you apply it. The string `"false"` counts too, because Terraform
+reads it as `false`. Comments, strings and heredoc text are skipped. Only direct
+attributes of `aws_neptune_cluster` resources are checked, and variables are not
+resolved. Findings are capped at 100 per file.
+
+A new cluster without the setting is not encrypted either, because the default of
+the AWS provider is `false`. This rule does not report that, so write the setting
+down there.
+
+## terraform/rds-publicly-accessible
+
+Severity: `error` | CWE: CWE-284 | Applies to: `**/*.tf`
+
+Flags `aws_db_instance` and `aws_rds_cluster_instance` resources that explicitly
+set `publicly_accessible = true`. The database then gets a public address, and
+only its security group keeps the internet out.
+
+```hcl
+# finding
+resource "aws_db_instance" "example" {
+  publicly_accessible = true
+}
+
+# safe
+resource "aws_db_instance" "example" {
+  publicly_accessible = false
+}
+```
+
+Set `publicly_accessible = false` and place the database in private subnets.
+The string `"true"` counts too, because Terraform reads it as `true`. Comments,
+strings and heredoc text are skipped. Only direct attributes of the two
+resources are checked, and variables are not resolved. Findings are capped at 100 per file.
+
+## terraform/redshift-publicly-accessible
+
+Severity: `error` | CWE: CWE-284 | Applies to: `**/*.tf`
+
+Flags `aws_redshift_cluster` resources that explicitly set
+`publicly_accessible = true`. The cluster then gets a public address, and
+only its security group keeps the internet out.
+
+```hcl
+# finding
+resource "aws_redshift_cluster" "example" {
+  publicly_accessible = true
+}
+
+# safe
+resource "aws_redshift_cluster" "example" {
+  publicly_accessible = false
+}
+```
+
+Set `publicly_accessible = false` and place the cluster in private subnets.
+The string `"true"` counts too, because Terraform reads it as `true`. Comments,
+strings and heredoc text are skipped. Only direct attributes of the resource
+are checked, and variables are not resolved. Findings are capped at 100 per file.
+
+Versions of the AWS provider before 6 make a cluster public when the setting is
+missing. This rule does not report that, so write the setting down there.
+
+## terraform/redshift-unencrypted-cluster
+
+Severity: `warning` | CWE: CWE-311 | Applies to: `**/*.tf`
+
+Flags `aws_redshift_cluster` resources that explicitly set `encrypted = false`.
+The warehouse data and the snapshots of the cluster are then stored without
+encryption at rest.
+
+```hcl
+# finding
+resource "aws_redshift_cluster" "example" {
+  encrypted = false
+}
+
+# safe
+resource "aws_redshift_cluster" "example" {
+  encrypted = true
+}
+```
+
+Set `encrypted = true`. An existing cluster can be changed too: Redshift moves the
+data to a new encrypted cluster, and the old one can be read-only until that is
+done. If snapshots are copied to another Region, turn that off before the change.
+The string `"false"` counts too, because Terraform reads it as `false`.
+Comments, strings and heredoc text are skipped. Only direct attributes of the
+resource are checked, and variables are not resolved. Findings are capped at 100
+per file.
+
+A cluster without the setting is not reported. The default of the AWS provider is
+`true` since version 6, so with an older version write the setting down.
+
+## terraform/rds-global-cluster-unencrypted
+
+Severity: `warning` | CWE: CWE-311 | Applies to: `**/*.tf`
+
+Flags `aws_rds_global_cluster` resources that explicitly set
+`storage_encrypted = false` (or `"false"`). An RDS global cluster with
+storage encryption explicitly disabled stores cluster data without
+encryption at rest.
+
+```hcl
+# finding
+resource "aws_rds_global_cluster" "global" {
+  storage_encrypted = false
+}
+
+# ok
+resource "aws_rds_global_cluster" "global" {
+  storage_encrypted = true
+}
+```
+
+Comments, strings and heredoc text are skipped. Only direct
+attributes of the resource are checked, and variables are not resolved.
+Findings are capped at 100 per file.
+
+A new global cluster without the setting is not encrypted either, because the
+default is `false`. This rule does not report that, so write the setting down
+there. A global cluster made from an existing one with `source_db_cluster_identifier`
+takes over the encryption of that source cluster, so encrypt the source instead.
+
+## terraform/kms-key-rotation-disabled
+
+Severity: `warning` | CWE: CWE-324 | Applies to: `**/*.tf`
+
+Flags `aws_kms_key` resources that explicitly set `enable_key_rotation = false`.
+Disabling automatic rotation leaves the same key material in use indefinitely.
+
+```hcl
+# finding
+resource "aws_kms_key" "primary" {
+  enable_key_rotation = false
+}
+
+# safe
+resource "aws_kms_key" "primary" {
+  enable_key_rotation = true
+}
+```
+
+Set `enable_key_rotation = true` so AWS rotates the key material automatically.
+The string `"false"` counts too, because Terraform reads it as `false`. Comments,
+strings and heredoc bodies are ignored. Only `aws_kms_key` resource blocks are
+reported. Keys that cannot rotate are skipped: asymmetric keys
+(`customer_master_key_spec` other than `"SYMMETRIC_DEFAULT"`), keys with
+non-`ENCRYPT_DECRYPT` `key_usage`, keys with `custom_key_store_id` set, or keys
+where these attributes are configured by a variable or non-literal value.
+
+## terraform/open-security-group-ingress
+
+Severity: `critical` | CWE: CWE-284 | Applies to: `**/*.tf`
+
+Flags AWS security group ingress rules that expose SSH (port 22), RDP (port
+3389) or all ports to `0.0.0.0/0` or `::/0`. The rule covers inline `ingress`
+blocks in `aws_security_group`, also written as `dynamic "ingress"`, `aws_security_group_rule` resources with
+`type = "ingress"`, and `aws_vpc_security_group_ingress_rule` resources. Public
+addresses are read from `cidr_blocks`, `ipv6_cidr_blocks`, `cidr_ipv4` and
+`cidr_ipv6`. All ports are exposed when `from_port = 0` and `to_port = 65535`,
+or when `protocol` or `ip_protocol` is `"-1"` or `"all"`.
+
+```hcl
+# finding
+resource "aws_security_group" "ssh" {
+  ingress {
+    from_port   = 22
+    to_port     = 22
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+
+# clean
+resource "aws_security_group" "ssh" {
+  ingress {
+    from_port   = 22
+    to_port     = 22
+    protocol    = "tcp"
+    cidr_blocks = ["10.0.0.0/8"]
+  }
+}
+```
+
+Restrict CIDR blocks to trusted networks and narrow the port range. Egress
+blocks and `type = "egress"` rules, private CIDRs and ports such as 443 are not
+reported, and neither is port 22 or 3389 for UDP or ICMP only. Variables and
+the results of functions are not resolved. In `ingress = [...]` each plain
+object is read, and one that has to be worked out first, such as in a `for`, a
+conditional or a function, is not. Comments, strings and
+heredocs are skipped, and findings are capped at 100 per file.
 
 ## Adding a rule
 

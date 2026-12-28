@@ -84,6 +84,112 @@ test('actions/script-injection allows trusted context', async (t) => {
   assert.equal(byRule(result, 'actions/script-injection').length, 0);
 });
 
+test('tracks untrusted matrix axes and include values in both workflow injection rules', async (t) => {
+  const result = await scanTree(t, workflow([
+    'on: issue_comment',
+    'jobs:',
+    '  matrix_job:',
+    '    strategy:',
+    '      matrix:',
+    '        label:',
+    '          - fixed',
+    '          - "${{ github.event.comment.body }}"',
+    '        include:',
+    '          - extra: "${{ github.event.comment.body }}"',
+    '    steps:',
+    '      - run: echo "${{ matrix.label }}"',
+    '      - run: echo "A=${{ matrix.label }}" >> "$GITHUB_ENV"',
+    "      - run: echo \"${{ matrix['extra'] }}\"",
+    '      - run: echo "B=${{ matrix.extra }}" >> "$GITHUB_ENV"',
+  ]));
+  assert.deepEqual(byRule(result, 'actions/script-injection').map((finding) => finding.line), [12, 13, 14, 15]);
+  assert.deepEqual(byRule(result, 'actions/env-file-injection').map((finding) => finding.line), [13, 15]);
+});
+
+test('keeps fixed and excluded matrix values clean even when another job uses the same key', async (t) => {
+  const result = await scanTree(t, workflow([
+    'on: issue_comment',
+    'jobs:',
+    '  fixed_job:',
+    '    strategy:',
+    '      matrix:',
+    '        label: [fixed]',
+    '        include:',
+    '          - extra: "${{ contains(github.event.comment.body, \'x\') }}"',
+    '        exclude:',
+    '          - label: "${{ github.event.comment.body }}"',
+    '    steps:',
+    '      - run: echo "${{ matrix.label }} ${{ matrix.extra }}"',
+    '      - run: echo "A=${{ matrix.label }} ${{ matrix.extra }}" >> "$GITHUB_ENV"',
+    '  variable_job:',
+    '    strategy:',
+    '      matrix:',
+    '        label: ["${{ github.event.comment.body }}"]',
+    '    steps:',
+    '      - run: echo "${{ matrix.label }}"',
+    '      - run: echo "A=${{ matrix.label }}" >> "$GITHUB_ENV"',
+  ]));
+  assert.deepEqual(byRule(result, 'actions/script-injection').map((finding) => finding.line), [19, 20]);
+  assert.deepEqual(byRule(result, 'actions/env-file-injection').map((finding) => finding.line), [20]);
+});
+
+test('checks a shared script under each job matrix, including structured axis values', async (t) => {
+  const result = await scanTree(t, workflow([
+    'on: issue_comment',
+    'jobs:',
+    '  fixed_job:',
+    '    strategy:',
+    '      matrix:',
+    '        item: [{label: fixed}]',
+    '    steps:',
+    '      - run: &write_label echo "A=${{ matrix.item.label }}" >> "$GITHUB_ENV"',
+    '  variable_job:',
+    '    strategy:',
+    '      matrix:',
+    '        item: [{label: "${{ github.event.comment.body }}"}]',
+    '    steps:',
+    '      - run: *write_label',
+  ]));
+  assert.deepEqual(byRule(result, 'actions/script-injection').map((finding) => finding.line), [8]);
+  assert.deepEqual(byRule(result, 'actions/env-file-injection').map((finding) => finding.line), [8]);
+});
+
+test('tracks matrix properties without reporting their fixed siblings', async (t) => {
+  const header = [
+    'on: issue_comment',
+    'jobs:',
+    '  matrix_job:',
+    '    strategy:',
+    '      matrix:',
+    '        target:',
+    '          - {os: linux, ref: "${{ github.head_ref }}", entries: [{name: fixed, note: "${{ github.event.comment.body }}"}, {note: fixed}]}',
+    '          - {os: macos, ref: fixed}',
+    '        include:',
+    '          - extra: {os: linux, ref: "${{ github.head_ref }}"}',
+    '    steps:',
+  ];
+  const expressions = [
+    ['matrix.target.os', false],
+    ['matrix.target.ref', true],
+    ['toJSON(matrix.target)', true],
+    ["join(matrix.target.*, ' ')", true],
+    ['matrix.target[vars.FIELD]', true],
+    ['matrix.target.entries[0].name', false],
+    ['matrix.target.entries[0].note', true],
+    ['matrix.target.entries[1].note', false],
+    ['matrix.extra.os', false],
+    ["matrix.extra['ref']", true],
+  ];
+  const result = await scanTree(t, workflow([
+    ...header,
+    ...expressions.map(([expression]) => '      - run: echo "A=${{ ' + expression + ' }}" >> "$GITHUB_ENV"'),
+  ]));
+  const expected = expressions.flatMap(([, untrusted], index) => untrusted ? [header.length + index + 1] : []);
+  for (const rule of ['actions/script-injection', 'actions/env-file-injection']) {
+    assert.deepEqual(byRule(result, rule).map((finding) => finding.line), expected, rule);
+  }
+});
+
 test('actions/script-injection ignores commented out scripts', async (t) => {
   const result = await scanTree(
     t,
@@ -129,6 +235,62 @@ test('actions/script-injection handles CRLF workflow line endings', async (t) =>
   });
   assert.equal(byRule(result, 'actions/script-injection').length, 1);
 });
+
+const FIXED_TEXT = [
+  "npm publish ${{ inputs.beta && '--tag beta' || '' }}",
+  "cargo ${{ inputs.platform == 'win' && 'xwin build' || 'build' }}",
+  "echo ${{ inputs.platform == 'win' }}",
+  "echo ${{ !inputs.beta }} ${{ contains(github.event.issue.title, 'x') }}",
+  "echo ${{ case(inputs.a == 'x', 'b', 'c') }}",
+  "echo # ${{ github.event.issue.body == 'x' }}",
+];
+
+const CAN_PRINT_INPUT = [
+  "${{ inputs.platform || 'x' }}",
+  "${{ inputs.beta || 'x' }}",
+  "${{ 'x' && inputs.beta }}",
+  "${{ format('{0}', inputs.beta) }}",
+  "${{ inputs.a == 'x' && inputs.b || '' }}",
+  "${{ (inputs.a || 'x') && inputs.b }}",
+  '${{ toJSON(github.event) }}',
+  '${{ join(github.event.commits.*.message) }}',
+  '${{ fromJSON(inputs.a).b }}',
+  '${{ fromJSON(toJSON(toJSON(github.event))) }}',
+  '${{ inputs[github.event.x] }}',
+  '${{ secrets[inputs.name] }}',
+  "${{ vars[format('{0}_URL', inputs.name)] }}",
+  '${{ env.TITLE }}',
+  "${{ case(inputs.a == 'x', inputs.b, '') }}",
+  "${{ case(inputs.a == 'x', github.event.comment, '').body }}",
+  '${{ inputs.a == }}',
+];
+
+function runStep(script) {
+  return workflow([
+    'jobs:',
+    '  b:',
+    '    steps:',
+    '      - env:',
+    '          TITLE: ${{ github.event.issue.title }}',
+    '          FLAG: ${{ github.event.issue.title == \'x\' }}',
+    '        run: |',
+    `          ${script}`,
+  ]);
+}
+
+for (const script of [...FIXED_TEXT, 'echo ${{ env.FLAG }}']) {
+  test(`actions/script-injection allows fixed text: ${script}`, async (t) => {
+    const result = await scanTree(t, runStep(script));
+    assert.equal(byRule(result, 'actions/script-injection').length, 0);
+  });
+}
+
+for (const expression of CAN_PRINT_INPUT) {
+  test(`actions/script-injection flags input that can come out: ${expression}`, async (t) => {
+    const result = await scanTree(t, runStep(`echo ${expression}`));
+    assert.equal(byRule(result, 'actions/script-injection').length, 1);
+  });
+}
 
 test('actions/unpinned-action flags a ref that is not commit pinned', async (t) => {
   const result = await scanTree(t, workflow(['jobs:', '  b:', '    steps:', '      - uses: tj-actions/changed-files@v40']));
@@ -809,6 +971,38 @@ test('actions/pull-request-target-checkout flags a refs/pull checkout', async (t
   assert.equal(byRule(result, 'actions/pull-request-target-checkout').length, 1);
 });
 
+test('actions/pull-request-target-checkout flags a literal refs/pull checkout', async (t) => {
+  for (const ref of ['refs/pull/123/head', 'refs/pull/123/merge']) {
+    const result = await scanTree(
+      t,
+      workflow([
+        'on: pull_request_target',
+        'jobs:',
+        '  b:',
+        '    steps:',
+        `      - uses: actions/checkout@${PINNED}`,
+        '        with:',
+        `          ref: ${ref}`,
+      ]),
+    );
+    assert.equal(byRule(result, 'actions/pull-request-target-checkout').length, 1, ref);
+  }
+
+  const safe = await scanTree(
+    t,
+    workflow([
+      'on: pull_request_target',
+      'jobs:',
+      '  b:',
+      '    steps:',
+      `      - uses: actions/checkout@${PINNED}`,
+      '        with:',
+      '          ref: refs/heads/main',
+    ]),
+  );
+  assert.equal(byRule(safe, 'actions/pull-request-target-checkout').length, 0);
+});
+
 test('actions/pull-request-target-checkout flags a multiline ref expression', async (t) => {
   const result = await scanTree(
     t,
@@ -997,6 +1191,7 @@ test('actions/self-hosted-runner-on-pr reads what a job condition compares', asy
   for (const condition of [
     "github.event_name != 'pull_request'",
     "github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository",
+    "github.event_name == 'workflow_dispatch' || github.event.schedule == '0 18 * * 0'",
     '${{ !github.event.pull_request.head.repo.fork }}',
     'github.event.pull_request.head.repo.fork == false',
   ]) {
@@ -1006,6 +1201,8 @@ test('actions/self-hosted-runner-on-pr reads what a job condition compares', asy
     "github.event_name == 'pull_request'",
     "${{ github.event_name == 'pull_request' }}",
     "contains(github.event_name, 'pull')",
+    "github.event.schedule == ''",
+    "github.event.schedule != '0 18 * * 0'",
     'github.event.pull_request.head.repo.full_name != github.repository',
     "github.event_name == 'push' || github.actor == 'someone'",
     'github.event.pull_request.head.repo.fork',
@@ -1018,4 +1215,46 @@ test('actions/self-hosted-runner-on-pr reads what a job condition compares', asy
   assert.equal(await scan(notPullRequest, 'pull_request_target'), 1);
   assert.equal(await scan(notPullRequest, both), 1);
   assert.equal(await scan(`${notPullRequest} && github.event_name != 'pull_request_target'`, both), 0);
+});
+
+test('env and with values named run or uses are data, including reusable workflow inputs', async (t) => {
+  const result = await scanTree(t, workflow([
+    'on: pull_request',
+    'permissions: {}',
+    'env:',
+    '  RUN: ${{ github.head_ref }}',
+    'jobs:',
+    '  publish:',
+    '    uses: acme/ci/.github/workflows/publish.yml@v2',
+    '    with:',
+    '      run: ${{ github.head_ref }}',
+    '  build:',
+    '    runs-on: ubuntu-latest',
+    '    env: { USES: acme/tool@v1 }',
+    '    steps:',
+    '      - uses: ./local',
+    '        with:',
+    '          uses: acme/tool@v1',
+    '      - env:',
+    '          RUN: ${{ github.head_ref }}',
+    '        run: echo "$RUN"',
+    '      - run: echo "${{ github.head_ref }}"',
+  ]));
+  assert.deepEqual(byRule(result, 'actions/script-injection').map((hit) => hit.line), [20]);
+  assert.deepEqual(byRule(result, 'actions/unpinned-action').map((hit) => hit.line), [7]);
+});
+
+test('an input mapping reused as a step still contains an action reference', async (t) => {
+  const result = await scanTree(t, workflow([
+    'on: push',
+    'permissions: {}',
+    'jobs:',
+    '  build:',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      - uses: ./local',
+    '        with: &action { uses: acme/tool@v1 }',
+    '      - *action',
+  ]));
+  assert.deepEqual(byRule(result, 'actions/unpinned-action').map((hit) => hit.line), [8]);
 });

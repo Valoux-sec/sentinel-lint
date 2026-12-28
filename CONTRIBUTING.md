@@ -15,7 +15,8 @@ way.
 4. **Plain ASCII in source, tests and docs.** No em dashes, no smart quotes, no
    non-ASCII arrows.
 5. **No network and no personal paths.** Tests use temporary directories and
-   never read outside them. Fixtures use synthetic values only.
+   never read outside them. Fixtures use synthetic values only. The one exception is
+   `src/github-refs.mjs` for `sentinel-lint pin`, and its tests talk to a local server.
 6. **Small, explained changes.** One concern per pull request.
 
 ## Add a new security rule in 4 steps (5 minutes)
@@ -25,7 +26,9 @@ finish. The exact files are named in each ready-to-claim specification.
 
 1. **Pick a specification.** Open [GOOD_FIRST_ISSUES.md](GOOD_FIRST_ISSUES.md),
    choose an unclaimed item, and keep its rule id, globs, severity and acceptance
-   criteria unchanged unless the issue discussion says otherwise.
+   criteria unchanged unless the issue discussion says otherwise. Say in the issue
+   that you want it and wait until it is assigned to you, so that two people do
+   not write the same rule.
 2. **Add the rule.** Create or edit the `src/rules/*.mjs` file named in the
    specification and export a `defineRule` descriptor. Follow the closest existing
    rule in `src/rules/actions.mjs`, `src/rules/mcp.mjs` or `src/rules/repo.mjs`,
@@ -49,7 +52,7 @@ finish. The exact files are named in each ready-to-claim specification.
 git clone <your fork>
 cd sentinel-lint
 npm ci            # install development-only test dependencies
-npm test          # 1969 tests
+npm test          # 2100 tests
 npm run self-scan # self scan must stay clean
 ```
 
@@ -162,6 +165,13 @@ Engine changes must preserve three properties:
 - rule isolation: a throwing rule produces a diagnostic and never stops the scan
 - determinism: file order, finding order and severity counts are stable
 - bounded output: diagnostics are capped, as are pathological finding counts
+
+To see what a change does to the time of a scan, compare it with another checkout.
+The command makes its own files, and removes them, in about a minute:
+
+```bash
+node scripts/benchmark.mjs 10000 ../sentinel-lint-main
+```
 
 ## Pull requests
 

@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { byRule, scanTree } from './helpers.mjs';
+import { symlink } from 'node:fs/promises';
+import path from 'node:path';
+import { scan } from '../src/engine.mjs';
+import { byRule, makeTree, scanTree } from './helpers.mjs';
 
 test('supply-chain/lifecycle-script flags curl piped to sh in postinstall', async (t) => {
   const pkg = JSON.stringify({
@@ -103,8 +106,8 @@ test('supply-chain/git-url-dependency flags git URLs, HTTP tarballs, file paths,
     '    "from-gist": "gist:11081aaa281"',
     '  },',
     '  "devDependencies": {',
-    '    "local-lib": "file:../local-lib",',
-    '    "relative-lib": "../relative-lib"',
+    '    "local-lib": "file:../../../local-lib",',
+    '    "relative-lib": "../../../relative-lib"',
     '  },',
     '  "optionalDependencies": {',
     '    "opt-shorthand": "example-org/opt-pkg#v1.2.3"',
@@ -161,6 +164,81 @@ test('supply-chain/git-url-dependency ignores semver ranges and workspace protoc
   assert.equal(byRule(result, 'supply-chain/git-url-dependency').length, 0);
 });
 
+test('supply-chain/git-url-dependency accepts a full commit and a package of the same repository, and nothing near them', async (t) => {
+  const commit = '0123456789abcdef0123456789abcdef01234567';
+  const own = Object.fromEntries(['packages/lib', 'apps/web/lib', 'packages/@scope/a b', 'apps/web/node_modules/x', '.git/x', 'dist/lib', 'vendor/lib', 'packages/left-out'].map((folder) => [`${folder}/package.json`, '{}\n']));
+  const reported = async (specs, manifest = 'apps/web/package.json') => {
+    const dependencies = Object.fromEntries(specs.map((spec, index) => [`d${index}`, spec]));
+    const root = await makeTree(t, { ...own, [manifest]: `${JSON.stringify({ dependencies }, null, 2)}\n` });
+    const canLink = await symlink(path.join(root, 'packages/lib'), path.join(root, 'linked')).then(() => true, () => false);
+    if (process.platform !== 'win32') assert.ok(canLink);
+    const result = await scan({ root, config: { exclude: ['packages/left-out/**'] } });
+    return byRule(result, 'supply-chain/git-url-dependency').filter(({ file }) => file === manifest).map((finding) => specs[finding.line - 3]);
+  };
+  assert.deepEqual(await reported([
+    `git+https://git.example.com/a/b.git#${commit}`,
+    `git+ssh://git@github.com/a/b.git#${commit}`,
+    `git@github.com:a/b.git#${commit}`,
+    `https://github.com/a/b.git#${commit}`,
+    `github:a/b#${commit}`,
+    `a/b#${commit}`,
+    'file:../../packages/lib',
+    'file:lib',
+    './lib',
+    'file:../../packages/@scope/a b/',
+  ]), []);
+  // npm reads each of these as a folder that ends in "#...", also outside the project.
+  const outside = [`../outside#${commit}`, `./..#${commit}`, `../..#${commit}`, `file:../outside#${commit}`, `./lib#${commit}`];
+  assert.deepEqual(await reported(outside), outside);
+  assert.deepEqual(await reported(outside, 'package.json'), outside);
+  const kept = [
+    'a/b#main',
+    'a/b#v1.2.3',
+    'a/b#semver:^1.0.0',
+    `a/b#${commit.slice(0, 7)}`,
+    `a/b#${commit}0`,
+    `a/b#${commit}#main`,
+    `a/b#heads/${commit}`,
+    // npm reads these as the name of a branch or tag.
+    `a/b#${commit.toUpperCase()}`,
+    `git+https://git.example.com/a/b.git#${commit.replace('a', 'A')}`,
+    `https://github.com/a/b.git#commit=${commit}`,
+    `github:../b#${commit}`,
+    // Only the three hosts are git for npm in this form, any other is a folder.
+    `git@host:../../../../outside#${commit}`,
+    `git@example.com:a/b.git#${commit}`,
+    `git@github.com:../b#${commit}`,
+    `https://github.com/../b#${commit}`,
+    'a/b',
+    // Without encryption somebody on the way can answer, and "#" behind an archive is no commit.
+    `git://github.com/a/b.git#${commit}`,
+    `git+http://github.com/a/b.git#${commit}`,
+    `http://github.com/a/b.git#${commit}`,
+    `https://example.com/a/b.tgz#${commit}`,
+    `https://github.com/a/b/archive/main.tar.gz#${commit}`,
+    // Not a folder of this repository, or not surely one.
+    'file:../../../lib',
+    'file:lib/../../../../lib',
+    'file:/opt/lib',
+    'file:///opt/lib',
+    'file:~/lib',
+    'file:%2e%2e/%2e%2e/%2e%2e/lib',
+    'file:..\\..\\..\\lib',
+    // Folders that this scan does not read.
+    'file:node_modules/x',
+    'file:../../.git/x',
+    '../../dist/lib',
+    '../../vendor/lib',
+    'file:../../packages/left-out',
+    'file:../../linked',
+    'file:../../packages/none',
+    // Nobody reviews what is in an archive.
+    'file:../../vendor/lib-1.0.0.tgz',
+    './lib.tar.gz',
+  ];
+  assert.deepEqual(await reported(kept), kept);
+});
+
 test('supply-chain/git-url-dependency handles malformed JSON without throwing', async (t) => {
   const result = await scanTree(t, { 'package.json': '{ "dependencies": \n' });
   assert.equal(byRule(result, 'supply-chain/git-url-dependency').length, 0);
@@ -213,6 +291,67 @@ test('supply-chain/npmrc-strict-ssl-off ignores comments, https and environment 
     ].join('\n'),
   });
   assert.equal(byRule(result, 'supply-chain/npmrc-strict-ssl-off').length, 0);
+});
+
+test('supply-chain/pip-http-index-url flags index options and hides URL credentials', async (t) => {
+  const result = await scanTree(t, {
+    'python/requirements-dev.txt': [
+      '--index-url "http://user:secret@example.test/simple"',
+      '  -i http://example.test:8080/simple',
+      '--index-url=HTTP://example.test/simple',
+      '-ihttp://example.test/simple',
+      '-i \\',
+      '  http://example.test/simple',
+    ].join('\r\n'),
+    'python/constraints-test.txt': '--index-url=http://example.test/simple\n',
+  });
+  const findings = byRule(result, 'supply-chain/pip-http-index-url');
+  assert.equal(findings.length, 6);
+  assert.deepEqual(findings.map(({ line, column }) => [line, column]), [
+    [1, 1], [1, 1], [2, 3], [3, 1], [4, 1], [5, 1],
+  ]);
+  for (const finding of findings) {
+    assert.equal(finding.cwe, 'CWE-319');
+    assert.doesNotMatch(finding.message, /secret|example\.test/);
+  }
+});
+
+test('supply-chain/pip-http-index-url flags pip.conf and pip.ini at the option key', async (t) => {
+  const result = await scanTree(t, {
+    'pip.conf': '[global]\r\n  INDEX_URL = http://example.test/simple\r\n',
+    'pip.ini': '[install]\nindex-url =\n    http://example.test/simple\n',
+  });
+  const findings = byRule(result, 'supply-chain/pip-http-index-url');
+  assert.deepEqual(findings.map(({ line, column }) => [line, column]), [[2, 3], [2, 1]]);
+});
+
+test('supply-chain/pip-http-index-url keeps secure, loopback and unrelated values clean', async (t) => {
+  const result = await scanTree(t, {
+    'requirements.txt': [
+      '--index-url https://pypi.org/simple',
+      '-i http://localhost:8080/simple',
+      '-i http://127.0.0.1:8080/simple',
+      '-i http://[::1]/simple',
+      '-i http://',
+      '--index-url ${PIP_INDEX_URL}',
+      '--index-url http://${PIP_HOST}/simple',
+      '# --index-url http://example.test/simple',
+      '--find-links "--index-url=http://example.test/simple"',
+      '--extra-index-url http://example.test/simple',
+      'demo @ http://example.test/demo.whl',
+      'demo==1.2 --index-url http://example.test/simple',
+    ].join('\n'),
+    'pip.ini': '[global]\n; index-url = http://example.test/simple\nextra-index-url = http://example.test/simple\nindex-url = http://127.1.2.3/simple\n',
+    'notes.txt': '--index-url http://example.test/simple\n',
+  });
+  assert.deepEqual(byRule(result, 'supply-chain/pip-http-index-url'), []);
+});
+
+test('supply-chain/pip-http-index-url checks the real host even if user info resembles loopback', async (t) => {
+  const result = await scanTree(t, {
+    'requirements.txt': '-i http://localhost@example.test/simple\n-i http://localhost.example.test/simple\n',
+  });
+  assert.equal(byRule(result, 'supply-chain/pip-http-index-url').length, 2);
 });
 
 test('supply-chain/pip-extra-index-url flags requirements forms and hides URLs', async (t) => {
@@ -304,4 +443,151 @@ test('supply-chain/pip-extra-index-url ignores index-url, comments, option value
     'notes.txt': '--extra-index-url https://private.example.com/simple\n',
   });
   assert.equal(byRule(result, 'supply-chain/pip-extra-index-url').length, 0);
+});
+
+const PIP_RULE = 'supply-chain/pip-trusted-host';
+
+test('pip trusted hosts report exact option positions and CWE', async (t) => {
+  const result = await scanTree(t, {
+    'requirements-dev.txt': '# comment\n  --trusted-host packages.example.test\n--trusted-host=other.example.test\n',
+    'config/pip.conf': '[global]\n  trusted-host = packages.example.test\n[install]\ntrusted-host: other.example.test\n',
+  });
+  const findings = byRule(result, PIP_RULE);
+  assert.deepEqual(findings.map(({ file, line, column }) => [file, line, column]), [
+    ['config/pip.conf', 2, 3], ['config/pip.conf', 4, 1],
+    ['requirements-dev.txt', 2, 3], ['requirements-dev.txt', 3, 1],
+  ]);
+  for (const finding of findings) {
+    assert.equal(finding.severity, 'error');
+    assert.equal(finding.cwe, 'CWE-295');
+    assert.match(finding.message, /certificate verification/);
+  }
+});
+
+test('pip trusted hosts ignore comments, option values and nearby clean forms', async (t) => {
+  const result = await scanTree(t, {
+    'requirements.txt': [
+      '# --trusted-host packages.example.test',
+      '--index-url https://packages.example.test/simple',
+      'demo==1.2.3 # --trusted-host ignored.example.test',
+      '--find-links "--trusted-host=not-an-option"',
+      '--trusted-hostname packages.example.test',
+      '--trusted-host=',
+      '--trusted-host',
+      '',
+    ].join('\n'),
+    'pip.conf': '[global]\n# trusted-host = packages.example.test\n; trusted-host = other.example.test\ncert = ca.pem\nindex-url = https://packages.example.test/simple\ntrusted-hostname = packages.example.test\ntrusted-host =\n',
+    'notes.txt': '--trusted-host packages.example.test\n',
+    'setup.cfg': '[global]\ntrusted-host = packages.example.test\n',
+  });
+  assert.deepEqual(byRule(result, PIP_RULE), []);
+});
+
+test('pip options support quoted values, CRLF and line continuations', async (t) => {
+  const result = await scanTree(t, {
+    'nested/requirements-prod.txt': '--trusted-host \\\r\n  "packages.example.test"\r\n',
+    'pip.conf': '[global]\ntrusted-host =\n    packages.example.test\n    other.example.test\n',
+  });
+  const findings = byRule(result, PIP_RULE);
+  assert.equal(findings.length, 2);
+  assert.deepEqual(findings.map(({ line, column }) => [line, column]), [[1, 1], [2, 1]]);
+});
+
+test('pip configuration requires a section and respects multiline values', async (t) => {
+  const result = await scanTree(t, {
+    'pip.conf': 'trusted-host = outside.example.test\n[global]\nfind-links =\n    trusted-host = literal.example.test\nTRUSTED-HOST = packages.example.test\n',
+  });
+  assert.deepEqual(byRule(result, PIP_RULE).map(({ line, column }) => [line, column]), [[5, 1]]);
+});
+
+for (const key of ['trusted-host', 'trusted_host', '--trusted-host', 'TRUSTED_HOST', '--TRUSTED_HOST']) {
+  test(`pip configuration normalizes ${key}`, async (t) => {
+    const result = await scanTree(t, {
+      'pip.conf': `[global]\n  ${key} = packages.example.test\n[install]\n${key}:\n    other.example.test\n`,
+    });
+    assert.deepEqual(byRule(result, PIP_RULE).map(({ line, column }) => [line, column]), [[2, 3], [4, 1]]);
+  });
+}
+
+test('pip configuration normalization preserves near misses and empty values', async (t) => {
+  const result = await scanTree(t, {
+    'pip.conf': [
+      '[global]',
+      'trusted_hostname = packages.example.test',
+      '--trusted-hostname = packages.example.test',
+      '-trusted-host = packages.example.test',
+      '----trusted-host = packages.example.test',
+      'trusted__host = packages.example.test',
+      '# trusted_host = packages.example.test',
+      '; --trusted-host = packages.example.test',
+      'trusted_host =',
+      '--trusted-host =',
+      'cert = ca.pem',
+      '    --trusted-host = literal.example.test',
+      '',
+    ].join('\n'),
+    'requirements.txt': '--trusted_host packages.example.test\n--TRUSTED-HOST packages.example.test\n',
+  });
+  assert.deepEqual(byRule(result, PIP_RULE), []);
+});
+
+test('pip trusted hosts cap findings deterministically', async (t) => {
+  for (const name of ['requirements.txt', 'pip.conf']) {
+    const content = name === 'pip.conf'
+      ? '[global]\n' + 'trusted-host = packages.example.test\n'.repeat(120)
+      : '--trusted-host packages.example.test\n'.repeat(120);
+    const result = await scanTree(t, { [name]: content });
+    const findings = byRule(result, PIP_RULE);
+    assert.equal(findings.length, 100);
+    assert.equal(findings[99].line, name === 'pip.conf' ? 101 : 100);
+  }
+});
+
+test('pip trusted hosts are found with Windows line endings and in constraints and pip.ini files', async (t) => {
+  const result = await scanTree(t, {
+    'pip.conf': '[global]\r\ntrusted-host = packages.example.test\r\n',
+    'pip.ini': '[global]\r\ntrusted-host = packages.example.test\r\n',
+    'constraints.txt': '--trusted-host packages.example.test\r\n',
+  });
+  assert.deepEqual(byRule(result, PIP_RULE).map(({ file, line }) => [file, line]), [['constraints.txt', 1], ['pip.conf', 2], ['pip.ini', 2]]);
+});
+
+test('pip options after a requirement do nothing', async (t) => {
+  const result = await scanTree(t, {
+    'requirements.txt': 'demo==1.0 --trusted-host packages.example.test\ndemo==1.0 \\\n  --trusted-host packages.example.test\n',
+  });
+  assert.deepEqual(byRule(result, PIP_RULE), []);
+});
+
+test('a comment behind an option hides the lines joined to it, a line that is only a comment does not', async (t) => {
+  const options = '--trusted-host a.example.test --extra-index-url https://a.example.test/simple';
+  const index = '--index-url http://a.example.test/simple';
+  const result = await scanTree(t, {
+    'requirements-hidden.txt': `--pre # mirror \\\n${options} \\\n${index}\n`,
+    'requirements-ends.txt': `--pre # mirror \\\n# note \\\n${index} ${options}\n`,
+    'requirements-note.txt': `  # mirror \\\n${index} ${options}\n`,
+  });
+  for (const rule of [PIP_RULE, 'supply-chain/pip-extra-index-url', 'supply-chain/pip-http-index-url']) {
+    assert.deepEqual(byRule(result, rule).map(({ file, line }) => [file, line]), [['requirements-ends.txt', 3], ['requirements-note.txt', 2]], rule);
+  }
+});
+
+test('pip options are found behind escapes, several backslashes and a section header with text', async (t) => {
+  const result = await scanTree(t, {
+    'requirements-escape.txt': '--trusted-host\\=a.example.test\n',
+    'requirements-lines.txt': '\\\\\n--trusted-host a.example.test\n',
+    'pip.conf': '[global] note\ntrusted-host = a.example.test\n',
+  });
+  assert.deepEqual(byRule(result, PIP_RULE).map(({ file, line }) => [file, line]), [['pip.conf', 2], ['requirements-escape.txt', 1], ['requirements-lines.txt', 2]]);
+});
+
+test('pip rules read lines that end with a lone carriage return', async (t) => {
+  const result = await scanTree(t, {
+    'requirements.txt': '# comment\r--trusted-host packages.example.test\rflask==3.0.0\n  --index-url http://packages.example.test/simple\n',
+    'pip.conf': '[global]\rextra-index-url = https://packages.example.test/simple\r',
+  });
+  const places = (id) => byRule(result, id).map(({ file, line, column }) => [file, line, column]);
+  assert.deepEqual(places('supply-chain/pip-trusted-host'), [['requirements.txt', 1, 11]]);
+  assert.deepEqual(places('supply-chain/pip-http-index-url'), [['requirements.txt', 2, 3]]);
+  assert.deepEqual(places('supply-chain/pip-extra-index-url'), [['pip.conf', 1, 10]]);
 });
