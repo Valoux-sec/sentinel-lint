@@ -93,18 +93,26 @@ function withoutVariables(text) {
 // and can hold more parts behind ::, such as path:packages/server or semver:^1.
 const GIT_PART = String.raw`[^\s#@:$/]+`;
 const HOSTED_GIT_SHORTHAND_RE = new RegExp(
-  String.raw`^(?<name>(?:github|gitlab|bitbucket|sourcehut):${GIT_PART}(?:/${GIT_PART})+|gist:(?:${GIT_PART}/)?${GIT_PART}|(?!\.)${GIT_PART}/${GIT_PART})(?:#(?<ref>\S*))?$`,
+  String.raw`^(?<name>(?:github|gitlab|bitbucket|sourcehut):${GIT_PART}(?:/${GIT_PART})+|gist:(?:${GIT_PART}/)?${GIT_PART}|(?![.~])${GIT_PART}/${GIT_PART})(?:#(?<ref>\S*))?$`,
 );
 const FULL_COMMIT_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 function hostedGitShorthand(spec) {
   const match = HOSTED_GIT_SHORTHAND_RE.exec(spec);
   if (match === null) return null;
-  const parts = (match.groups.ref ?? '').split('::');
-  const path = parts.find((part) => part.startsWith('path:'));
+  // npm decodes the part after # first, and refuses a second commit or path.
+  let ref = match.groups.ref ?? '';
+  try {
+    ref = decodeURIComponent(ref);
+  } catch {
+    ref = '';
+  }
+  const parts = ref.split('::');
+  const refs = parts.filter((part) => !part.includes(':') || part.startsWith('semver:'));
+  const paths = parts.filter((part) => part.startsWith('path:'));
   return {
-    pinned: parts.some((part) => FULL_COMMIT_RE.test(part)) && !parts.some((part) => part.startsWith('semver:')),
-    pin: `${match.groups.name}#<full-commit-hash>${path === undefined ? '' : `::${path}`}`,
+    pinned: refs.length === 1 && FULL_COMMIT_RE.test(refs[0]) && paths.length < 2,
+    pin: `${match.groups.name}#<full-commit-hash>${paths.length === 1 ? `::${paths[0]}` : ''}`,
   };
 }
 
