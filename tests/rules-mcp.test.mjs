@@ -264,6 +264,19 @@ test('mcp/unpinned-npx-package says when a variable picks the package', async (t
   }
 });
 
+test('mcp/unpinned-npx-package names the real package of an npm alias', async (t) => {
+  const messageFor = async (spec) => {
+    const result = await scanTree(t, manifest(`      "command": "npx",\n      "args": ["-y", "${spec}"]`));
+    return byRule(result, 'mcp/unpinned-npx-package')[0].message;
+  };
+  // The alias installs the real package, so the advice names it, not the alias.
+  assert.match(await messageFor('alias@npm:other@^1.2.3'), /pin "other@<version>"/);
+  assert.match(await messageFor('@scope/alias@npm:@scope/other@^1.2.3'), /pin "@scope\/other@<version>"/);
+  assert.match(await messageFor('alias@npm:other@${V:-a/b}'), /pin "other@<version>"/);
+  // A plain spec keeps its own name.
+  assert.match(await messageFor('some-server@^1.2.3'), /pin "some-server@<version>"/);
+});
+
 test('mcp/unpinned-npx-package understands the package flag', async (t) => {
   const result = await scanTree(
     t,

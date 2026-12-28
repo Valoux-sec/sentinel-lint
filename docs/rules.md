@@ -2108,11 +2108,14 @@ os.system(f"echo {user_input}")
 ```
 
 Recognizes module aliases, direct `from os import system` imports (including
-aliases and parenthesized imports), and star imports. Comments and string
+aliases and parenthesized imports), and star imports. A call split with a
+backslash at the line end, as in `os.system \` followed by the argument on the
+next line, is read as one call. Comments and string
 contents are masked; unrelated objects' `system` methods are ignored.
 Calls whose argument holds nothing but fixed string literals are ignored when
 the call is closed, also when a long command is split into several literals. An
-unclosed call is reported even when the text after it looks fixed. Variables,
+unclosed call is reported even when the text after it looks fixed, however many
+characters follow its opening parenthesis. Variables,
 f-strings with a field (doubled braces are one escaped brace, not a field),
 formatting and conditionals are still flagged.
 
