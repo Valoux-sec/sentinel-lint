@@ -9,6 +9,7 @@ const ACCESS_BLOCK = 'aws_s3_bucket_public_access_block';
 const PUBLIC_ACL_NAMES = new Set(['acl', 'block_public_acls']);
 const EBS_NAMES = new Set(['encrypted']);
 const S3_VERSIONING_NAMES = new Set(['enabled', 'status']);
+const DYNAMODB_PITR_NAMES = new Set(['enabled']);
 const CLOUDTRAIL_VALIDATION_NAMES = new Set(['enable_log_file_validation']);
 const RDS_ENCRYPTION_NAMES = new Set(['storage_encrypted']);
 const RDS_RESOURCE_TYPES = new Set(['aws_db_instance', 'aws_rds_cluster']);
@@ -25,6 +26,7 @@ const SETTING_NAMES = new Set([
   ...PUBLIC_ACL_NAMES,
   ...EBS_NAMES,
   ...S3_VERSIONING_NAMES,
+  ...DYNAMODB_PITR_NAMES,
   ...CLOUDTRAIL_VALIDATION_NAMES,
   ...RDS_ENCRYPTION_NAMES,
   ...RDS_PUBLICLY_ACCESSIBLE_NAMES,
@@ -976,6 +978,45 @@ const s3BucketVersioningDisabled = defineRule({
   },
 });
 
+const dynamodbPitrDisabled = defineRule({
+  id: 'terraform/dynamodb-pitr-disabled',
+  title: 'DynamoDB point-in-time recovery is explicitly disabled',
+  category: 'terraform',
+  severity: 'warning',
+  cwe: 'CWE-770',
+  docsUrl: DOCS + 'terraformdynamodb-pitr-disabled',
+  rationale:
+    'With point-in-time recovery turned off, a DynamoDB table has no continuous backup, so an accidental write or delete cannot be undone.',
+  fix:
+    'Set enabled = true in the point_in_time_recovery block of the aws_dynamodb_table resource.',
+  appliesTo: ['**/*.tf'],
+  check(ctx) {
+    const findings = [];
+    for (const { text, word, block, offset } of settingsOf(ctx, DYNAMODB_PITR_NAMES)) {
+      const owner = block?.parent;
+      // Terraform reads the string "false" as the value false.
+      if (
+        block?.type !== 'point_in_time_recovery' ||
+        owner?.type !== 'resource' ||
+        owner.labels[0] !== 'aws_dynamodb_table' ||
+        (word ?? text) !== 'false'
+      ) {
+        continue;
+      }
+      if (findings.length === MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      findings.push({
+        ...positionAt(ctx.text, offset),
+        message:
+          'DynamoDB table sets point_in_time_recovery enabled = false, leaving no continuous backup. Set enabled = true.',
+      });
+    }
+    return findings;
+  },
+});
+
 export const terraformRules = Object.freeze([
   publicBucketAcl,
   unencryptedEbsVolume,
@@ -991,4 +1032,5 @@ export const terraformRules = Object.freeze([
   unencryptedRdsGlobalCluster,
   dmsPubliclyAccessible,
   s3BucketVersioningDisabled,
+  dynamodbPitrDisabled,
 ]);

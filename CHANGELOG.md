@@ -6,6 +6,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Added
 
+- Added `terraform/dynamodb-pitr-disabled` (CWE-770), which reports an `aws_dynamodb_table` with `point_in_time_recovery { enabled = false }`. Contributed by [@Valoux-sec](https://github.com/Valoux-sec) in [#271](https://github.com/draarivpatel-ui/sentinel-lint/pull/271).
 - Added `terraform/s3-bucket-versioning-disabled` (CWE-770), which reports an `aws_s3_bucket` with `versioning { enabled = false }` or an `aws_s3_bucket_versioning` with `status = "Disabled"`. Contributed by [@Valoux-sec](https://github.com/Valoux-sec) in [#270](https://github.com/draarivpatel-ui/sentinel-lint/pull/270).
 - Added `repo/python-jwt-decode-verify-false` (CWE-347), which reports PyJWT `jwt.decode` calls with `verify=False` or `options={"verify_signature": False}`.
 - Added `terraform/cloudtrail-log-validation-disabled`, which reports a CloudTrail trail that turns log file validation off. Contributed by [@Devesh-Yadav10](https://github.com/Devesh-Yadav10) in [#266](https://github.com/draarivpatel-ui/sentinel-lint/pull/266).
