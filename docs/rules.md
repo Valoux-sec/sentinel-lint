@@ -2640,7 +2640,8 @@ resource "aws_dms_replication_instance" "example" {
 }
 ```
 
-Set `publicly_accessible` to `false`. Only literal values are checked, with at most 100 findings in a file.
+Set `publicly_accessible` to `false`. Only literal values are checked, also the
+text `"true"`, with at most 100 findings in a file.
 
 ## terraform/redshift-unencrypted-cluster
 
