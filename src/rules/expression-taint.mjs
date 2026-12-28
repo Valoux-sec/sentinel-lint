@@ -3313,6 +3313,12 @@ function copyProvenance(name, word, { provenance, derived, guessed, plain, oneLi
   };
 }
 
+/** A name can hold this text or another one, so `plain` and `oneLine` only stay when they are true for both. */
+function orText(copy, other) {
+  if (other === undefined || other.weak === true || (copy.plain !== true && copy.oneLine !== true)) return copy;
+  return { ...copy, plain: copy.plain === true && other.plain === true, oneLine: copy.oneLine === true && other.oneLine === true };
+}
+
 // A replacement takes effect immediately inside its branch. Save only the
 // names that change. At a join the old split may still reach the next use.
 // A subshell or a local declaration also has to put back an absent mark.
@@ -3429,8 +3435,9 @@ function propagateAssignment(word, state, scanState, canClear, mustRun, context,
   }
   keep(assignment.name);
   const copy = copyProvenance(assignment.name, word, scan.use, weak);
-  if ((!mustRun || assignment.appends) && current !== undefined) copy.derived &&= current.derived === true;
-  state.set(assignment.name, copy);
+  const isAdded = (!mustRun || assignment.appends) && current !== undefined;
+  if (isAdded) copy.derived &&= current.derived === true;
+  state.set(assignment.name, isAdded || assignment.subscript !== null ? orText(copy, current) : copy);
   updateArrayShape();
   if (noteTaintAddition !== null) noteTaintAddition(assignment.name);
   return true;
@@ -4009,7 +4016,10 @@ function positionalUses(words, state, context) {
     for (let number = index + 1; number <= (open ? 9 : Math.min(index + 1, 9)); number += 1) names.push(String(number));
     const number = !open && isNumberWord(word, state);
     for (const name of names) {
-      if (uses.get(name)?.weak !== false) uses.set(name, { ...copyProvenance(name, word, use, level === 'weak'), number: number && /\d/.test(name) });
+      const copy = { ...copyProvenance(name, word, use, level === 'weak'), number: number && /\d/.test(name) };
+      const before = uses.get(name);
+      if (before?.weak !== false) uses.set(name, copy);
+      else if (!copy.weak) uses.set(name, orText(before, copy));
     }
   }
   return uses;
@@ -5774,7 +5784,11 @@ function analyzeTokens(tokens, state, events, outerContext) {
     // The text that a name already has stays when this may not replace it.
     const addTaint = (name, provenance, replaces) => {
       const current = ownPositionals !== null && OWN_IN_FUNCTION_RE.test(name) ? ownPositionals.get(name) : state.get(name);
-      if (current !== undefined && (provenance.weak || (!replaces && current.weak !== true))) return;
+      if (current !== undefined && (provenance.weak || (!replaces && current.weak !== true))) {
+        const either = orText(current, provenance);
+        if (either !== current) store(name, either);
+        return;
+      }
       store(name, { ...provenance, stored: current === undefined || current.stored === true });
     };
 

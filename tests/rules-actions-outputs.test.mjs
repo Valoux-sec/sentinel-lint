@@ -1011,3 +1011,61 @@ test('real bash agrees on what a strict pattern lets through', { skip: process.p
   for (const script of UNSURE_GUARDS) if (!(await written(script)).some((text) => /[^\w.-]/.test(text))) strict.push(script);
   assert.deepEqual(strict, []);
 });
+
+const CLEANED = 'X="${B//[^a-z0-9]/-}"';
+/** The value that was cleaned is not the only one that the name can hold. */
+const CLEANED_ONCE = [
+  `X="$B"\nif [ -n "$C" ]; then\n  X="\${X//[^a-z0-9]/-}"\nfi\nread -r X <<< "$X"\necho "k=$X" ${OUT}`,
+  `X="$B"\n[ -n "$C" ] && X="\${X//[^a-z0-9]/-}"\nread -r X <<< "$X"\necho "k=$X" ${OUT}`,
+  `${CLEANED}\nread -r X <<< "$B"\necho "k=$X" ${OUT}`,
+  `${CLEANED}\nif [ -z "$C" ]; then read -r X <<< "$B"; fi\necho "k=$X" ${OUT}`,
+  `${CLEANED}\nfor X in "$B"; do\n  echo "k=$X" ${OUT}\ndone`,
+  `${CLEANED}\nprintf -v X '%s' "$B"\necho "k=$X" ${OUT}`,
+  `${CLEANED}\nX+=" $B"\nread -r X <<< "$X"\necho "k=$X" ${OUT}`,
+  `${CLEANED}\nset -- "$X" "$B"\necho "k=$*" ${OUT}`,
+  `A[0]="$B"\nA[1]="\${B//[^a-z0-9]/-}"\necho "k=\${A[0]}" ${OUT}`,
+  `${CLEANED}\nwhile read -r X; do\n  echo "k=$X" ${OUT}\ndone <<< "$B"`,
+];
+
+test('actions/expression-dataflow keeps a name untrusted that can hold another value than the cleaned one', async (t) => {
+  await check(t, CLEANED_ONCE.map((script) => [script, 'k']));
+  await check(t, [[`${CLEANED}\nread -r X <<< "$X"\necho "k=$X" ${OUT}`, '']]);
+  if (process.platform === 'win32') return;
+  for (const script of CLEANED_ONCE) {
+    const { stdout } = spawnSync('bash', ['--noprofile', '--norc', '-c', script.replaceAll(OUT, '')], { env: { PATH: process.env.PATH, B: 'a;x' }, encoding: 'utf8' });
+    assert.match(stdout, /^k=.*a;x$/m, script);
+  }
+});
+
+test('actions/expression-dataflow knows which filters end their text with a line break', async (t) => {
+  const block = (command) => `{\n  echo "k<<EOF"\n  ${command}\n  echo EOF\n} ${OUT}\nprintf 'k<<EOF\\nfixed\\nEOF\\n' ${OUT}`;
+  await check(t, [
+    // The first EOF is glued to the text, so the block goes on to the next one.
+    [block(`printf '%s' "$B" | sed 's/[^a-z0-9]/-/g'`), 'k'],
+    [block(`echo "$B" | sed 's/x/y/' | tr '\\n' ' '`), 'k'],
+    [block(`printf '%s\\n' "$B" | sed 's/[^a-z0-9]/-/g'`), ''],
+    [block(`printf '%s' "$B" | grep -v zz`), ''],
+    ...['sort', 'uniq', 'grep -v zz', 'cut -c1-60'].map((filter) => [`{\n  echo "k<<EOF"\n  printf '%s' "$B" | ${filter}\n  echo EOF\n} ${OUT}`, 'k']),
+  ]);
+});
+
+test('actions/expression-dataflow follows both ways when a branch leaves a value open', async (t) => {
+  const open = `echo "a<<EOF" ${OUT}\n  printf '%s' "$S" ${OUT}\n  echo EOF ${OUT}`;
+  await check(t, [
+    [`if [ -n "$C" ]; then\n  ${open}\nfi\nprintf 'k<<EOF\\n%s\\nEOF\\n' "$B" ${OUT}`, 'k'],
+    [`if [ -n "$C" ]; then\n  ${open}\nfi\necho "k=$B" ${OUT}`, 'k'],
+    [`[ -n "$C" ] && printf 'a=1' ${OUT}\necho "k=$B" ${OUT}`, 'k'],
+    [`if [ -n "$C" ]; then\n  ${open}\nelse\n  echo "k=$B" ${OUT}\nfi`, 'k'],
+    [`${Array.from({ length: 20 }, (_, index) => `if [ -n "$C" ]; then echo "a${index}<<E${index}" ${OUT}; fi`).join('\n')}\necho "k=$B" ${OUT}`, 'k'],
+    // Only one way closes the value, so in the other one it takes the next line.
+    [`echo "k<<EOF" ${OUT}\nif [ -n "$C" ]; then\n  echo EOF ${OUT}\nfi\necho "$B" ${OUT}\necho EOF ${OUT}`, 'k'],
+    // The file starts anew in one branch only.
+    [`echo "a<<EOF" ${OUT}\nif [ -n "$C" ]; then\n  echo "k=$B" > "$GITHUB_OUTPUT"\nfi\necho "b=1" ${OUT}`, 'k'],
+    // The first value may take all of the second one, or end before it.
+    [`{\n  echo "k<<EOF"\n  printf '%s' "$S" | tr '-' '\\n'\n  echo EOF\n  echo "k<<EOF"\n  echo "$B"\n  echo EOF\n} ${OUT}`, 'k'],
+    [`{\n  echo "k<<EOF"\n  echo "$B" | tr 'x' '\\n'\n  echo EOF\n} ${OUT}`, 'k'],
+    [`{\n  echo "k<<EOF"\n  echo "$B" | head -c 20\n  echo EOF\n} ${OUT}`, 'k'],
+    // Without a branch, the open value takes the rest and the step fails.
+    [`${open}\necho "k=$B" ${OUT}`, ''],
+  ]);
+});

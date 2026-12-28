@@ -20,12 +20,17 @@ const OUTPUT_RE = /GITHUB_OUTPUT|\bgithub\s*\.\s*output\b/i;
 const DECLARATIONS = new Set(['export', 'readonly', 'declare', 'local', 'typeset']);
 const NAME_READERS = new Set(['read', 'mapfile', 'readarray', 'getopts', 'unset', 'printf']);
 const FILTERS = new Set(['cut', 'grep', 'head', 'sed', 'sort', 'tac', 'tail', 'tr', 'uniq']);
+// These print no line break at the end when their input has none there. The other filters add one.
+const KEEPS_END = new Set(['head', 'sed', 'tail', 'tr']);
 const PRINTF_RE = /%(?:%|[-+ #0]*(\*|\d+)?(?:\.(\*|\d+)?)?(?:hh?|ll?|[jztL])?([A-Za-z]))/g;
 const POSITIONAL_RE = /^[0-9@*]$/;
 const MAX_PIECES = 200;
 // Functions inside functions, and rounds of one that calls itself.
 const MAX_CALLS = 50;
 const MAX_ROUNDS = 4;
+// Ways to read one file that are followed next to each other, and how often a new one can start.
+const MAX_READINGS = 8;
+const MAX_FORKS = 200;
 // Characters of all scripts of one file that are read a second time for their outputs.
 const MAX_FOLLOWED_CHARACTERS = 50_000;
 // Places on the way of one value that a finding shows.
@@ -48,17 +53,27 @@ const unknownText = (from = [], name = null, plain = [], oneLine = false) => ({ 
 const sourcesIn = (pieces, key = 'from') => [...new Set(pieces.flatMap((piece) => piece[key] ?? []))];
 const holdsNothing = (piece) => piece.from?.length === 0 && piece.plain.length === 0;
 
+/** Stands where a line may end or not. */
+const MAYBE_BREAK = unknownText();
+
 /** One piece for all of these. */
 const merged = (pieces, name = null) => unknownText(sourcesIn(pieces), name, sourcesIn(pieces, 'plain'),
   pieces.every((piece) => (typeof piece === 'string' ? !piece.includes('\n') : piece.oneLine || holdsNothing(piece))));
 
 /** A piece behind a filter, see filterEffect. */
 function filtered(piece, { plain, oneLine = piece.oneLine }) {
-  if (typeof piece === 'string') return piece;
+  if (typeof piece === 'string' || piece === MAYBE_BREAK) return piece;
   const all = [...piece.from, ...piece.plain];
   if (plain === undefined) return { ...piece, oneLine };
   return unknownText(plain ? [] : all, piece.name, plain ? all : [], oneLine);
 }
+
+const endsLine = (pieces) => typeof pieces.at(-1) === 'string' && pieces.at(-1).endsWith('\n');
+const withoutEnd = (pieces) => {
+  const last = pieces.at(-1);
+  if (last !== MAYBE_BREAK && !endsLine(pieces)) return pieces;
+  return last === MAYBE_BREAK ? pieces.slice(0, -1) : [...pieces.slice(0, -1), last.slice(0, -1)];
+};
 
 function isSameText(left, right) {
   return left.length === right.length && left.every((piece, index) => piece === right[index] || (piece.name !== undefined && piece.name !== null && piece.name === right[index].name));
@@ -130,7 +145,9 @@ export class OutputReader {
     if (item.command.inFunctionBody && call === null) return;
     const name = this.fileName(target);
     const now = { conditions: this.conditionsOf(item, call), exits: this.exits };
-    this.files.set(name, (this.files.get(name) ?? []).filter((segment) => !covers(now, segment)));
+    const left = (this.files.get(name) ?? []).filter((segment) => !covers(now, segment));
+    if (left.length > 0) left.push({ pieces: [], ...now, start: null, isNew: true });
+    this.files.set(name, left);
   }
 
   /** What has to be true for a command to run, apart from the script getting there. */
@@ -373,13 +390,21 @@ export class OutputReader {
     const fromArguments = textOfUse(strongestUse(args.flatMap((word) => word.parts), this.view(item, call), context, 0).found);
     // A filter can leave lines out, but those that stay keep their key.
     const lines = [...this.input(item, call), ...fromFiles.flatMap((text) => text ?? [])];
+    const isTr = candidate.baseName === 'tr';
+    // How the text ends when the text it is made from ends with these pieces.
+    const endOf = (pieces) => {
+      const isKept = endsLine(pieces) && !(isTr && effect.oneLine !== undefined) && !args.some((word) => /^-(?:c|-bytes)/.test(staticWordText(word) ?? ''));
+      return pieces.length === 0 || isKept || !KEEPS_END.has(candidate.baseName) ? '\n' : MAYBE_BREAK;
+    };
     if (FILTERS.has(candidate.baseName) && holdsNothing(fromArguments) && effect.plain !== true && lines.length > 0) {
-      return again(lines, [...conditions, command]).map((given) => ({ ...given, pieces: given.pieces.map((piece) => filtered(piece, effect)) }));
+      const last = lines.pop();
+      lines.push({ ...last, pieces: [...withoutEnd(last.pieces), endOf(last.pieces)] });
+      const change = (piece) => (isTr && effect.oneLine === true && typeof piece === 'string' ? piece.replaceAll('\n', ' ') : filtered(piece, effect));
+      return again(lines, [...conditions, command]).map((given) => ({ ...given, pieces: given.pieces.map(change) }));
     }
     if (kind !== 'input' && !printsItsText(command)) return segment([unknownText(), '\n']);
     const all = joined(lines.flatMap(({ pieces }) => pieces));
-    if (typeof all.at(-1) === 'string') all.push(all.pop().replace(/\n$/, ''));
-    return segment([filtered(merged([fromArguments, textOfUse(fileInputUse(command, words, state, context)), ...all]), effect), '\n']);
+    return segment([filtered(merged([fromArguments, textOfUse(fileInputUse(command, words, state, context)), ...withoutEnd(all)]), effect), endOf(all)]);
   }
 
   /** The text on the standard input of a command. */
@@ -499,23 +524,57 @@ export class OutputReader {
    * @returns {{name: string, start: number, from: string[], unknown: boolean}[]}
    */
   outputs() {
-    const found = new Map();
-    const store = (key, value, { conditions, exits, start }) => {
+    // One reading for each way that the file can be read. Each has the outputs it found.
+    let readings = [{ found: new Map(), block: null, line: [], place: null, isLeft: false }];
+    let forks = 0;
+    let blocks = 0;
+    const store = ({ found }, key, value, { conditions, exits, start }) => {
       const name = key.toLowerCase();
       const write = { name: key, start, conditions, exits, from: sourcesIn(value), unknown: value.some(holdsNothing) };
       found.set(name, [...(found.get(name) ?? []).filter((earlier) => !covers(write, earlier)), write]);
     };
-    let block = null;
-    let line = [];
-    let place = null;
-    const endLine = () => {
-      const pieces = joined(line);
+    const isFresh = ({ block, line }) => block === null && line.length === 0;
+    const unite = (into, { found }) => {
+      for (const [name, writes] of found) {
+        const own = into.found.get(name);
+        if (own !== writes) into.found.set(name, own === undefined ? writes : [...new Set([...own, ...writes])]);
+      }
+    };
+    const fork = (reading, changes) => {
+      forks += 1;
+      if (forks > MAX_FORKS) {
+        this.isCut = true;
+        return false;
+      }
+      const { block } = reading;
+      readings.push({ ...reading, block: block === null ? null : { ...block, value: [...block.value] }, line: [...reading.line], ...changes, found: new Map(reading.found) });
+      return true;
+    };
+    // Readings that stand at the same place are one again.
+    const tidy = () => {
+      const [first, ...others] = readings.filter(isFresh);
+      for (const other of others) unite(first, other);
+      if (others.length > 0) readings = readings.filter((reading) => !others.includes(reading));
+      while (readings.length > MAX_READINGS) {
+        this.isCut = true;
+        // The value that is open for the longest time goes, as it is the least likely to end.
+        const oldest = readings.reduce((left, right) => ((right.block?.since ?? Infinity) < (left.block?.since ?? Infinity) ? right : left));
+        readings = readings.filter((reading) => reading !== oldest);
+        unite(readings[0], oldest);
+      }
+    };
+    const isWithin = (conditions, others) => conditions.every((condition) => others.includes(condition));
+    const endLine = (reading) => {
+      const { block, place } = reading;
+      const pieces = joined(reading.line);
       const [text] = pieces;
       if (block !== null) {
         if (place !== null) block.place = { ...block.place, conditions: [...new Set([...block.place.conditions, ...place.conditions])] };
         if (isSameText(pieces, block.end)) {
-          store(block.key, block.value, block.place);
-          block = null;
+          // Where the branch with the end did not run, the value goes on.
+          if (place !== null && !isWithin(place.conditions, block.opened)) fork(reading, { line: [], place: null });
+          store(reading, block.key, block.value, block.place);
+          reading.block = null;
         } else {
           // Plain text at the start of a later line could name a program.
           const isStart = (index) => block.lines > 0 && pieces.slice(0, index).every((piece) => typeof piece !== 'string' || piece.trim() === '');
@@ -526,24 +585,44 @@ export class OutputReader {
         const sign = /=|<</.exec(text);
         const value = sign === null ? [] : joined([text.slice(sign.index + sign[0].length), ...pieces.slice(1)]);
         const key = text.slice(0, sign?.index ?? 0);
-        if (key !== '' && sign[0] === '=') store(key, value, place);
-        else if (key !== '' && value.length > 0) block = { key, end: value, value: [], lines: 0, place };
+        if (key !== '' && sign[0] === '=') store(reading, key, value, place);
+        else if (key !== '' && value.length > 0) reading.block = { key, end: value, value: [], lines: 0, place, opened: place.conditions, since: blocks += 1 };
       }
-      line = [];
-      place = null;
+      reading.line = [];
+      reading.place = null;
+      if (reading.block === null) reading.isLeft = false;
     };
     for (const segment of this.files.get(OUTPUT_FILE) ?? []) {
-      for (const piece of segment.pieces) {
-        const lines = typeof piece === 'string' ? piece.split('\n') : [piece];
-        for (const [index, text] of lines.entries()) {
-          if (index > 0) endLine();
-          if (text === '') continue;
-          line.push(text);
-          place = place === null ? segment : { ...place, conditions: [...new Set([...place.conditions, ...segment.conditions])] };
+      if (readings.length > 1) tidy();
+      // What a branch left open is not there when the branch did not run, or when it starts the file anew.
+      for (const reading of [...readings]) {
+        const open = reading.block?.opened ?? reading.place?.conditions ?? [];
+        if (isFresh(reading) || (!segment.isNew && (reading.isLeft || isWithin(open, segment.conditions)))) continue;
+        reading.isLeft = true;
+        const fresh = { block: null, line: [], place: null, isLeft: false };
+        if (!fork(reading, fresh)) Object.assign(reading, fresh);
+      }
+      if (readings.length > 1) tidy();
+      for (const reading of [...readings]) {
+        for (const piece of segment.pieces) {
+          if (piece === MAYBE_BREAK) {
+            fork(reading, {});
+            endLine(reading);
+            continue;
+          }
+          const lines = typeof piece === 'string' ? piece.split('\n') : [piece];
+          for (const [index, text] of lines.entries()) {
+            if (index > 0) endLine(reading);
+            if (text === '') continue;
+            reading.line.push(text);
+            reading.place = reading.place === null ? segment : { ...reading.place, conditions: [...new Set([...reading.place.conditions, ...segment.conditions])] };
+          }
         }
       }
     }
-    if (line.length > 0) endLine();
+    for (const reading of [...readings]) if (reading.line.length > 0) endLine(reading);
+    const [{ found }, ...others] = readings;
+    for (const other of others) unite({ found }, other);
     return [...found.values()].flatMap((writes) => {
       const last = writes.findLast(({ from }) => from.length > 0);
       return last === undefined ? [] : [{ ...last, from: [...new Set([...last.from, ...writes.flatMap(({ from }) => from)])], unknown: writes.some(({ unknown }) => unknown) }];
@@ -656,8 +735,9 @@ export function followOutputs(model, { file, isClean, shellOf, report }) {
     const names = [...sources.keys()].filter((name) => !name.startsWith('expression ')).map((name) => ({ name, sourceEnv: name }));
     const { diagnostics } = analyzeShellTaint(masked, names, { ...shellOf(step), outputs: reader });
     for (const { code, message } of diagnostics) report(code, message);
-    if (reader.isCut) report('workflow-output-work-limit', 'functions in a script that writes step outputs are too deep; some of its outputs were not followed');
-    for (const { name, start, from, unknown } of reader.outputs()) {
+    const outputs = reader.outputs();
+    if (reader.isCut) report('workflow-output-work-limit', 'a script that writes step outputs has too many functions or branches in each other; some of its outputs were not followed');
+    for (const { name, start, from, unknown } of outputs) {
       const values = from.map((source) => sources.get(source));
       const place = sourcePositionAt(step.run.source, start);
       const record = {

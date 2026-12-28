@@ -426,7 +426,8 @@ file or a variable. Text that is not known keeps its place, so a key is found be
 
 - Jobs that need each other in a circle do not run, so outputs are not followed there and the
   scan says so.
-- `KEY<<END` takes the lines up to `END`, and a block without an end writes nothing.
+- `KEY<<END` takes the lines up to `END`, and a block without an end writes nothing. A block that
+  only one branch opens or closes is followed in both ways.
 - The last value of a key counts, and a single `>` empties what the step wrote
   before. An earlier value stays when the later write may be skipped, as in an `if`,
   in a loop or behind `&&`.
