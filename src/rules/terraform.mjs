@@ -906,6 +906,38 @@ const unencryptedRdsGlobalCluster = defineRule({
   },
 });
 
+const dmsPubliclyAccessible = defineRule({
+  id: 'terraform/dms-publicly-accessible',
+  title: 'DMS replication instance is publicly accessible',
+  category: 'terraform',
+  severity: 'error',
+  cwe: 'CWE-284',
+  docsUrl: DOCS + 'terraformdms-publicly-accessible',
+  rationale:
+    'A DMS replication instance with publicly_accessible enabled gets a public address, exposing migration endpoints beyond private subnets.',
+  fix:
+    'Set publicly_accessible = false and place the replication instance in private subnets. Expose access only through controlled network paths.',
+  appliesTo: ['**/*.tf'],
+  check(ctx) {
+    const findings = [];
+    for (const { text, word, block, offset } of settingsOf(ctx, RDS_PUBLICLY_ACCESSIBLE_NAMES)) {
+      // Terraform reads the string "true" as the value true.
+      if ((word ?? text) !== 'true' || block?.type !== 'resource' || block.labels[0] !== 'aws_dms_replication_instance') {
+        continue;
+      }
+      if (findings.length === MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      findings.push({
+        ...positionAt(ctx.text, offset),
+        message: 'DMS replication instance sets publicly_accessible = true, exposing migration endpoints beyond private subnets. Set publicly_accessible to false.',
+      });
+    }
+    return findings;
+  },
+});
+
 export const terraformRules = Object.freeze([
   publicBucketAcl,
   unencryptedEbsVolume,
@@ -919,4 +951,5 @@ export const terraformRules = Object.freeze([
   unencryptedNeptuneCluster,
   unencryptedRedshiftCluster,
   unencryptedRdsGlobalCluster,
+  dmsPubliclyAccessible,
 ]);

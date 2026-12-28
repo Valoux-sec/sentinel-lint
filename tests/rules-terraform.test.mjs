@@ -711,6 +711,48 @@ resource "aws_redshift_cluster" "nested" {
   assert.deepEqual(byRule(result, REDSHIFT_PUBLICLY_ACCESSIBLE_RULE_ID), []);
 });
 
+const DMS_PUBLICLY_ACCESSIBLE_RULE_ID = 'terraform/dms-publicly-accessible';
+
+test('detects DMS replication instances that are publicly accessible', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_dms_replication_instance" "primary" {
+  publicly_accessible = true
+}
+resource aws_dms_replication_instance text { publicly_accessible = "true" }
+`,
+  });
+
+  const findings = byRule(result, DMS_PUBLICLY_ACCESSIBLE_RULE_ID);
+
+  assert.equal(findings.length, 2);
+  assert.deepEqual(findings.map((finding) => [finding.line, finding.column]), [[2, 3], [4, 46]]);
+  assert.equal(findings[0].severity, 'error');
+  assert.equal(findings[0].cwe, 'CWE-284');
+  assert.match(findings[0].message, /publicly_accessible/);
+});
+
+test('ignores disabled or nonliteral DMS public access and other contexts', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_dms_replication_instance" "primary" {
+  publicly_accessible = false
+}
+resource "aws_dms_replication_instance" "variable" { publicly_accessible = var.public }
+resource "aws_dms_replication_instance" "comments" {
+  # publicly_accessible = true
+  description = "publicly_accessible = true"
+  policy = <<-EOT
+    publicly_accessible = true
+  EOT
+}
+resource "aws_db_instance" "unrelated" { publicly_accessible = true }
+module "dms" { publicly_accessible = true }
+data "aws_dms_replication_instance" "read" { publicly_accessible = true }
+`,
+  });
+
+  assert.deepEqual(byRule(result, DMS_PUBLICLY_ACCESSIBLE_RULE_ID), []);
+});
+
 const KMS_ROTATION_RULE_ID = 'terraform/kms-key-rotation-disabled';
 
 test('flags aws_kms_key resources with key rotation explicitly disabled', async (t) => {
