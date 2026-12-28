@@ -2108,10 +2108,9 @@ os.system(f"echo {user_input}")
 Recognizes module aliases, direct `from os import system` imports (including
 aliases and parenthesized imports), and star imports. Comments and string
 contents are masked; unrelated objects' `system` methods are ignored.
-Calls whose entire argument is one fixed Python string literal are ignored
-(including raw, bytes and triple-quoted literals, with an optional trailing
-comma). Expressions such as variables, f-strings, concatenation, formatting
-and conditionals are still flagged.
+Calls whose argument holds nothing but fixed string literals are ignored, also
+when a long command is split into several literals. Variables, f-strings with a
+field, formatting and conditionals are still flagged.
 
 This is a static source check: imports apply across the file, without Python
 scope or reassignment tracking. Dynamic imports and indirect calls are not

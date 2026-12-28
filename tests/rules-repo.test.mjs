@@ -1469,6 +1469,25 @@ test('repo/python-os-system ignores only fixed string arguments', async (t) => {
       'os.system("ls",)',
       String.raw`os.system("say \"hi\"")`,
       String.raw`os.system('say \'hi\'')`,
+      'os.system(',
+      '    "python -m pip install "  # the command goes on',
+      "    '--upgrade pip'",
+      ')',
+      'os.system(("a " "b"))',
+      'os.system("a " + "b")',
+      'os.system(f"clear")',
+      'os.system("clear" \\\n)',
+    ].join('\n'),
+    'split.py': [
+      'import os',
+      'os.system("rm "',
+      '          f"{name}")',
+      'os.system("rm " + ("-r " + name))',
+      'os.system("a"if x else"b")',
+      'os.system(F"""rm {name}""")',
+      'os.system(rf"rm {names["a"]}")',
+      'os.system("rm %s"%f)',
+      'os.system()',
     ].join('\n'),
     'dynamic.py': [
       'import os',
@@ -1482,8 +1501,8 @@ test('repo/python-os-system ignores only fixed string arguments', async (t) => {
     ].join('\n'),
   });
   const findings = byRule(result, OS_SYSTEM_RULE);
-  assert.equal(findings.length, 7);
-  assert.deepEqual(findings.map(({ file, line }) => [file, line]), [
+  assert.deepEqual(findings.filter(({ file }) => file === 'split.py').map(({ line }) => line), [2, 4, 5, 6, 7, 8, 9]);
+  assert.deepEqual(findings.filter(({ file }) => file !== 'split.py').map(({ file, line }) => [file, line]), [
     ['dynamic.py', 2],
     ['dynamic.py', 3],
     ['dynamic.py', 4],

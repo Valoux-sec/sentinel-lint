@@ -1875,8 +1875,20 @@ function importedCalls(masked, moduleName, functions) {
     .map(({ index }) => index);
 }
 
-const FIXED_PYTHON_STRING_ARGUMENT_RE =
-  /^\s*(?:[rRuUbB]|[bB][rR]|[rR][bB])?("""|'''|"|')\s*\1\s*(?:,\s*)?$/;
+const MASKED_PYTHON_STRING_RE = /([rRuUbBfF]{0,2})("""|'''|"|')\s*\2/g;
+
+/** Whether an argument holds nothing but string literals, so that no other value can reach it. */
+function isFixedPythonString(masked, original) {
+  let strings = 0;
+  let fields = false;
+  const rest = masked.replace(MASKED_PYTHON_STRING_RE, (literal, prefix, _quote, offset) => {
+    strings += 1;
+    // Only the original text shows whether an f-string has a field.
+    if (/f/i.test(prefix) && original.slice(offset, offset + literal.length).includes('{')) fields = true;
+    return '';
+  });
+  return strings > 0 && !fields && /^[\s\\+(),]*$/.test(rest);
+}
 
 const pythonMarshalLoads = defineRule({
   id: 'repo/python-marshal-loads',
@@ -1925,8 +1937,10 @@ const pythonOsSystem = defineRule({
     const masked = maskPythonSource(ctx.text);
     for (const start of importedCalls(masked, 'os', ['system'])) {
       const openParen = masked.indexOf('(', start);
-      if (openParen !== -1 && FIXED_PYTHON_STRING_ARGUMENT_RE.test(readCallArgument(masked, openParen))) {
-        continue;
+      if (openParen !== -1) {
+        const argument = readCallArgument(masked, openParen);
+        const original = ctx.text.slice(openParen + 1, openParen + 1 + argument.length);
+        if (isFixedPythonString(argument, original)) continue;
       }
       if (findings.length >= MAX_TOKENS_PER_FILE) {
         reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
