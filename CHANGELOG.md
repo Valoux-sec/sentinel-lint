@@ -7,13 +7,13 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 ### Added
 
 - Added a checkout-only `examples/agent-sdk` program that shows how an agent SDK can drive the read only MCP server. Its offline run uses a fake model on a temporary repository, needs no key, prints the scanner's own fix preview and writes nothing.
+- `actions/expression-dataflow` follows an untrusted value that a step writes to `$GITHUB_OUTPUT`. When a later step or job puts that output into a script, the finding stands there and names the first value and the line that wrote it. Values of several lines between a delimiter count as well. Checksums, counts, numbers and a value that a later write replaces are clean. Workflows that were clean before can get new findings. Contributed by [@s0um1kx](https://github.com/s0um1kx) in [#109](https://github.com/draarivpatel-ui/sentinel-lint/pull/109).
 
 ## [0.18.0] - 2026-12-28
 
 ### Added
 
 - Added `terraform/rds-global-cluster-unencrypted`, which reports an RDS global cluster that turns storage encryption off. Contributed by [@haseemajaz](https://github.com/haseemajaz) in [#241](https://github.com/draarivpatel-ui/sentinel-lint/pull/241).
-- `actions/expression-dataflow` follows an untrusted value that a step writes to `$GITHUB_OUTPUT`. When a later step or job puts that output into a script, the finding stands there and names the first value and the line that wrote it. Values of several lines between a delimiter count as well. Checksums, counts, numbers and a value that a later write replaces are clean. Workflows that were clean before can get new findings. Contributed by [@s0um1kx](https://github.com/s0um1kx) in [#109](https://github.com/draarivpatel-ui/sentinel-lint/pull/109).
 
 ### Changed
 
