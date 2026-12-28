@@ -927,3 +927,87 @@ test('real bash runs a line of a value that was cleaned line by line', { skip: p
   }
   assert.doesNotMatch(run('echo "${B//[^a-z0-9]/}"', { B: TWO_LINES }).trimEnd(), /\n/);
 });
+
+const GUARD = (test) => `${test}\necho "k=$B" ${OUT}`;
+/** Tests of the whole value that stop the step, so that only plain text is written. */
+const SURE_GUARDS = [
+  `if [[ "$B" =~ ^[0-9.]+$ ]]; then\n  echo "k=$B" ${OUT}\nelse\n  exit 1\nfi`,
+  `re='^[0-9]+\\.[0-9]+\\.[0-9]+(-[a-zA-Z0-9.-]+)?$'\nV="$B"\nif [[ "$V" =~ $re ]]; then\n  echo "k=$V" ${OUT}\nelse\n  echo "bad: $V"\n  exit 1\nfi`,
+  `if [[ ! "$B" =~ ^v?[0-9]+\\.[0-9]+$ ]]; then\n  echo "bad"\n  exit 1\nfi\necho "k=\${B#v}" ${OUT}`,
+  GUARD('[[ "$B" =~ ^[a-z0-9-]+$ ]] || { echo bad >&2; exit 1; }'),
+  `[[ "$B" =~ ^[a-z0-9-]+$ ]] || exit 1\nX="$B"\necho "k=$X" ${OUT}`,
+  `[[ "$B" =~ ^[a-z0-9-]+$ ]] || exit 1\nX="$(echo "$B" | cut -c1-20)"\necho "k=$X" ${OUT}`,
+  GUARD('if ! [[ $B =~ ^(major|minor|1.2|abc)$ ]]; then exit 1; fi').replace('1.2', '1\\.2'),
+  `check() { [[ "$1" =~ ^[a-z]+$ ]] || return 1; echo "k=$1" ${OUT}; }\ncheck "$B"`,
+  `[[ "$B" =~ ^[a-z0-9.]+$ ]] || exit 1\n{\n  echo "k<<EOF"\n  echo "$B"\n  echo EOF\n} ${OUT}`,
+];
+/** Tests that let more through, or that do not surely stop the step. */
+const UNSURE_GUARDS = [
+  ...['^[0-9.]+', '[0-9.]+$', '^[0-9]+|[a-z]+$', '^[0-9]+.*$', '^[^a-z]+$', '^[a-z\\ ]+$', '^[a-z\\;]+$', '^[a-z]+[^0-9]$', '^(.+)$', '^[+-z]+$'].map((pattern) => `if [[ "$B" =~ ${pattern} ]]; then echo "k=$B" ${OUT}; fi`),
+  GUARD('if [[ ! "$B" =~ ^[a-z]+$ ]]; then echo bad; fi'),
+  GUARD('[[ "$B" =~ ^[a-z]+$ ]] || ( exit 1 )'),
+  GUARD('( [[ "$B" =~ ^[a-z]+$ ]] || exit 1 )'),
+  GUARD('X=$([[ "$B" =~ ^[a-z]+$ ]] || exit 1)'),
+  GUARD('[[ "$B" =~ ^[a-z]+$ ]] || exit 1 | cat'),
+  GUARD('[[ "$B" =~ ^[a-z]+$ ]] || exit 1 &\nwait'),
+  GUARD('{ [[ "$B" =~ ^[a-z]+$ ]] || exit 1; } | cat'),
+  GUARD('[[ "$B" =~ ^[a-z]+$ ]] || return 1'),
+  GUARD('[[ "$B" =~ ^[a-z]+$ ]] || echo bad'),
+  GUARD('[[ "$B" =~ ^[a-z]+$ ]]'),
+  GUARD('check() { [[ "$1" =~ ^[a-z]+$ ]] || return 1; }\ncheck "$B"'),
+  GUARD('if [ -n "$C" ]; then [[ "$B" =~ ^[a-z]+$ ]] || exit 1; fi'),
+  `if [[ "$B" =~ ^[a-z]+$ ]]; then echo ok; else echo "k=$B" ${OUT}; fi`,
+  `V=a\n[[ "$V" =~ ^[a-z]+$ ]] || exit 1\nV="$B"\necho "k=$V" ${OUT}`,
+  // grep looks at each line, and one good line is enough.
+  GUARD("echo \"$B\" | grep -Eq '^[a-z]+$' || exit 1").replace('echo "k=$B"', 'printf "k<<EOF\\n%s\\nEOF\\n" "$B"'),
+  GUARD('[[ "$B" == [a-z]* ]] || exit 1'),
+  GUARD('[[ "$X" =~ ^[a-z]*$ ]] || exit 1'),
+  // The pattern is another one, or text and no pattern.
+  GUARD("re='^[a-z]+$'\n[ -z \"$C\" ] && re='.*'\n[[ \"$B\" =~ $re ]] || exit 1"),
+  GUARD("re='.*'\n[ -n \"$C\" ] && re='^[a-z]+$'\n[[ \"$B\" =~ $re ]] || exit 1"),
+  GUARD('re=^[0-9]+.*$\n[[ "$B" =~ $re ]] || exit 1'),
+];
+
+test('actions/expression-dataflow accepts a value that a strict pattern let through', async (t) => {
+  await check(t, SURE_GUARDS.map((script) => [script, '']));
+  await check(t, UNSURE_GUARDS.map((script) => [script, 'k']));
+  // The pattern says nothing about another name, and at the start of a later line one word is enough.
+  await check(t, [
+    [`[[ "$B" =~ ^[a-z]+$ ]] || exit 1\necho "k=$B" ${OUT}\necho "other=\${{ github.head_ref }}" ${OUT}`, 'other'],
+    [`[[ "$B" =~ ^[a-z]+$ ]] || exit 1\nprintf 'k<<EOF\\nhello\\n%s\\nEOF\\n' "$B" ${OUT}`, 'k'],
+    // Here bash lets nothing else through, but the reader does not try to be sure.
+    [GUARD('[[ "$B" =~ ^[a-z\\-]+$ ]] || exit 1'), 'k'],
+    [`[[ "$B" =~ ^[a-z]+$ ]] || exit 1\neval "$C"\necho "k=$B" ${OUT}`, 'k'],
+    [`[ -n "$C" ] && re='^[a-z]+$'\n[[ "$B" =~ $re ]] || exit 1\necho "k=$B" ${OUT}`, 'k'],
+  ]);
+  // Only bash is known to read ^ and $ as the ends of the whole text.
+  assert.equal((await reached(t, SURE_GUARDS[0], { shell: 'zsh {0}' })).found, 'k');
+});
+
+test('real bash agrees on what a strict pattern lets through', { skip: process.platform === 'win32' }, async (t) => {
+  const { mkdtemp, readFile, rm, writeFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const folder = await mkdtemp(join(tmpdir(), 'sentinel-guards-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const values = ['1.2.3', 'v1.2', 'abc', 'abc;', 'v1.2;', '1.2\n;', 'abc;x', ';x', '1;a', '1 2', 'ab c', 'abc\nx;', 'x;\nabc', 'a\\'];
+  // One shell and one file for each script, with a subshell for each value.
+  const written = async (script) => {
+    const all = values.map((_, index) => `(\nB=$V${index}\n${script}\n)\nprintf '\\n==\\n' ${OUT}`).join('\n');
+    const env = Object.fromEntries(values.map((value, index) => [`V${index}`, value]));
+    const file = join(folder, 'output');
+    await writeFile(file, '');
+    spawnSync('bash', ['--noprofile', '--norc', '-c', all], { cwd: folder, env: { PATH: process.env.PATH, GITHUB_OUTPUT: file, ...env } });
+    const texts = (await readFile(file, 'utf8')).split('\n==\n').slice(0, -1);
+    assert.equal(texts.length, values.length, script);
+    return texts.map((text) => text.replace(/^k(?:=|<<EOF\n)/, '').replace(/\n(?:EOF\n)?$/, ''));
+  };
+  for (const script of SURE_GUARDS) {
+    const results = await written(script);
+    assert.ok(results.some((text) => text !== ''), script);
+    for (const text of results) assert.match(text, /^[\w.-]*$/, script);
+  }
+  const strict = [];
+  for (const script of UNSURE_GUARDS) if (!(await written(script)).some((text) => /[^\w.-]/.test(text))) strict.push(script);
+  assert.deepEqual(strict, []);
+});

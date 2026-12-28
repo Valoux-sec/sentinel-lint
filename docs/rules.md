@@ -440,10 +440,14 @@ A filter such as `sed` or `grep -o` cleans each line but keeps the line breaks, 
 clean only as `KEY=VALUE`; between delimiters it stays untrusted unless something surely removes
 the line breaks, as `tr -d '\n'`, `tr -cd 'a-z0-9'`, `head -n1` or `${V//[^a-z0-9]/}` do. Plain text at
 the start of a later line in such a value stays untrusted too, because it could name a program.
+A value is clean as well behind a bash test such as `[[ "$V" =~ ^[0-9.]+$ ]] || exit 1`: the pattern
+has `^` and `$` around all of it and only lets such letters, digits and signs through, and the other
+branch leaves with `exit` or, in a function, `return`. `grep -E '^...$'` is no such test, because one
+good line is enough for it.
 
 Not followed: values in `$GITHUB_ENV`, artifacts and caches, outputs of actions and
 reusable workflows, `core.setOutput`, the old `::set-output`, writes from PowerShell,
-cmd, Python and other languages and from text run by `eval` or `bash -c`, keys that are
+cmd, Python and other languages and from text run by `eval`, `bash -c` or `trap`, keys that are
 not known, and `BASH_REMATCH`. The
 output of a program that is not known to print its text, such as
 `$(./next-version "$V")`, is not reported either. When the scripts that write

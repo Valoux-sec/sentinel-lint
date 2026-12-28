@@ -187,6 +187,12 @@ export class OutputReader {
 
   /** The text of a name where this command stands, or undefined when only the shell reader knows it. */
   known(name, item, call) {
+    const found = this.value(name, item, call);
+    if (!item.checked.includes(name)) return found;
+    return [filtered(merged(found ?? [this.taintOf(name, item)], name), { plain: true, oneLine: true })];
+  }
+
+  value(name, item, call) {
     if (call !== null && POSITIONAL_RE.test(name)) return call.args.get(name) ?? [];
     const values = this.values.get(name);
     // A test showed that it is a number.

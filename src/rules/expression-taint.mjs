@@ -1544,7 +1544,11 @@ const NUMBER_PATTERN_RE = /^\^(?:\[(?:\d-\d|\d|\[:digit:\])+\]|\[[-+]{1,2}\]|\{[
 function matchesNumber(words) {
   if (words.length === 0 || words.some((word) => word.hadQuote === true || word.hadEscape === true)) return false;
   const pattern = words.map(renderedWord).join('');
-  if (!NUMBER_PATTERN_RE.test(pattern)) return false;
+  return NUMBER_PATTERN_RE.test(pattern) && isAnchored(pattern);
+}
+
+/** True when both ends of a regex with ^ and $ belong to all of it. */
+function isAnchored(pattern) {
   // In ^[0-9]+|a$ each side has one of the two ends only.
   let depth = 0;
   for (const char of pattern) {
@@ -1562,9 +1566,9 @@ function isWholeValue(part) {
 
 /**
  * The names that a `[[ ]]` with nothing around it but `if`, `elif` and `!`
- * finds to be a number, when it is true and when it is false.
+ * finds to be a number, when it is true and when it is false. `matches` can be another check of the pattern.
  */
-function numberTest(words) {
+function numberTest(words, matches) {
   const none = { whenTrue: [], whenFalse: [] };
   let index = 0;
   while (['if', 'elif', 'then', 'do', 'else', '{'].includes(unquotedStaticWordText(words[index]))) index += 1;
@@ -1588,7 +1592,7 @@ function numberTest(words) {
     const [subject, operator, ...pattern] = inverted ? term.slice(1) : term;
     const part = subject?.parts[0];
     if (subject?.parts.length !== 1 || !isWholeValue(part)) continue;
-    if (staticWordText(operator) !== '=~' || !matchesNumber(pattern)) continue;
+    if (staticWordText(operator) !== '=~' || !matches(pattern)) continue;
     // Each part of a && b holds when it is true, and no part of a || b when it is false.
     if (inverted ? !joins.has('&&') : !joins.has('||')) found[inverted === negated ? 'whenTrue' : 'whenFalse'].push(part.name);
   }
@@ -1774,11 +1778,11 @@ export function commandBlocks(commands) {
  * number does as well as `exit`.
  * @returns {Map<number, object[]>} By command, the names to add or to take away.
  */
-function numberGuards(commands, writes, blocks) {
+function numberGuards(commands, writes, blocks, matchesAt = () => matchesNumber) {
   const steps = new Map();
   const isPlain = (command) => command.every((item) => item.type === 'word');
   const wordsOf = (command) => command.filter((item) => item.type === 'word').map((item) => item.word);
-  const tests = commands.map((command) => (isPlain(command) ? numberTest(wordsOf(command)) : { whenTrue: [], whenFalse: [] }));
+  const tests = commands.map((command, index) => (isPlain(command) ? numberTest(wordsOf(command), matchesAt(index)) : { whenTrue: [], whenFalse: [] }));
   if (!tests.some((found) => found.whenTrue.length + found.whenFalse.length > 0)) return steps;
   if (blocks === undefined) blocks = commandBlocks(commands);
   if (blocks === null) return steps;
@@ -1890,6 +1894,36 @@ function numberGuards(commands, writes, blocks) {
     if (whenTrue.length > 0 && other?.word === 'else' && blockLeaves(other)) guard(whenTrue, first, from, statement.outer.end);
   }
   return steps;
+}
+
+// A regex for [[ ]] that only lets letters, digits and signs through that mean nothing to a shell.
+// In bash, ^ and $ are the ends of the whole text there, also when it has line breaks.
+const PLAIN_PATTERN_RE = new RegExp(String.raw`^\^(?:\[${SAFE_SET}\]|\\[-./+@:,%_]|[\w/@%:,-]|[+*?()|]|\{[\d,]+\})+\$$`);
+
+/**
+ * Like numberGuards, for tests such as `[[ "$V" =~ ^[0-9.]+$ ]]` that only let plain text through.
+ * The pattern can be in a name that has one fixed value.
+ */
+function plainGuards(commands, writes, blocks, script) {
+  if (blocks === null || blocks === undefined) return new Map();
+  const fixedPattern = (name, test) => {
+    const entry = writes.names.get(name);
+    const [place] = entry?.places ?? [];
+    if (entry?.count !== 1 || !(place < test) || writes.unknown.installs || isWritten(writes.unknown, 0, test) || isWritten(entry, place + 1, test)) return '';
+    const command = commands[place];
+    if (!command.classification.assignmentOnly || command.conditional || command.ownShell || command.inFunctionBody) return '';
+    let around = blocks[test];
+    while (around !== blocks[place] && (around?.statement ?? null) !== null) around = around.statement.outer;
+    const word = command.map((item) => item.word).find((given) => given !== undefined && assignmentInfo(given)?.name === name);
+    return around === blocks[place] && assignmentInfo(word).appends !== true ? staticWordText(word)?.slice(name.length + 1) ?? '' : '';
+  };
+  return numberGuards(commands, writes, blocks, (index) => (words) => {
+    if (words.length === 0) return false;
+    const [part] = words[0].parts;
+    const isName = words.length === 1 && words[0].parts.length === 1 && isWholeValue(part) && part.quoted === 'unquoted';
+    const pattern = isName ? fixedPattern(part.name, index) : script.slice(words[0].start, words.at(-1).end);
+    return PLAIN_PATTERN_RE.test(pattern) && isAnchored(pattern);
+  });
 }
 
 /** True when a word only holds fixed text and values that were found to be numbers. */
@@ -5552,6 +5586,8 @@ function analyzeTokens(tokens, state, events, outerContext) {
   const splitScopes = outerContext.bashArrays ? arraySplitScopes(commands, blocks, state) : null;
   const guards = ownExit ? new Map() : numberGuards(commands, writes, blocks);
   const guarded = new Map();
+  const plain = outerContext.outputs === undefined || ownExit || !outerContext.bashArrays ? new Map() : plainGuards(commands, writes, blocks, outerContext.script);
+  const plainNow = new Map();
   // Names with one fixed value from here on, and whether that is empty.
   const fixed = new Map();
   // Positional parameters inside one function body. They never become the
@@ -5616,6 +5652,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
       const provenance = state.get(name);
       if (provenance !== undefined) state.set(name, { ...provenance, number: guarded.get(name) > 0 });
     }
+    for (const { name, change } of plain.get(commandIndex) ?? []) plainNow.set(name, (plainNow.get(name) ?? 0) + change);
     const words = command.filter((item) => item.type === 'word').map((item) => item.word);
     const wordIndexes = new Map(words.map((word, index) => [word, index]));
     const classification = command.classification ?? classifyCommand(words);
@@ -5851,7 +5888,9 @@ function analyzeTokens(tokens, state, events, outerContext) {
     context.fdInputs = fdInputs;
     context.stdinInputUse = stdinInputUse;
     context.outputs?.read({
-      commands, command, index: commandIndex, words, context: { ...context, fdInputs: shellInputs }, noclobber, state: preCommandState, inputUse: stdinInputUse, openFiles: commandOutputs,
+      commands, command, index: commandIndex, words, context: { ...context, fdInputs: shellInputs }, noclobber,
+      // Names that a test found to hold plain text.
+      checked: chargeAnalysisWork(context, plainNow.size) ? [...plainNow.keys()].filter((name) => plainNow.get(name) > 0) : [], state: preCommandState, inputUse: stdinInputUse, openFiles: commandOutputs,
       // Undefined when the output goes to where the output of the block or function around it goes.
       targets: ownTargets?.length === 0 && !redirectedOutputs.has(1) ? undefined : ownTargets,
     });
