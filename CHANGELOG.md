@@ -10,6 +10,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 - Added `terraform/cloudtrail-log-validation-disabled`, which reports a CloudTrail trail that turns log file validation off. Contributed by [@Devesh-Yadav10](https://github.com/Devesh-Yadav10) in [#266](https://github.com/draarivpatel-ui/sentinel-lint/pull/266).
 - Added a checkout-only `examples/agent-sdk` program that shows how an agent SDK can drive the read only MCP server. Its offline run uses a fake model on a temporary repository, needs no key, prints the scanner's own fix preview and writes nothing.
 - Added `terraform/dms-publicly-accessible` (CWE-284), which reports a DMS replication instance that sets `publicly_accessible = true`. Contributed by [@sam2900](https://github.com/sam2900) in [#268](https://github.com/draarivpatel-ui/sentinel-lint/pull/268).
+- Added `repo/python-os-system` (CWE-78), which reports `os.system` calls whose command is not only fixed text. Contributed by [@Devesh-Yadav10](https://github.com/Devesh-Yadav10) in [#264](https://github.com/draarivpatel-ui/sentinel-lint/pull/264), with testing by [@thecodeworm](https://github.com/thecodeworm).
 
 ### Fixed
 
