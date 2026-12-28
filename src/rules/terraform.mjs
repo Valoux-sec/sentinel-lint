@@ -948,9 +948,9 @@ const s3BucketVersioningDisabled = defineRule({
   cwe: 'CWE-770',
   docsUrl: DOCS + 'terraforms3-bucket-versioning-disabled',
   rationale:
-    'An S3 bucket with versioning explicitly disabled keeps no previous object versions. Overwritten or deleted objects are permanently lost and cannot be recovered after an accidental write or a ransomware event.',
+    'With versioning turned off, S3 keeps no new object versions, so a later accidental overwrite or delete, or a ransomware event, can be final.',
   fix:
-    'Set versioning { enabled = true } on the aws_s3_bucket resource, or set status = "Enabled" in the versioning_configuration block of aws_s3_bucket_versioning.',
+    'Use an aws_s3_bucket_versioning resource with status = "Enabled" in its versioning_configuration block, or set enabled = true where the bucket still has the older versioning block. Do not use both for one bucket.',
   appliesTo: ['**/*.tf'],
   check(ctx) {
     const findings = [];
@@ -960,9 +960,9 @@ const s3BucketVersioningDisabled = defineRule({
       let message;
       // Terraform reads the string "false" as the value false.
       if (name === 'enabled' && block.type === 'versioning' && owner.labels[0] === 'aws_s3_bucket' && (word ?? text) === 'false') {
-        message = 'S3 bucket sets versioning enabled = false, so overwritten or deleted objects cannot be recovered. Set enabled = true.';
+        message = 'S3 bucket sets versioning enabled = false, so S3 keeps no new versions of overwritten or deleted objects. Set enabled = true.';
       } else if (name === 'status' && block.type === 'versioning_configuration' && owner.labels[0] === 'aws_s3_bucket_versioning' && text === 'Disabled') {
-        message = 'S3 bucket versioning sets status = "Disabled", so overwritten or deleted objects cannot be recovered. Set status to "Enabled".';
+        message = 'S3 bucket versioning sets status = "Disabled", so S3 keeps no versions of overwritten or deleted objects. Set status to "Enabled".';
       } else {
         continue;
       }

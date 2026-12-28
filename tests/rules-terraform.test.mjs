@@ -327,10 +327,11 @@ resource "aws_s3_bucket_versioning" "logs" {
     status = "Disabled"
   }
 }
+resource "aws_s3_bucket" "settled" { versioning { enabled = false && var.on } }
 `,
   });
   const findings = byRule(result, S3_VERSIONING_RULE_ID);
-  assert.deepEqual(findings.map((f) => [f.line, f.column]), [[5, 5], [8, 50], [13, 5]]);
+  assert.deepEqual(findings.map((f) => [f.line, f.column]), [[5, 5], [8, 50], [13, 5], [16, 51]]);
   assert.equal(findings[0].severity, 'warning');
   assert.equal(findings[0].cwe, 'CWE-770');
   assert.match(findings[0].message, /enabled = false/);
