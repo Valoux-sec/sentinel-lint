@@ -192,6 +192,7 @@ or drive the read only MCP server in a repository you do not trust; see
 | [`terraform/neptune-unencrypted-cluster`](docs/rules.md#terraformneptune-unencrypted-cluster) | warning | Neptune cluster explicitly disables storage encryption |
 | [`terraform/rds-publicly-accessible`](docs/rules.md#terraformrds-publicly-accessible) | error | RDS instance gets a public address |
 | [`terraform/redshift-publicly-accessible`](docs/rules.md#terraformredshift-publicly-accessible) | error | Redshift cluster gets a public address |
+| [`terraform/dms-publicly-accessible`](docs/rules.md#terraformdms-publicly-accessible) | error | DMS replication instance exposes migration endpoints beyond private subnets |
 | [`terraform/redshift-unencrypted-cluster`](docs/rules.md#terraformredshift-unencrypted-cluster) | warning | Redshift cluster explicitly disables encryption at rest |
 | [`terraform/rds-global-cluster-unencrypted`](docs/rules.md#terraformrds-global-cluster-unencrypted) | warning | RDS global cluster explicitly disables storage encryption |
 | [`terraform/kms-key-rotation-disabled`](docs/rules.md#terraformkms-key-rotation-disabled) | warning | KMS key explicitly disables automatic key rotation |
