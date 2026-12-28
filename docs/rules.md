@@ -1592,8 +1592,8 @@ the MCP client.
 
 Pin a registry package with an exact version, as in `@scope/server@1.4.2`,
 and update deliberately. Hosted git shorthand such as `github:owner/repo` or
-`owner/repo` uses `#<full-commit-hash>` instead. A branch or tag after `#` is
-not pinned.
+`owner/repo` uses `#<full-commit-hash>` instead. A branch, a tag or a `semver:`
+range after `#` is not pinned.
 
 ## mcp/shell-metacharacter-arg
 

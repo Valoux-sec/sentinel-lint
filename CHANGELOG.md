@@ -16,11 +16,11 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Fixed
 
-- `repo/python-os-system` and the other rules for Python calls no longer read a function definition as a call when a backslash at the end of a line splits `def` from the name.
+- `repo/python-os-system` and the rules for `mktemp`, weak hashes, `marshal`, `shelve`, unverified SSL contexts and `jwt.decode` no longer read a function definition as a call when a backslash at the end of a line splits `def` from the name.
 - `repo/python-os-system` and the other rules for Python calls read a call that is split with a backslash at the end of a line. Before, such a call was missed.
 - `repo/python-os-system` no longer takes an unclosed call with a very long text for a closed one.
 - `mcp/unpinned-npx-package` names the real package when the spec is an npm alias. For `alias@npm:other@^1.2.3` it now says to pin `other`, not `alias`.
-- `mcp/unpinned-npx-package` accepts a full commit hash after `#` for hosted git shorthand such as `github:owner/repo` and `owner/repo`, and gives that form in its advice instead of an invalid `@<version>`. Branches and tags after `#` remain warnings.
+- `mcp/unpinned-npx-package` accepts a full commit hash after `#` for hosted git shorthand such as `github:owner/repo` and `owner/repo`, and gives that form in its advice instead of an invalid `@<version>`. Branches, tags and `semver:` ranges after `#` remain warnings.
 - `mcp/unpinned-npx-package` says that a variable picks the package only when the variable stands in the package name. When the variable stands in the version, as in `some-server@${V:-a/b}` or `@scope/server@${V:-a@b}`, the message is the ordinary no-exact-version one again, like `some-server@${VERSION}` already got, instead of blaming the package name.
 - `mcp/unpinned-npx-package` no longer treats a spec whose variable is left unclosed, as in `some-server@${V:-${D}`, as a pinned version. A shell or the MCP client leaves such a variable unresolved, so the rule reports it; nested defaults, closed or not, are still read once however deep, and 200,000 nested characters take milliseconds.
 - `repo/committed-dotenv` reports a value with the shape of a US social security number, as in `ID=123-45-6789`, whatever the name of the setting says; before 0.18.0 such a line was a warning. Names that say TOTP or end in `_SEC` keep their warning, and durations such as `TIMEOUT_SEC=30` and `INTERVAL_SEC=5` stay quiet.

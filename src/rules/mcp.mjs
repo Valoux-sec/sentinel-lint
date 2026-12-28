@@ -89,15 +89,23 @@ function withoutVariables(text) {
   return out.join('').replace(/\$env:\w+/gi, () => '$VARIABLE');
 }
 
-// npm hosted git shorthand uses #<commit-ish>, not @<version>. A full
-// lowercase commit is fixed; a branch or tag can move.
-const HOSTED_GIT_SHORTHAND_RE = /^(?<name>(?:(?:github|gitlab|bitbucket):)?[\w-]+\/[\w.-]+)(?:#(?<ref>[^\s]*))?$/;
-const FULL_COMMIT_RE = /^[0-9a-f]{40}$/;
+// npm reads owner/repo and github:owner/repo as git. The part after # names a commit, a branch or a tag,
+// and can hold more parts behind ::, such as path:packages/server or semver:^1.
+const GIT_PART = String.raw`[^\s#@:$/]+`;
+const HOSTED_GIT_SHORTHAND_RE = new RegExp(
+  String.raw`^(?<name>(?:github|gitlab|bitbucket|sourcehut):${GIT_PART}(?:/${GIT_PART})+|gist:(?:${GIT_PART}/)?${GIT_PART}|(?!\.)${GIT_PART}/${GIT_PART})(?:#(?<ref>\S*))?$`,
+);
+const FULL_COMMIT_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 function hostedGitShorthand(spec) {
   const match = HOSTED_GIT_SHORTHAND_RE.exec(spec);
   if (match === null) return null;
-  return { name: match.groups.name, ref: match.groups.ref ?? null };
+  const parts = (match.groups.ref ?? '').split('::');
+  const path = parts.find((part) => part.startsWith('path:'));
+  return {
+    pinned: parts.some((part) => FULL_COMMIT_RE.test(part)) && !parts.some((part) => part.startsWith('semver:')),
+    pin: `${match.groups.name}#<full-commit-hash>${path === undefined ? '' : `::${path}`}`,
+  };
 }
 
 // True when a variable decides which package npx runs, and not only the version of a fixed package.
@@ -116,7 +124,7 @@ export function isPinnedPackageSpec(spec) {
   const trimmed = withoutVariables(String(spec).trim());
   if (trimmed.length === 0) return true;
   const hosted = hostedGitShorthand(trimmed);
-  if (hosted !== null) return hosted.ref !== null && FULL_COMMIT_RE.test(hosted.ref);
+  if (hosted !== null) return hosted.pinned;
   if (/^(?:https?:|git\+|file:|\.{1,2}\/|\/)/i.test(trimmed)) return true;
 
   const registry = canonicalRegistryPackageSpec(trimmed);
@@ -255,8 +263,7 @@ const unpinnedNpx = defineRule({
       const spec = withoutVariables(String(pkg.value).trim());
       const registry = canonicalRegistryPackageSpec(spec);
       const hosted = hostedGitShorthand(spec);
-      const pinName = hosted?.name ?? (registry === null ? packageNameOf(pkg.value) : registry.name);
-      const pin = hosted === null ? `${pinName}@<version>` : `${pinName}#<full-commit-hash>`;
+      const pinName = registry === null ? packageNameOf(pkg.value) : registry.name;
 
       findings.push({
         line: pkg.node.line,
@@ -264,8 +271,8 @@ const unpinnedNpx = defineRule({
         message: variablePicksPackage(pkg.value)
           ? `MCP server "${serverName(server)}" runs npx with "${pkg.value}", where a variable picks the package. Its value can bring in unreviewed code; write the package name and an exact version.`
           : hosted !== null
-            ? `MCP server "${serverName(server)}" runs npx with "${pkg.value}" and no full commit hash. A branch or tag can move, so a new upstream commit can execute unreviewed code; pin "${pin}".`
-            : `MCP server "${serverName(server)}" runs npx with "${pkg.value}" and no exact version. A new upstream release can execute unreviewed code; pin "${pin}".`,
+            ? `MCP server "${serverName(server)}" runs npx with "${pkg.value}" and no full commit hash. A branch, a tag or a version range can lead to another commit later, and that code runs unreviewed; pin "${hosted.pin}".`
+            : `MCP server "${serverName(server)}" runs npx with "${pkg.value}" and no exact version. A new upstream release can execute unreviewed code; pin "${pinName}@<version>".`,
       });
     }
     return findings;

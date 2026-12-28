@@ -518,7 +518,7 @@ test('npx option values are not package names', async (t) => {
 });
 
 test('mcp/unpinned-npx-package gives hosted git shorthand commit advice', async (t) => {
-  const specs = ['owner/repo', 'github:owner/repo', 'owner/repo#main', 'github:owner/repo#v1.2.3'];
+  const specs = ['owner/repo', 'github:owner/repo', 'owner/repo#main', 'github:owner/repo#v1.2.3', 'owner/repo#main::path:packages/server', 'gitlab:group/sub/repo'];
   const actual = [];
   for (const spec of specs) {
     const result = await scanTree(t, manifest(`      "command": "npx",\n      "args": ["-y", "${spec}"]`));
@@ -530,6 +530,8 @@ test('mcp/unpinned-npx-package gives hosted git shorthand commit advice', async 
     ['github:owner/repo', 'warning', 'github:owner/repo#<full-commit-hash>'],
     ['owner/repo#main', 'warning', 'owner/repo#<full-commit-hash>'],
     ['github:owner/repo#v1.2.3', 'warning', 'github:owner/repo#<full-commit-hash>'],
+    ['owner/repo#main::path:packages/server', 'warning', 'owner/repo#<full-commit-hash>::path:packages/server'],
+    ['gitlab:group/sub/repo', 'warning', 'gitlab:group/sub/repo#<full-commit-hash>'],
   ]);
 });
 
@@ -543,6 +545,18 @@ test('mcp/unpinned-npx-package distinguishes hosted git commits from refs', asyn
     [`owner/repo#${commit}`, 0],
     [`github:owner/repo#${commit}`, 0],
     ['owner/repo#0123456', 1],
+    [`owner/repo#${commit}${commit.slice(0, 24)}`, 0],
+    [`owner/repo#${commit}abc`, 1],
+    [`owner/repo#${commit}::path:packages/server`, 0],
+    ['owner/repo#main::path:packages/server', 1],
+    ['owner/repo#semver:^1', 1],
+    ['owner/repo#semver:^1.2.3', 1],
+    [`gitlab:group/sub.group/repo#${commit}`, 0],
+    [`gist:${commit.slice(0, 32)}#${commit}`, 0],
+    [`gist:${commit.slice(0, 32)}`, 1],
+    [`\${OWNER}/repo#${commit}`, 1],
+    [`github:\${OWNER:-a}/repo#${commit}`, 1],
+    [`@scope/server#${commit}`, 1],
     [`owner/repo#${commit.toUpperCase()}`, 1],
   ];
   const actual = [];
