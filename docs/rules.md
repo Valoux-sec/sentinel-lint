@@ -573,6 +573,41 @@ jobs:
 Use a trusted registry's full SHA-256 digest for both references and update pins
 through a reviewed dependency update.
 
+## actions/unpinned-docker-action
+
+This workflow runs a Docker image as an action without pinning it to a SHA-256
+digest. A tag can move to different code without a workflow change. Pin the image
+to `repository@sha256:` followed by 64 hexadecimal characters.
+
+- Severity: warning
+- CWE: CWE-829
+- OWASP: A08:2021-Software and Data Integrity Failures
+- Files: workflow files and composite action metadata
+
+GitHub's guide to [using pre-written building blocks](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/find-and-customize-actions)
+section "Referencing a container on Docker Hub" describes the
+`docker://{image}:{tag}` syntax and strongly recommends verifying the image's
+integrity before use. [Docker image digests](https://docs.docker.com/dhi/core-concepts/digests/)
+are immutable, unlike tags, which can be reused or changed.
+
+```yaml
+# finding
+- uses: docker://alpine:3.8
+
+# safe
+- uses: docker://alpine:3.20@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+```
+
+Every `uses:` value beginning with `docker://` needs a full SHA-256 digest,
+including images with full version tags. Missing, partial, malformed and
+wrong-algorithm digests are reported. A tag may precede the digest, and registry
+ports and quoted references are supported. GitHub does not read expressions
+in `uses:`, so an expression does not count as a pin.
+
+Comments, scripts, arbitrary `image` inputs and `uses:` values in ordinary YAML
+files outside the workflow and action metadata globs stay clean. Shared aliases
+produce one finding per reference. Findings are capped at 100 per file.
+
 ## actions/write-all-permissions
 
 - Severity: error
@@ -937,6 +972,111 @@ earlier `AS <alias>` stages and values containing build variables such as
 `ARG` (for example `ARG TAG=latest` with `FROM node:${TAG}`) are not resolved.
 Leading `FROM` flags such as `--platform=` are ignored when reading the image
 reference, and findings are capped at 100 per file.
+
+## container/mutable-copy-image
+
+This Dockerfile copies files from an external image with no tag or with a
+floating tag. The pulled files can change without any change to the repository.
+Pin a full version tag or, better, an immutable digest.
+
+- Severity: warning
+- CWE: CWE-1357
+- OWASP: A08:2021-Software and Data Integrity Failures
+- Files: `Dockerfile`, `Dockerfile.*` and `*.dockerfile`
+
+Docker's [multi-stage build guide](https://docs.docker.com/build/building/multi-stage/)
+section "Use an external image as a stage" says `COPY --from` can copy from a
+separate image and that the client pulls the image if necessary. Its example is
+`COPY --from=nginx:latest`. [Docker Hub tag mutability](https://docs.docker.com/docker-hub/repos/manage/hub-images/immutable-tags/)
+says tags can be changed to reference a different image by default, while
+[Docker image digests](https://docs.docker.com/dhi/core-concepts/digests/) are
+immutable.
+
+```dockerfile
+# finding
+FROM alpine:3.20
+COPY --from=nginx:latest /etc/nginx.conf /nginx.conf
+COPY --from=example/tools /tool /tool
+
+# safe
+FROM alpine:3.20
+COPY --from=nginx:1.27.4 /etc/nginx.conf /nginx.conf
+COPY --from=example/tools@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef /tool /tool
+```
+
+Untagged external images, `latest` in any case, and the floating channel tags
+`stable`, `edge`, `nightly` and `canary` are reported. Full version tags and dated
+snapshot tags are accepted as reviewed version pins, and a valid digest is
+accepted even when a `latest` tag precedes it. Earlier stage aliases and numeric
+stage references stay clean because they do not pull an external image. Values
+containing build variables are not resolved.
+
+`--from` can also name a [build context](https://docs.docker.com/reference/cli/docker/buildx/build/#build-context)
+that the build command or a Compose file defines. One bare word, such as
+`--from=resources`, is therefore reported only when it is the name of a [Docker
+Official Image](https://hub.docker.com/u/library), because only those have a
+one-word name on Docker Hub. A build context that is named like an image
+or replaces one is not seen.
+
+The rule reads the real leading `--from=` flag, including backslash continuations
+and the active parser escape character. Malformed or repeated flags, a `--from`
+written after the source path, comments, `RUN --mount=...from=...` and `ONBUILD
+COPY` are not covered. Findings are capped at 100 per file.
+
+## container/compose-mutable-image
+
+This Compose service pulls an image with no tag or with a floating tag. A later
+pull can run different code without any change to the repository. Pin a full
+version tag or, better, an immutable digest.
+
+- Severity: warning
+- CWE: CWE-1357
+- OWASP: A08:2021-Software and Data Integrity Failures
+- Files: Compose YAML files
+
+The [Compose service reference](https://docs.docker.com/reference/compose-file/services/)
+describes services as containers backed by a Docker image. [Docker Hub tag
+mutability](https://docs.docker.com/docker-hub/repos/manage/hub-images/immutable-tags/)
+says tags are mutable by default and can be changed to reference a different
+image. [Docker image digests](https://docs.docker.com/dhi/core-concepts/digests/)
+are immutable and ensure the same image is pulled every time.
+
+```yaml
+# finding
+services:
+  web:
+    image: nginx:latest
+  worker:
+    image: example/worker
+
+# safe
+services:
+  web:
+    image: nginx:1.27.4
+  worker:
+    image: example/worker@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+```
+
+Untagged images, `latest` in any case, and the floating channel tags `stable`,
+`edge`, `nightly` and `canary` are reported. Full version tags and dated snapshot
+tags are accepted as reviewed version pins, although a digest is stronger because
+tags remain mutable unless the registry makes them immutable. A tag pinned by a
+valid digest is accepted.
+
+In a service with `build:`, the image is mostly the name of the project's own
+build. It is reported only when `pull_policy` is `always`, `refresh`, `daily`,
+`weekly` or `every_<duration>`. Without `pull_policy`, Compose [tries to pull the
+image first and builds it when that
+fails](https://docs.docker.com/reference/compose-file/build/#using-build-and-image).
+That case, `missing` and `if_not_present` are not reported.
+
+Each file is judged alone, so `extends`, override files and a `.env` file are not
+read. Variables without a default are not resolved. A default such as
+`${TAG:-latest}` is read, so it is reported when it resolves to a floating tag.
+Comments, unused extension blocks, nested keys such as a label named `image`, and
+ordinary YAML files whose names do not contain `compose` stay clean. Aliases and
+`<<` merge keys are followed, a service's own `image` or `build` overrides a merged
+one, and shared anchors produce one finding. Findings are capped at 100 per file.
 
 ## container/remote-add
 
@@ -2326,6 +2466,34 @@ Not covered: `options=dict(verify_signature=False)`, options passed by position
 or in parentheses, a key that is joined, escaped or an f-string, calls inside an
 f-string, values passed through a variable such as `options=opts` or
 `verify=flag`, `**kwargs`, `jwt.decode_complete` and `jwt.PyJWT().decode`.
+
+## repo/python-jinja-autoescape-false
+
+- Severity: warning
+- CWE: CWE-79
+- Files: `**/*.py`
+
+Flags a Jinja2 `Environment` created with `autoescape=False`. In a web
+page, a value that a user controls can then run as a script. The
+[Jinja2 documentation](https://jinja.palletsprojects.com/en/stable/api/#jinja2.Environment)
+recommends `select_autoescape` for HTML templates.
+
+```python
+from jinja2 import Environment, select_autoescape
+
+Environment(autoescape=False)                            # finding
+Environment(loader=..., autoescape=False)                # finding
+Environment(autoescape=True)                             # clean
+Environment(autoescape=select_autoescape(["html"]))      # clean
+```
+
+Imported names such as `import jinja2 as j2`, `from jinja2 import Environment`
+and `from jinja2 import Environment as Env` are followed. Comments, string
+literals and `Environment` classes imported from other modules are ignored.
+Only the explicit `autoescape=False` is flagged. A bare `Environment()` does not
+escape either, but it is not reported, because Jinja2 is also used for text that
+is not HTML. For such a template you can
+[suppress the finding](configuration.md#inline-suppression) on its line.
 
 ## supply-chain/lifecycle-script
 
