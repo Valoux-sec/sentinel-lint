@@ -1317,9 +1317,11 @@ const tlsRejectUnauthorizedFalse = defineRule({
 // does not count, and a bracketed import may run over several lines. An import
 // from another module is consumed whole so its names are never read as a plain
 // `import`, and `def run(cmd, shell=True)` declares a function and calls
-// nothing.
+// nothing. A backslash at the line end continues the line in Python, so the gaps
+// of a definition and a call take it like a space.
+const PYTHON_GAP = String.raw`(?:\s|\\\r?\n)`;
 const pythonCallPartRe = (modules, argument) => new RegExp(
-  String.raw`(?<![\w.])(?:from\s+(?<fromModule>${modules.join('|')})\s+import\s+(?:\((?<fromBracket>[^()]*)\)|(?<fromLine>(?:[^\n;\\]|\\(?:\r?\n|.))*))|from\s+(?:[A-Za-z_][\w.]*|\.+[A-Za-z_][\w.]*|\.+)\s+import\s+(?:\([^()]*\)|(?:[^\n;\\]|\\(?:\r?\n|.))*)|import\s+(?<imports>(?:[^\n;\\]|\\(?:\r?\n|.))*)|def\s+[A-Za-z_]\w*\s*\(|(?<lambda>lambda)\b|(?<name>[A-Za-z_]\w*)\s*(?:\.\s*(?<attribute>[A-Za-z_]\w*)\s*)?\()|[()[\]{},]|:(?!=)|(?<![\w.])(?<argument>${argument})\b`, 'g');
+  String.raw`(?<![\w.])(?:from\s+(?<fromModule>${modules.join('|')})\s+import\s+(?:\((?<fromBracket>[^()]*)\)|(?<fromLine>(?:[^\n;\\]|\\(?:\r?\n|.))*))|from\s+(?:[A-Za-z_][\w.]*|\.+[A-Za-z_][\w.]*|\.+)\s+import\s+(?:\([^()]*\)|(?:[^\n;\\]|\\(?:\r?\n|.))*)|import\s+(?<imports>(?:[^\n;\\]|\\(?:\r?\n|.))*)|def${PYTHON_GAP}+[A-Za-z_]\w*${PYTHON_GAP}*\(|(?<lambda>lambda)\b|(?<name>[A-Za-z_]\w*)${PYTHON_GAP}*(?:\.${PYTHON_GAP}*(?<attribute>[A-Za-z_]\w*)${PYTHON_GAP}*)?\()|[()[\]{},]|:(?!=)|(?<![\w.])(?<argument>${argument})\b`, 'g');
 
 const PYTHON_IMPORT_NAME_RE = /^([A-Za-z_]\w*|\*)(?:\s+as\s+([A-Za-z_]\w*))?$/;
 const PYTHON_MODULE_NAME_RE = /^([A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*)(?:\s+as\s+([A-Za-z_]\w*))?$/;
