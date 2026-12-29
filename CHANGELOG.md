@@ -14,6 +14,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Changed
 
+- `terraform/elasticache-at-rest-encryption-disabled` also reports a replication group with `engine = "redis"` that leaves `at_rest_encryption_enabled` out, because the AWS provider then uses `false`. Contributed by [@Valoux-sec](https://github.com/Valoux-sec) in [#307](https://github.com/draarivpatel-ui/sentinel-lint/pull/307).
 - `terraform/public-bucket-acl` now reports the `authenticated-read` ACL, which every AWS account can read, and no longer reports `website`, which is not a canned S3 ACL.
 
 ### Fixed
