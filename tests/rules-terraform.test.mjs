@@ -600,6 +600,103 @@ test('caps ElastiCache at-rest encryption findings at 100 per file', async (t) =
   assert.ok(result.diagnostics.some((d) => d.code === 'finding-limit'));
 });
 
+test('reports redis ElastiCache replication groups that leave at-rest encryption out', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_elasticache_replication_group" "cache" {
+  replication_group_id = "cache"
+  description          = "cache"
+  engine               = "redis"
+}
+`,
+  });
+  const findings = byRule(result, ELASTICACHE_AT_REST_RULE_ID);
+  assert.equal(findings.length, 1);
+  assert.deepEqual([findings[0].line, findings[0].column], [1, 1]);
+  assert.equal(findings[0].severity, 'warning');
+  assert.equal(findings[0].cwe, 'CWE-311');
+  assert.match(findings[0].message, /engine "redis"/);
+  assert.match(findings[0].message, /at_rest_encryption_enabled/);
+
+  // A written false still stands at the setting, also when the engine is redis.
+  const explicit = byRule(await scanTree(t, {
+    'main.tf': `resource "aws_elasticache_replication_group" "cache" {
+  engine                     = "redis"
+  at_rest_encryption_enabled = false
+}
+`,
+  }), ELASTICACHE_AT_REST_RULE_ID);
+  assert.equal(explicit.length, 1);
+  assert.equal(explicit[0].line, 3);
+});
+
+test('keeps redis groups quiet when the engine, the setting or a global group is not sure', async (t) => {
+  const cases = [
+    ['no engine', '  replication_group_id = "cache"'],
+    ['variable engine', '  engine = var.cache_engine'],
+    ['valkey engine', '  engine = "valkey"'],
+    ['other case', '  engine = "Redis"'],
+    ['unquoted engine', '  engine = redis'],
+    ['variable setting', '  engine = "redis"\n  at_rest_encryption_enabled = var.encrypt'],
+    ['enabled', '  engine = "redis"\n  at_rest_encryption_enabled = true'],
+    ['global id', '  engine = "redis"\n  global_replication_group_id = "global"'],
+    ['global variable', '  engine = "redis"\n  global_replication_group_id = var.global'],
+  ];
+  for (const [name, body] of cases) {
+    const result = await scanTree(t, {
+      'main.tf': `resource "aws_elasticache_replication_group" "cache" {\n${body}\n}\n`,
+    });
+    assert.deepEqual(byRule(result, ELASTICACHE_AT_REST_RULE_ID), [], name);
+  }
+});
+
+test('reports only the redis replication group without the setting in a mixed file', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_elasticache_cluster" "memcached" {
+  cluster_id = "memcached"
+  engine     = "redis"
+}
+resource "aws_elasticache_replication_group" "safe" {
+  replication_group_id = "safe"
+  engine               = "valkey"
+}
+resource "aws_elasticache_replication_group" "cache" {
+  replication_group_id = "cache"
+  engine               = "redis"
+}
+`,
+  });
+  const findings = byRule(result, ELASTICACHE_AT_REST_RULE_ID);
+  assert.equal(findings.length, 1);
+  assert.deepEqual([findings[0].line, findings[0].column], [9, 1]);
+});
+
+test('ignores engine = "redis" in comments, strings and heredocs', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `# resource "aws_elasticache_replication_group" "comment" { engine = "redis" }
+resource "aws_elasticache_replication_group" "cache" {
+  replication_group_id = "cache"
+  # engine = "redis"
+  /* engine = "redis" */
+  description = "engine = \\"redis\\""
+  note = <<-EOT
+    engine = "redis"
+  EOT
+}
+`,
+  });
+  assert.deepEqual(byRule(result, ELASTICACHE_AT_REST_RULE_ID), []);
+});
+
+test('caps redis groups without at-rest encryption at 100 per file', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': Array.from({ length: 105 }, (_, i) =>
+      `resource "aws_elasticache_replication_group" "cache_${i}" { engine = "redis" }`).join('\n'),
+  });
+  const findings = byRule(result, ELASTICACHE_AT_REST_RULE_ID);
+  assert.equal(findings.length, 100);
+  assert.ok(result.diagnostics.some((d) => d.code === 'finding-limit'));
+});
+
 const MEMORYDB_TLS_RULE_ID = 'terraform/memorydb-tls-disabled';
 
 test('flags MemoryDB clusters that disable TLS with boolean or quoted false', async (t) => {
