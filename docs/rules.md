@@ -1788,16 +1788,17 @@ A token is also skipped when its own shape shows that nobody was given it:
 The folder and the name of a file never matter here. A key in a test is reported as
 critical like any other, because many of them work.
 
-A PEM private key header without its end is skipped only when nothing in the file
-looks like its key. All of this has to be true:
+A PEM private key header that no key follows, as in code that checks how a text
+starts, is skipped only when nothing in the file looks like its key. All of this has to be true:
 
 - a closing quote, a backtick, a slash that ends a regular expression or `...`
   comes right after the header
 - no key-like text comes after it, which is 16 or more base64 characters with a
   digit or a plus sign among them, also when they are split over several
   strings or lines
-- the file has no `-----END` marker and no run of 40 or more such characters,
-  before or after the header
+- the file has no run of 40 or more such characters, before or after the header
+- when the file also has an `-----END` marker, no such text of 16 or more
+  characters stands before the header either
 
 The patterns match synthetic formats only. No real credential is embedded in
 this repository or its tests.

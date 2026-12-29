@@ -196,13 +196,14 @@ const PEM_HEADER = ['-----BEGIN', 'PRIVATE KEY-----'].join(' ');
 test('findTokenMatches skips a private key header that no key can follow', () => {
   assert.deepEqual(findTokenMatches(`The file must start with \`${PEM_HEADER}\`.`), []);
   assert.deepEqual(findTokenMatches(`export const isPem = (text) => /^${PEM_HEADER}/.test(text);`), []);
+  assert.deepEqual(findTokenMatches(`Delete the lines '${PEM_HEADER}' and '-----END PRIVATE KEY-----' first.`), []);
 });
 
 test('findTokenMatches keeps a private key header when a key can follow it', () => {
   const body = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7';
   assert.equal(findTokenMatches(`"${PEM_HEADER}" + "\\n${body}";`).length, 1);
   assert.equal(findTokenMatches(`'${PEM_HEADER}'\n${body}\n`).length, 1);
-  assert.equal(findTokenMatches(`'${PEM_HEADER}'\n-----END PRIVATE KEY-----\n`).length, 1);
+  assert.equal(findTokenMatches(`'${PEM_HEADER}'\n${body.slice(0, 20)}\n-----END PRIVATE KEY-----\n`).length, 1);
 });
 
 test('positionAt does not compare the text again for each place of a second file with the same text', () => {

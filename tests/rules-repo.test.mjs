@@ -113,6 +113,7 @@ test('repo/hardcoded-token leaves a private key header that no key can follow cl
   const result = await scanTree(t, {
     'docs/keys.md': `The file must start with \`${PEM_HEADER}\`.\n`,
     'src/check.js': `export const isPem = (text) => /^${PEM_HEADER}/.test(text);\n`,
+    'src/flow.py': `def valid(value):\n    return value.startswith("${PEM_HEADER}") and value.endswith(\n        "-----END PRIVATE KEY-----"\n    )\n`,
   });
   assert.deepEqual(byRule(result, 'repo/hardcoded-token'), []);
 });
@@ -128,7 +129,8 @@ test('repo/hardcoded-token still reports a private key header that a key can fol
     'encrypted.pem': `${['-----BEGIN', 'RSA', 'PRIVATE KEY-----'].join(' ')}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF\n\n${PEM_BODY}\n`,
     'pieces.js': `const parts = ["${PEM_HEADER}", "MI", "IE", "vQ", "IB", "AD", "AN", "Bg", "kq", "hk", "iG", "9w", "0B"];\n`,
     'later.js': `const doc = "${PEM_HEADER}";\nconst body = "${PEM_BODY}";\n`,
-    'end.js': `const pem = '${PEM_HEADER}';\nconst end = '-----END PRIVATE KEY-----';\n`,
+    'pieces-above.js': `const a = '${PEM_BODY.slice(0, 24)}';\nconst b = '${PEM_BODY.slice(24, 48)}';\nconst pem = '${PEM_HEADER}' + a + b + '-----END PRIVATE KEY-----';\n`,
+    'pieces-below.js': `const end = '-----END PRIVATE KEY-----';\nconst pem = '${PEM_HEADER}';\nconst a = '${PEM_BODY.slice(0, 24)}';\n`,
     'above.js': `const end = '-----END PRIVATE KEY-----';\nconst body = '${PEM_BODY}';\nconst pem = '${PEM_HEADER}' + body + end;\n`,
     'above-without-end.js': `const body = '${PEM_BODY.slice(0, 52)}';\nconst pem = '${PEM_HEADER}' + '\\n' + body;\n`,
     'ellipsis.md': `${PEM_HEADER}...${PEM_BODY}\n`,
@@ -2105,6 +2107,8 @@ const PYTHON_SPLIT_DEFINITION_CASES = [
   ['repo/python-shelve-open', 'from shelve import open', 'open', 'open(path)'],
   ['repo/python-ssl-unverified-context', 'from ssl import _create_unverified_context', '_create_unverified_context', '_create_unverified_context()'],
   ['repo/python-jwt-decode-verify-false', 'from jwt import decode', 'decode', 'decode(token, verify=False)', 'cmd, verify=False'],
+  ['repo/python-subprocess-shell-true', 'from subprocess import run', 'run', 'run(cmd, shell=True)', 'cmd, shell=True'],
+  ['repo/python-verify-false', 'from requests import get', 'get', 'get(url, verify=False)', 'url, verify=False'],
 ];
 
 for (const [rule, importLine, name, call, parameters = 'cmd'] of PYTHON_SPLIT_DEFINITION_CASES) {
