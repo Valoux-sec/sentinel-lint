@@ -160,8 +160,9 @@ an entry under `strategy.matrix.include` can print that text. Accessing a
 specific property keeps fixed sibling properties clean. The same key in
 another job is checked with that job's own matrix.
 
-Not covered: `defaults.run.shell`, step outputs, and a whole matrix or
-`include` list built by an expression. The `script:` input of
+Not covered: `defaults.run.shell`, and a whole matrix or `include` list built by
+an expression. Untrusted text in an output of a step or job is reported by
+[`actions/expression-dataflow`](#values-that-pass-through-an-output). The `script:` input of
 `actions/github-script` has its own rule, below.
 
 [`--fix`](configuration.md#fixing-findings) can repair many findings of this rule.
@@ -403,18 +404,78 @@ variables, files, values changed in a pipe, or copies through `set /p` and
 full grammar of a child script. Unread constructs and analysis limits give a
 diagnostic.
 
-The rule is deliberately deterministic and intra-step. It does not model job or
-workflow env propagation, step or job outputs, matrix, artifact or cache
-handoff, the full shell
-grammar or control flow, the arguments of Bash functions, or cross-step file dataflow. Direct
+### Values that pass through an output
+
+An untrusted value that a step writes to `$GITHUB_OUTPUT` is followed into later
+steps of the job or composite action, and through `outputs:` and `needs` into
+other jobs. A `${{ steps.ID.outputs.NAME }}` or `${{ needs.JOB.outputs.NAME }}` that holds
+it is reported here when it stands in `run:`, and an `env` value made from it is
+judged like any other. The message names the first value and the line that wrote it:
+
+```yaml
+- id: pr
+  env:
+    BODY: ${{ github.event.pull_request.body }}
+  run: |
+    {
+      echo "body<<$DELIMITER"
+      echo "$BODY"
+      echo "$DELIMITER"
+    } >> "$GITHUB_OUTPUT"
+- run: echo "${{ steps.pr.outputs.body }}"   # reported
+- run: echo "$BODY"                          # accepted
+  env:
+    BODY: ${{ steps.pr.outputs.body }}
+```
+
+The rule reads what `echo`, `printf`, `cat`, `tee`, here-documents, filters such as
+`sed` and functions of the script write there, also through a block, a pipe, a descriptor, a
+file or a variable. Text that is not known keeps its place, so a key is found behind
+`echo "$LINE"` and a block ends at `"$DELIMITER"`. As on GitHub:
+
+- Jobs that need each other in a circle do not run, so outputs are not followed there and the
+  scan says so.
+- `KEY<<END` takes the lines up to `END`, and a block without an end writes nothing. A block that
+  only one branch opens or closes is followed in both ways.
+- The last value of a key counts, and a single `>` empties what the step wrote
+  before. An earlier value stays when the later write may be skipped, as in an `if`,
+  in a loop or behind `&&`.
+- `echo "k=$V" 1<> "$GITHUB_OUTPUT"` writes, and `<>` without the `1` does not.
+
+These outputs are clean: a checksum or count such as `$(echo "$V" | sha256sum | cut -c1-8)`,
+`wc` or `grep -c`, a number from `printf '%d'`, a fixed word from an `if` or `case`,
+and text that keeps only letters, digits and signs without a meaning in a shell, as with
+`tr -cd 'a-z0-9-'`, `sed 's/[^a-z0-9]/-/g'`, `grep -oE '[0-9]+'` or `${V//[^a-z0-9]/-}`.
+A filter such as `sed` or `grep -o` cleans each line but keeps the line breaks, so its text is
+clean only as `KEY=VALUE`; between delimiters it stays untrusted unless something surely removes
+the line breaks, as `tr -d '\n'`, `tr -cd 'a-z0-9'`, `head -n1` or `${V//[^a-z0-9]/}` do. Plain text at
+the start of a later line in such a value stays untrusted too, because it could name a program.
+A value is clean as well behind a bash test such as `[[ "$V" =~ ^[0-9.]+$ ]] || exit 1`: the pattern
+has `^` and `$` around all of it and only lets such letters, digits and signs through, and the other
+branch leaves with `exit` or, in a function, `return`. `grep -E '^...$'` is no such test, because one
+good line is enough for it.
+
+Not followed: values in `$GITHUB_ENV`, artifacts and caches, outputs of actions and
+reusable workflows, `core.setOutput`, the old `::set-output`, writes from PowerShell,
+cmd, Python and other languages and from text run by `eval`, `bash -c` or `trap`, keys that are
+not known, and `BASH_REMATCH`. The
+output of a program that is not known to print its text, such as
+`$(./next-version "$V")`, is not reported either. When the scripts that write
+outputs have more than 50,000 characters in one file, the rest is not followed and
+the scan says so.
+
+The rule is deterministic. It does not model job or workflow env propagation,
+matrix, artifact or cache handoff, the full shell grammar or control flow, or
+cross-step file dataflow. Direct
 untrusted `${{ ... }}` interpolation in `run:` remains owned by
 `actions/script-injection` and is not double-counted here. If a here-document
 ending is shell dependent, the scan is marked incomplete instead of choosing one
 reading silently.
 
-Related evidence identifies the env assignment, the first copy assignment when
-one is present, and up to four unsafe shell uses. Additional uses are omitted
-by the evidence cap and counted in the finding message.
+Related evidence identifies the env assignment, the writes to `GITHUB_OUTPUT` and job
+`outputs:` on the way, the first copy assignment when one is present, and up to four
+unsafe shell uses. Additional uses are omitted by the evidence cap and counted in the
+finding message.
 
 ## actions/unpinned-action
 
