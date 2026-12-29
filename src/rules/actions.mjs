@@ -1436,7 +1436,7 @@ const unpinnedDockerAction = defineRule({
     for (const { spec, line, column } of model.uses) {
       if (spec === null || !spec.startsWith('docker://')) continue;
       const reference = spec.slice('docker://'.length).trim();
-      if (/^[^@\s]+@sha256:[a-fA-F0-9]{64}$/.test(reference) || pinIsExpression(reference)) continue;
+      if (/^[^@\s]+@sha256:[a-fA-F0-9]{64}$/.test(reference)) continue;
       if (findings.length >= MAX_DOCKER_ACTION_FINDINGS) {
         reportFindingLimit(ctx, MAX_DOCKER_ACTION_FINDINGS);
         return findings;

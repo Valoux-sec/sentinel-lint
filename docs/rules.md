@@ -601,8 +601,8 @@ are immutable, unlike tags, which can be reused or changed.
 Every `uses:` value beginning with `docker://` needs a full SHA-256 digest,
 including images with full version tags. Missing, partial, malformed and
 wrong-algorithm digests are reported. A tag may precede the digest, and registry
-ports and quoted references are supported. An image or digest that is one whole
-GitHub expression is not reported because it can hold a pinned image.
+ports and quoted references are supported. GitHub does not read expressions
+in `uses:`, so an expression does not count as a pin.
 
 Comments, scripts, arbitrary `image` inputs and `uses:` values in ordinary YAML
 files outside the workflow and action metadata globs stay clean. Shared aliases
@@ -1011,6 +1011,13 @@ accepted even when a `latest` tag precedes it. Earlier stage aliases and numeric
 stage references stay clean because they do not pull an external image. Values
 containing build variables are not resolved.
 
+`--from` can also name a [build context](https://docs.docker.com/reference/cli/docker/buildx/build/#build-context)
+that the build command or a Compose file defines. One bare word, such as
+`--from=resources`, is therefore reported only when it is the name of a [Docker
+Official Image](https://hub.docker.com/u/library), because only those have a
+one-word name on Docker Hub. A build context that is named like an image
+or replaces one is not seen.
+
 The rule reads the real leading `--from=` flag, including backslash continuations
 and the active parser escape character. Malformed or repeated flags, a `--from`
 written after the source path, comments, `RUN --mount=...from=...` and `ONBUILD
@@ -1056,8 +1063,14 @@ tags are accepted as reviewed version pins, although a digest is stronger becaus
 tags remain mutable unless the registry makes them immutable. A tag pinned by a
 valid digest is accepted.
 
-A service with `build:` is not reported because Compose builds and tags that image
-locally. Variables without a default are not resolved. A default such as
+In a service with `build:`, the image is mostly the name of the project's own
+build, so it is not reported. Compose still [tries to pull it
+first](https://docs.docker.com/reference/compose-file/build/#using-build-and-image)
+unless `pull_policy` says `build` or `never`. With `pull_policy: always`, `daily`,
+`weekly` or `every_...` it is reported like any other image.
+
+Each file is judged alone, so `extends`, override files and a `.env` file are not
+read. Variables without a default are not resolved. A default such as
 `${TAG:-latest}` is read, so it is reported when it resolves to a floating tag.
 Comments, unused extension blocks, nested keys such as a label named `image`, and
 ordinary YAML files whose names do not contain `compose` stay clean. Aliases and

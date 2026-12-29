@@ -1172,6 +1172,7 @@ test('container/mutable-copy-image accepts local stages, version tags, digests a
       'FROM alpine:3.20',
       'COPY --from=build /out /out',
       'COPY --from=0 /out /out',
+      'COPY --from=resources /public /public',
       'COPY --from=nginx:1.27.4 /etc/nginx.conf /nginx.conf',
       'COPY --from=debian:stable-20240101 /etc/os-release /os-release',
       `COPY --from=alpine@${digest} /etc/os-release /os-release`,
@@ -1473,6 +1474,8 @@ test('container/compose-mutable-image accepts version tags, digests, variables a
       '  variable: {image: ${IMAGE}}',
       '  tagvariable: {image: node:${TAG}}',
       '  built: {build: ., image: local/app:latest}',
+      '  onlybuilt: {build: ., image: local/app:latest, pull_policy: build}',
+      '  missing: {build: ., image: local/app:latest, pull_policy: missing}',
       '  labelled: {image: node:22.1.0, labels: {image: node:latest}}',
       '  commented: {image: node:22.1.0} # image: node:latest',
     ].join('\n'),
@@ -1481,6 +1484,22 @@ test('container/compose-mutable-image accepts version tags, digests, variables a
 
   const nonCompose = await scanTree(t, { 'config.yml': 'services:\n  app:\n    image: node:latest\n' });
   assert.equal(byRule(nonCompose, COMPOSE_MUTABLE_IMAGE_RULE).length, 0);
+});
+
+test('container/compose-mutable-image reports a built service whose pull policy asks for a pull', async (t) => {
+  const result = await composeScan(
+    t,
+    [
+      'x-pull: &pull {pull_policy: always}',
+      'services:',
+      '  always: {build: ., image: example/a:latest, pull_policy: always}',
+      '  daily: {build: ., image: example/b, pull_policy: daily}',
+      '  every: {build: ., image: example/c:edge, pull_policy: every_12h}',
+      '  merged: {<<: *pull, build: ., image: example/d:latest}',
+      '  pinned: {build: ., image: example/e:1.2.3, pull_policy: always}',
+    ].join('\n'),
+  );
+  assert.deepEqual(byRule(result, COMPOSE_MUTABLE_IMAGE_RULE).map((entry) => entry.line), [3, 4, 5, 6]);
 });
 
 test('container/compose-mutable-image reads defaults and merges once and honors overrides', async (t) => {

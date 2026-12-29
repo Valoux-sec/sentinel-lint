@@ -592,6 +592,31 @@ const mutableBaseImage = defineRule({
   },
 });
 
+/**
+ * Docker Official Images (docker-library/official-images, December 2026) and a
+ * few retired ones that can still be pulled. Only these have a one-word name on
+ * Docker Hub, so any other word is taken as a named build context.
+ */
+const OFFICIAL_IMAGES = new Set(`
+  adminer aerospike almalinux alpine alt amazoncorretto amazonlinux api-firewall arangodb archlinux azul-zulu
+  backdrop bash bonita buildpack-deps busybox caddy cassandra centos chronograf cirros clearlinux clickhouse
+  clojure composer consul convertigo couchbase couchdb crate dart debian docker drupal eclipse-mosquitto
+  eclipse-temurin eggdrop elasticsearch elixir emqx erlang espocrm fedora flink fluentd friendica gazebo gcc
+  geonetwork ghost golang gradle groovy haproxy haskell haxe hello-world hitch httpd hylang ibm-semeru-runtimes
+  ibmjava influxdb irssi java jenkins jetty joomla jruby julia kapacitor kibana kong krakend lightstreamer
+  liquibase logstash mageia mariadb matomo maven mediawiki memcached mongo mongo-express monica mono mysql nats
+  nats-streaming neo4j neurodebian nextcloud nginx nim node notary odoo open-liberty openjdk opensuse
+  oraclelinux orientdb percona perl photon php php-zendserver phpmyadmin plone postfixadmin postgres pypy python
+  r-base rabbitmq rakudo-star redis redmine registry rethinkdb rocket.chat rockylinux ros ruby rust sapmachine
+  satosa silverpeas solr sonarqube spark spiped storm swift swipl teamspeak telegraf tomcat tomee traefik ubuntu
+  varnish vault websphere-liberty wordpress xwiki yourls znc zookeeper
+`.trim().split(/\s+/));
+
+/** `--from=resources` can only be a build context that the build command or Compose file names. */
+function isNamedBuildContext(reference) {
+  return /^[^/:@]+$/.test(reference) && !OFFICIAL_IMAGES.has(reference.toLowerCase());
+}
+
 const mutableCopyImage = defineRule({
   id: 'container/mutable-copy-image',
   title: 'Dockerfile COPY --from uses an external image with a floating tag',
@@ -619,7 +644,7 @@ const mutableCopyImage = defineRule({
       if (copyFrom.invalid || copyFrom.value === null) continue;
       const reference = copyFrom.value.trim();
       // Numeric sources name build stages, not external images.
-      if (/^[0-9]+$/.test(reference)) continue;
+      if (/^[0-9]+$/.test(reference) || isNamedBuildContext(reference)) continue;
       const reason = mutableBaseImageReason(reference, priorStages);
       if (reason === null) continue;
       if (findings.length >= MAX_MUTABLE_BASE_FINDINGS) {
@@ -1178,6 +1203,9 @@ const composeUserRoot = defineRule({
   },
 });
 
+/** The `pull_policy` values that pull a service's image even when Compose can build it. */
+const PULLS_BUILT_IMAGE = /^(?:always|daily|weekly|every_.+)$/;
+
 const composeMutableImage = defineRule({
   id: 'container/compose-mutable-image',
   title: 'Compose service image has no tag or uses a floating tag',
@@ -1195,10 +1223,12 @@ const composeMutableImage = defineRule({
     const services = composeServices(yaml);
     const resolveImage = createServiceKeyResolver('image');
     const resolveBuild = createServiceKeyResolver('build');
+    const resolvePullPolicy = createServiceKeyResolver('pull_policy');
     const found = new Map();
     for (const service of services) {
-      // Compose builds and tags this image locally instead of pulling the tag.
-      if (resolveBuild(service).length > 0) continue;
+      // Next to `build` the image is mostly the name of the project's own build.
+      // It is judged only when the pull policy asks for the registry's copy.
+      if (resolveBuild(service).length > 0 && !resolvePullPolicy(service).some((entry) => PULLS_BUILT_IMAGE.test(composeValue(entry.value)))) continue;
       for (const entry of resolveImage(service)) {
         if (found.has(entry)) continue;
         const reference = composeValue(entry.value);
