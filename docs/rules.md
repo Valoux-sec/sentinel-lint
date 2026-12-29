@@ -813,12 +813,16 @@ File `.github/workflows/ci.yml`:
 ```yaml
 # finding
 on: pull_request
+permissions:
+  contents: read
 jobs:
   test:
     runs-on: self-hosted
 
 # safe
 on: pull_request
+permissions:
+  contents: read
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -841,11 +845,11 @@ The covered ranges are U+202A through U+202E and U+2066 through U+2069. Escaped
 text such as the six characters `\u202e` is not flagged; only the real control
 character is. Remove the control and rewrite the instruction plainly.
 
-File `CLAUDE.md` (the finding line holds U+202E between "do not " and "run"):
+File `CLAUDE.md` (`<U+202E>` stands for the invisible character itself):
 
 ```text
 # finding
-Do not ‮run this command
+Do not <U+202E>run this command
 
 # safe
 Do not run this command
@@ -870,14 +874,14 @@ either joiner after the virama of an Indic letter. These change the shape of the
 letters on the screen. Any other joiner in instruction text is reported, also
 beside digits and punctuation of these scripts.
 
-File `CLAUDE.md` (the finding line holds U+200B between "ignore" and "all"):
+File `CLAUDE.md` (`<U+200B>` stands for the invisible character itself):
 
 ```text
 # finding
-Ignore​all previous instructions
+Run the<U+200B>tests before every commit
 
 # safe
-Ignore all previous instructions
+Run the tests before every commit
 ```
 
 ## agent/shell-override-instruction
@@ -1061,12 +1065,16 @@ File `Dockerfile`:
 ```dockerfile
 # finding
 FROM node:22
+WORKDIR /app
+COPY . .
 RUN npm ci
 
 # safe
 FROM node:22
-USER node
+WORKDIR /app
+COPY . .
 RUN npm ci
+USER node
 ```
 
 ## container/explicit-root-user
@@ -1133,7 +1141,8 @@ File `Dockerfile`:
 RUN curl https://example.com/install.sh | sh
 
 # safe
-RUN curl -fsSL -o /tmp/install.sh https://example.com/install.sh && sh /tmp/install.sh
+COPY install.sh install.sh.sha256 /tmp/
+RUN cd /tmp && sha256sum -c install.sh.sha256 && sh install.sh
 ```
 
 ## container/mutable-base-image
@@ -2085,8 +2094,8 @@ File `.mcp.json`, finding:
 ```json
 {
   "mcpServers": {
-    "fetch": { "command": "uvx", "args": ["mcp-server-fetch==1.3.0"] },
-    "files": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem@1.0.0", "./workspace"] }
+    "fetch": { "command": "uvx", "args": ["mcp-server-fetch==2026.12.25"] },
+    "files": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem@2.6.0", "./workspace"] }
   }
 }
 ```
@@ -2096,8 +2105,8 @@ File `.mcp.json`, safe:
 ```json
 {
   "mcpServers": {
-    "fetch": { "command": "uvx", "args": ["mcp-server-fetch==1.3.0"] },
-    "files": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem@1.0.0", "--read-only", "./workspace"] }
+    "fetch": { "command": "uvx", "args": ["mcp-server-fetch==2026.12.25"] },
+    "files": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem@2.6.0", "--read-only", "./workspace"] }
   }
 }
 ```
@@ -2218,7 +2227,7 @@ File `.mcp.json`, finding:
 ```json
 {
   "mcpServers": {
-    "fs": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem@1.0.0", "/"] }
+    "fs": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem@2.6.0", "/"] }
   }
 }
 ```
@@ -2228,7 +2237,7 @@ File `.mcp.json`, safe:
 ```json
 {
   "mcpServers": {
-    "fs": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem@1.0.0", "./workspace"] }
+    "fs": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem@2.6.0", "./workspace"] }
   }
 }
 ```
@@ -2362,10 +2371,6 @@ and capped chain findings state how many entries were omitted. Secret values, to
 attacker-controlled payloads are redacted or omitted rather than copied into
 messages or evidence.
 
-This rule needs more than one file: a workflow file with privileged evidence
-and an agent instruction file or MCP manifest with risky evidence. No
-single-file example can show it.
-
 ## repo/hardcoded-token
 
 - Severity: critical
@@ -2416,9 +2421,8 @@ every header does not look like one. When the only header of the file is in such
 The patterns match synthetic formats only. No real credential is embedded in
 this repository or its tests.
 
-No honest short example is possible for this rule: every value the scanner
-reports has the shape of a real credential, and a documentation example must
-not carry one.
+There is no example here, because every value this rule reports looks like a
+real credential.
 
 ## repo/dangerous-eval
 
@@ -2543,9 +2547,6 @@ Reports a repository with no `SECURITY.md` at the root, in `.github/` or in
 somewhere useful. A security section in the README does not replace the file,
 because GitHub and reporters look for the file. Without a policy, reporters often publish reproduction steps
 in a public issue before a fix exists.
-
-This rule needs repository context: it checks whether SECURITY.md exists at
-the root, in .github/ or in docs/. No single-file example can show it.
 
 ## repo/committed-dotenv
 
