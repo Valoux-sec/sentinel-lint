@@ -207,7 +207,7 @@ or drive the read only MCP server in a repository you do not trust; see
 | [`terraform/dynamodb-pitr-disabled`](docs/rules.md#terraformdynamodb-pitr-disabled) | warning | DynamoDB table explicitly disables point-in-time recovery |
 | [`terraform/s3-bucket-versioning-disabled`](docs/rules.md#terraforms3-bucket-versioning-disabled) | warning | S3 bucket versioning is explicitly disabled |
 | [`terraform/imds-v1-allowed`](docs/rules.md#terraformimds-v1-allowed) | error | EC2 instance, launch template, launch configuration or spot request allows IMDSv1 |
-| [`terraform/elasticache-at-rest-encryption-disabled`](docs/rules.md#terraformelasticache-at-rest-encryption-disabled) | warning | ElastiCache replication group explicitly disables at-rest encryption |
+| [`terraform/elasticache-at-rest-encryption-disabled`](docs/rules.md#terraformelasticache-at-rest-encryption-disabled) | warning | ElastiCache replication group disables at-rest encryption, or leaves it out for `redis` |
 | [`terraform/memorydb-tls-disabled`](docs/rules.md#terraformmemorydb-tls-disabled) | warning | MemoryDB cluster explicitly disables TLS |
 | [`terraform/lb-listener-http`](docs/rules.md#terraformlb-listener-http) | warning | Load balancer listener uses cleartext HTTP without an HTTPS redirect |
 
