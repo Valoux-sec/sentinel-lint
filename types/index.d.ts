@@ -556,6 +556,8 @@ export interface InputStream extends AsyncIterable<string | Uint8Array> {
 export interface OutputStream {
   write(chunk: string): boolean;
   on(event: string, listener: (...args: any[]) => void): unknown;
+  once(event: string, listener: (...args: any[]) => void): unknown;
+  removeListener(event: string, listener: (...args: any[]) => void): unknown;
 }
 
 export interface McpServeOptions {
@@ -580,7 +582,7 @@ export interface CliIo {
   /** Only the pin command reads it: GITHUB_API_URL, GITHUB_TOKEN and GH_TOKEN. */
   env?: Record<string, string | undefined>;
   /** Only the pin command calls it. */
-  fetch?: typeof fetch;
+  fetch?: (url: string, init?: any) => Promise<any>;
 }
 
 export interface CliOptions {
