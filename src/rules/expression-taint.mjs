@@ -4219,7 +4219,9 @@ const INPUT_RUNNERS = new Set(['at', 'batch', 'crontab', 'ssh']);
 // Programs that can start a shell from the text they read.
 const INPUT_PROGRAMS = new Set(['ed', 'ex', 'gdb', 'mariadb', 'mysql', 'psql', 'sqlite3']);
 // Shells, consoles and tools that run their input or start a program that does. What they do depends on their options.
-const CONSOLES = new Set(['csh', 'fish', 'ghci', 'irb', 'julia', 'nix-shell', 'nu', 'nvim', 'powershell', 'pry', 'pwsh', 'r', 'rails', 'tcsh', 'ts-node', 'tsx', 'uv', 'vi', 'vim']);
+const CONSOLES = new Set(['bpython', 'clickhouse-client', 'csh', 'fish', 'ghci', 'iex', 'ipython', 'irb', 'jshell', 'julia', 'mongo', 'mongosh', 'nix-shell', 'nu', 'nvim', 'octave', 'powershell', 'pry', 'ptpython', 'pwsh', 'r', 'rails', 'scala', 'tcsh', 'ts-node', 'ts-node-cwd', 'ts-node-esm', 'ts-node-transpile-only', 'tsx', 'uv', 'vi', 'vim']);
+// Tools that start the program named behind them.
+const NAMED_LAUNCHERS = new Set(['bundle', 'bunx', 'conda', 'fly', 'flyctl', 'hatch', 'heroku', 'mamba', 'npm', 'npx', 'pdm', 'pipenv', 'pnpm', 'poetry', 'railway', 'rye', 'yarn']);
 const CONSOLE_WORD_RE = /^(?:console|repl|ssh|(?:db)?shell(?:_plus)?)$/;
 const SHELL_CARRIERS = new Set(['xargs', 'parallel', 'docker', 'podman', 'kubectl', 'chroot', 'nsenter', 'su']);
 
@@ -4337,7 +4339,7 @@ function inputRole(words, { commandName, baseName, effectiveIndex }) {
   if (baseName === 'git') return /^(?:commit|tag|notes|hash-object|interpret-trailers|stripspace|check-ignore)$/.test(texts[0] ?? '') ? 'data' : null;
   if (baseName === 'gh') return /^(?:api|issue|pr|release|gist)$/.test(texts[0] ?? '') ? 'data' : null;
   if (baseName === 'curl') return texts.some((text) => text === null || /^(?:-[A-Za-z]*K|--config)/.test(text)) ? null : 'data';
-  if (!DATA_READERS.has(baseName)) return [baseName, ...texts.map(commandBaseName)].some((name) => CONSOLES.has(name) || POSIX_SHELLS.has(name) || INTERPRETER_RE.test(name) || CONSOLE_WORD_RE.test(name)) ? null : 'unknown';
+  if (!DATA_READERS.has(baseName)) return (NAMED_LAUNCHERS.has(baseName) && texts.includes(null)) || [baseName, ...texts.map(commandBaseName)].some((name) => CONSOLES.has(name) || POSIX_SHELLS.has(name) || INTERPRETER_RE.test(name) || CONSOLE_WORD_RE.test(name)) ? null : 'unknown';
   // With -f the filter itself can come from the input.
   if (baseName === 'jaq' || baseName === 'gojq') {
     for (const [index, text] of texts.entries()) {
@@ -4368,15 +4370,13 @@ function namedScript(words, { baseName, effectiveIndex }) {
   return name?.test(staticWordText(first) ?? '') ? first : null;
 }
 
-/** Only accept a fixed inline program. */
+/** True for a program written out behind `-c` or `-e` in which nothing names a way to run its input. */
 function fixedProgram(words, { baseName, effectiveIndex }) {
   const python = /^python[\d.]*$/.test(baseName);
   if (!python && baseName !== 'node' && baseName !== 'nodejs') return false;
-  const first = staticWordText(words[effectiveIndex + 1]);
-  if (first === null) return false;
-  if (python ? first !== '-c' : !/^(?:-e|--eval|-p|--print)$/.test(first)) return false;
+  if (!(python ? /^-c$/ : /^(?:-e|--eval|-p|--print)$/).test(staticWordText(words[effectiveIndex + 1]) ?? '')) return false;
   const code = staticWordText(words[effectiveIndex + 2]);
-  return code !== null && !/Function|runIn(?:New|This)?Context|compile|interact|Interactive|repl/i.test(code);
+  return code !== null && !/Function|runIn(?:New|This)?Context|compile|interact|\brepl\b|eval|exec|spawn|system|popen|subprocess|child_process|__import__|runpy|import\s*\(|require\s*\(\s*["'`][./]/i.test(code);
 }
 
 /** True for one plain program that reads its input as data and writes no file. */
@@ -4387,7 +4387,7 @@ function onlyReads(command, functions, context) {
   const { baseName, commandName } = candidate;
   if (functions.has(commandName) || context.functionNames.has(commandName)) return false;
   const words = command.filter((item) => item.type === 'word').map((item) => item.word);
-  if (!DATA_READERS.has(baseName) && !LISTED_PROGRAMS.has(baseName) && !fixedProgram(words, candidate)) return false;
+  if (!DATA_READERS.has(baseName) && !LISTED_PROGRAMS.has(baseName)) return false;
   if (inputRole(words, candidate) !== 'data') return false;
   return writesPlainly(command, baseName === 'tee' ? teeTargets(words, candidate.effectiveIndex) : []);
 }
@@ -6031,10 +6031,11 @@ function analyzeTokens(tokens, state, events, outerContext) {
             continue;
           }
           if (hereRole === undefined) {
-            // What a named script does with its input is not known, unless it has this text itself or opens a console.
+            // What a script or an inline program does with its input is not known, unless it has this text itself or opens a console.
             const script = candidates.length === 1 ? namedScript(words, candidates[0]) : null;
             const starts = script !== null && (preCommandState.getFile?.(fileKey(script)) || words.some((word) => CONSOLE_WORD_RE.test(staticWordText(word) ?? '')));
-            hereReader = unsafeReader ?? (script && { role: starts ? null : 'unknown', name: candidates[0].commandName });
+            const inline = script === null && candidates.length === 1 && fixedProgram(words, candidates[0]);
+            hereReader = unsafeReader?.role === 'code' || (script === null && !inline) ? unsafeReader : { role: starts ? null : 'unknown', name: candidates[0].commandName };
             hereRole = hereStringRole(commands, current, context, hereReader);
             if (hereRole === 'code') scriptInput = operandFdUse(words, inputAtFd)?.hereString ?? stdinInputUse?.hereString;
           }

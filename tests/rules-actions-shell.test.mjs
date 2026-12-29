@@ -47,11 +47,9 @@ test('actions/expression-dataflow accepts here-strings used as data', async (t) 
     'docker login -u user --password-stdin <<< "$T"',
     'podman login registry.example --password-stdin <<< $T',
     'helm registry login example.org -u user --password-stdin <<< "$T"',
-    "python3 -c 'import sys; print(sys.stdin.read())' <<< \"$T\"",
     'while IFS= read -r item; do echo "$item"; done < <(jaq -r .items[] <<< "$T")',
     'readarray -t tags < <(jaq -r .tags[] <<< "$T")',
     'gojq . <<< "$(printf %s "$T")"',
-    'node -e "console.log(1)" <<< "$T"',
   ]);
   for (const shell of ['bash', 'sh', 'dash', 'zsh']) await accepts(t, ['jaq . <<< $T'], { shell });
 });
@@ -77,10 +75,11 @@ test('actions/expression-dataflow names what runs the here-string or builds argu
 });
 
 test('actions/expression-dataflow warns about unknown here-string readers without guessing what they do', async (t) => {
-  for (const script of ['tool <<< "$T"', 'tool <<< $T', 'x="$T"\ntool <<< "$x"', 'python3 check.py <<< "$T"', 'node x.js --strict <<< "$T"']) {
+  for (const script of ['tool <<< "$T"', 'tool <<< $T', 'x="$T"\ntool <<< "$x"', 'python3 check.py <<< "$T"', 'node x.js --strict <<< "$T"',
+    "python3 -c 'import sys; print(sys.stdin.read().replace(\"a\", \"b\"))' <<< \"$T\"", 'node -e "console.log(1)" <<< "$T"', 'npx commitlint <<< "$T"']) {
     const finding = await hereFinding(t, script);
     assert.equal(finding.severity, 'warning', script);
-    assert.match(finding.message, /(?:tool|python3|node).*here-string/);
+    assert.match(finding.message, /(?:tool|python3|node|npx).*here-string/);
     assert.doesNotMatch(finding.message, /path|word splitting|runs as code/i);
   }
 });
@@ -110,6 +109,13 @@ test('actions/expression-dataflow keeps known risks behind here-strings at error
     'opts="-f /dev/stdin"; jaq $opts <<< "$T"',
     'opts=--from-file=/dev/stdin; gojq $opts <<< "$T"',
     'node -e \'require("repl").start()\' <<< "$T"',
+    'node -e \'const fs = require("fs"); fs.writeFileSync("x.js", fs.readFileSync(0)); require("./x.js")\' <<< "$T"',
+    'node -e \'require("fs").promises.readFile(0, "utf8").then((s) => import("data:text/javascript," + encodeURIComponent(s)))\' <<< "$T"',
+    'python3 -c \'import sys; open("x.py", "w").write(sys.stdin.read()); __import__("runpy").run_path("x.py")\' <<< "$T"',
+    'python3 -c \'import subprocess; subprocess.run(input(), shell=True)\' <<< "$T"',
+    'npx ts-node-esm <<< "$T"',
+    'mongosh <<< "$T"',
+    'cmd=bash; heroku run "$cmd" <<< "$T"',
     // Programs that run their input, and commands that start one.
     'python3 manage.py shell <<< "$T"',
     'python3 manage.py dbshell <<< "$T"',

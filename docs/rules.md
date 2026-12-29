@@ -272,13 +272,12 @@ they set. It also accepts programs such as `jq`, `jaq`, `gojq`, `grep` and
 `git commit -F -` when their output goes to the log, to `$GITHUB_OUTPUT`, to
 the job summary, into a variable or into a comparison in `[[ ]]`. This includes
 `docker login`, `podman login` and `helm registry login` with `--password-stdin`.
-For Python and Node.js the rule treats fixed inline code such as
-`python3 -c 'print(input())'` as a data reader unless it sees a way to run the
-input in it.
 
-A here-string passed to an unknown program or to a named script such as
-`node check.js` gets a warning to check how it uses the text. Shells, consoles
-and commands that start one, such as `python3 manage.py shell` or
+A here-string passed to an unknown program, to a named script such as
+`node check.js` or to fixed inline code such as `python3 -c 'print(input())'`
+gets a warning to check how it uses the text. The rule does not read the script.
+It keeps the error when it sees a way to run text in the inline code. Shells,
+consoles and commands that start one, such as `python3 manage.py shell` or
 `uv run python -`, keep the error. A use that runs the text takes precedence.
 Other here-strings are still reported when the rule cannot follow the output,
 for example into a file. An unknown program behind a plain pipe, as in
