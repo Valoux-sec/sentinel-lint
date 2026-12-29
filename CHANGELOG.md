@@ -4,6 +4,8 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-30
+
 ### Added
 
 - Added `terraform/elasticache-at-rest-encryption-disabled` (CWE-311), which reports an `aws_elasticache_replication_group` with `at_rest_encryption_enabled = false`. Contributed by [@Valoux-sec](https://github.com/Valoux-sec) in [#291](https://github.com/draarivpatel-ui/sentinel-lint/pull/291).
