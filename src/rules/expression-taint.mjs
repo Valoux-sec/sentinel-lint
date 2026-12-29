@@ -4356,13 +4356,13 @@ function inputRole(words, { commandName, baseName, effectiveIndex }) {
         if (operands[index].hadQuote !== true || first?.kind !== 'literal' || first.text === '' || first.text.startsWith('-')) return null;
         continue;
       }
-      const option = /^(?:-[A-Za-z]*?f|--from-file(?:=|$))/.exec(text);
-      if (option === null) continue;
-      const file = text.slice(option[0].length) || texts[index + 1];
-      if (file === null || file === undefined || file === '-' || INPUT_FILES.has(file) || fdFileNumber(file) !== null) return null;
     }
   }
-  if (/^[jy]q$/.test(baseName) && texts.some((text) => text === '-f' || text === '--from-file') && texts.some((text) => INPUT_FILES.has(text))) return null;
+  // Other options can stand between -f and its file, so any name of the input beside it counts.
+  if (/^(?:[jy]q|jaq|gojq)$/.test(baseName) && texts.some((text) => /^(?:-[A-Za-z]*f|--from-file)/.test(text))) {
+    const files = texts.map((text) => text?.replace(/^(?:-[A-Za-z]*?f|--from-file=)/, ''));
+    if (files.some((file) => INPUT_FILES.has(file) || fdFileNumber(file ?? '') !== null || (file === '-' && /^(?:jaq|gojq)$/.test(baseName)))) return null;
+  }
   // A program for awk or sed can come from the input, and it can start commands.
   if (/^(?:[gm]?awk|sed)$/.test(baseName) && texts.some((text) => text === null || /^(?:-[A-Za-z]*f|--file)/.test(text) || (baseName !== 'sed' && /system|[|]|getline|>\s*"/.test(text)))) return null;
   if (baseName === 'sed' && sedProgramActs(texts)) return null;
