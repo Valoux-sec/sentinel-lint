@@ -4,6 +4,13 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+### Added
+
+- Added `container/compose-mutable-image` (CWE-1357), which reports a Compose service whose image has no tag, or `latest`, `stable`, `edge`, `nightly` or `canary`. A service that is built locally stays quiet.
+- Added `container/mutable-copy-image` (CWE-1357), which reports a Dockerfile `COPY --from` that takes files out of an external image with such a tag or none.
+- Added `actions/unpinned-docker-action` (CWE-829), which reports `uses: docker://...` without a full SHA-256 digest.
+- Added `repo/python-jinja-autoescape-false` (CWE-79), which reports a Jinja2 `Environment` that is created with `autoescape=False`.
+
 ## [0.19.0] - 2026-12-29
 
 ### Added
