@@ -512,6 +512,8 @@ export async function runGitHubAction(env = process.env, io = {}) {
 
     if (env.GITHUB_STEP_SUMMARY !== undefined && env.GITHUB_STEP_SUMMARY !== '') {
       await fs.appendFile(env.GITHUB_STEP_SUMMARY, buildStepSummary(result, inputs, exitCode, repository), 'utf8');
+      // The log of a SARIF run has only the number of findings, and a red step is read there first.
+      if (inputs.format === 'sarif' && findingsCount > 0) write(stdout, 'sentinel-lint: the findings are listed in the summary of this workflow run\n');
     }
   } catch (error) {
     const usage =

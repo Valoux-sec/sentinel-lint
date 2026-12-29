@@ -434,3 +434,12 @@ test('the Node.js version gate accepts 18.18 and newer supported versions', () =
   assert.equal(isSupportedNodeVersion('18.17.1'), false);
   assert.equal(isSupportedNodeVersion('16.20.2'), false);
 });
+
+test('the log says where the findings are when it does not list them', async (t) => {
+  const pointer = /^sentinel-lint: the findings are listed in the summary of this workflow run$/m;
+  const vulnerable = { SENTINEL_INPUT_PATH: 'examples/vulnerable-repo' };
+  assert.match((await runAction(t, vulnerable)).stdout, pointer);
+  assert.doesNotMatch((await runAction(t, { ...vulnerable, SENTINEL_INPUT_FORMAT: 'text' })).stdout, pointer);
+  assert.doesNotMatch((await runAction(t, { ...vulnerable, GITHUB_STEP_SUMMARY: '' })).stdout, pointer);
+  assert.doesNotMatch((await runAction(t)).stdout, pointer);
+});
