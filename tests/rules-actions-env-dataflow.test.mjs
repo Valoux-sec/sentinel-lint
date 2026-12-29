@@ -109,13 +109,6 @@ test('actions/expression-dataflow follows a step output through GITHUB_ENV', asy
   assert.ok(kinds.includes('actions/env-write'));
 });
 
-test('actions/expression-dataflow treats multiline env text as able to write another variable', async (t) => {
-  const yaml = posixWorkflow('echo "TITLE=$B" >> "$GITHUB_ENV"', 'eval "$INJECTED"');
-  const found = await findingsFor(t, yaml);
-  assert.equal(found.length, 1);
-  assert.match(found[0].message, /INJECTED/);
-});
-
 test('actions/expression-dataflow does not invent another variable from single line env text', async (t) => {
   const yaml = posixWorkflow('echo "TITLE=$B" >> "$GITHUB_ENV"', 'eval "$INJECTED"', {
     event: 'pull_request',
@@ -342,18 +335,6 @@ test('actions/expression-dataflow follows GITHUB_ENV inside a composite action',
   assert.match(found[0].message, /TITLE/);
 });
 
-test('actions/expression-dataflow keeps possible extra variables after the written key is replaced', async (t) => {
-  const yaml = posixWorkflow('echo "TITLE=$B" >> "$GITHUB_ENV"\necho "TITLE=fixed" >> "$GITHUB_ENV"', 'eval "$INJECTED"');
-  const found = await findingsFor(t, yaml);
-  assert.equal(found.length, 1);
-  assert.match(found[0].message, /INJECTED/);
-});
-
-test('actions/expression-dataflow does not keep extra variables after the env file is emptied', async (t) => {
-  const yaml = posixWorkflow('echo "TITLE=$B" >> "$GITHUB_ENV"\n: > "$GITHUB_ENV"', 'eval "$INJECTED"');
-  assert.equal((await findingsFor(t, yaml)).length, 0);
-});
-
 function powerShellWorkflow(producer, consumer, source = 'github.event.comment.body') {
   return [
     'on: issue_comment',
@@ -374,12 +355,6 @@ function powerShellWorkflow(producer, consumer, source = 'github.event.comment.b
   ].join('\n');
 }
 
-test('actions/expression-dataflow treats PowerShell multiline env text as able to write another variable', async (t) => {
-  const found = await findingsFor(t, powerShellWorkflow('"TITLE=$env:B" >> $env:GITHUB_ENV', 'Invoke-Expression $env:INJECTED'));
-  assert.equal(found.length, 1);
-  assert.match(found[0].message, /INJECTED/);
-});
-
 test('actions/expression-dataflow does not invent another PowerShell variable from single-line text', async (t) => {
   const yaml = powerShellWorkflow('"TITLE=$env:B" >> $env:GITHUB_ENV', 'Invoke-Expression $env:INJECTED', 'github.event.issue.title')
     .replace('on: issue_comment', 'on: issues');
@@ -389,11 +364,4 @@ test('actions/expression-dataflow does not invent another PowerShell variable fr
 test('actions/expression-dataflow lets a later fixed PowerShell write replace an untrusted one', async (t) => {
   const yaml = powerShellWorkflow('"TITLE=$env:B" >> $env:GITHUB_ENV\n"TITLE=fixed" >> $env:GITHUB_ENV', 'Invoke-Expression $env:TITLE');
   assert.equal((await findingsFor(t, yaml)).length, 0);
-});
-
-test('actions/expression-dataflow keeps possible extra PowerShell variables after the written key is replaced', async (t) => {
-  const yaml = powerShellWorkflow('"TITLE=$env:B" >> $env:GITHUB_ENV\n"TITLE=fixed" >> $env:GITHUB_ENV', 'Invoke-Expression $env:INJECTED');
-  const found = await findingsFor(t, yaml);
-  assert.equal(found.length, 1);
-  assert.match(found[0].message, /INJECTED/);
 });

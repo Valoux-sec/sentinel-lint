@@ -478,11 +478,14 @@ The POSIX reader uses the same file model as for outputs: `KEY=VALUE`,
 `KEY<<END`, redirections, pipes, blocks, functions, copies, conditional writes
 and truncation. A fixed write that surely runs later clears an earlier value;
 one that can be skipped does not. Simple PowerShell redirections and pipeline
-writes through `Out-File` or `Add-Content` are read as well. When untrusted
-text can contain a line break, it can add further entries to the env file, so
-variables whose own key was not written are treated as writable too. The
-runner-owned `GITHUB_*` and `RUNNER_*` names and `NODE_OPTIONS` are the
-exception, because the runner refuses those writes.
+writes through `Out-File` or `Add-Content` are read as well. Only variables
+whose key is known are followed into later uses. Multiline text that can add
+other entries is reported once at the write by `actions/env-file-injection`;
+it does not make every later variable use a dataflow finding.
+
+Entries named for the runner's default variables, every `RUNNER_*` name and
+`NODE_OPTIONS` are not followed, because those values do not survive as
+written. A custom name such as `GITHUB_BRANCH_NAME` is followed.
 
 Not followed here: writes from cmd, Python and other languages, writes inside
 text run by `eval`, `bash -c` or `trap`, keys that are not known, artifacts and
@@ -704,7 +707,9 @@ finding still matters because those defaults can change without a code review.
 Flags attacker controlled GitHub expressions written to `GITHUB_ENV` or
 `GITHUB_PATH`. Those files are runner command files, not ordinary output. A
 pull request title, issue body, branch name or dispatch input written there can
-poison later steps or alter executable resolution.
+poison later steps or alter executable resolution. The rule also reports one
+write in which such text reaches `GITHUB_ENV` through a shell or PowerShell
+variable and can contain line breaks.
 
 ```yaml
 # finding
@@ -721,6 +726,16 @@ write to `GITHUB_ENV` does not become dangerous merely because a later command
 prints untrusted text to stdout. `${{ github.env }}`, `$env:GITHUB_ENV`,
 `%GITHUB_ENV%` and a `{ ... } >> file` group count as the file. Continuation lines, heredocs, CRLF input and
 multiline GitHub expressions are followed.
+
+In a simple `KEY=VALUE` write, line breaks in attacker controlled text can add
+any other variable. The rule reports that write once, at the value in the
+writing script. A `KEY<<END` block is reported when `END` is fixed text, since
+the same line in the value can end the block. Use a random delimiter or remove
+the line breaks before writing. The write is quiet when the value is one line
+by nature, when something such as `tr -d '\n'` surely removes the line breaks,
+and when the delimiter is random or not known. A write whose untrusted
+expression stands in the command directly already has the finding above and is
+not reported twice.
 
 An expression that can only be fixed text, true or false, such as
 `${{ inputs.beta && 'beta' || 'latest' }}`, is not reported. A matrix key can

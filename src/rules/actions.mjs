@@ -16,7 +16,7 @@ import { judgeScript } from './input-sources.mjs';
 import { analyzePowerShellTaint } from './powershell-taint.mjs';
 import { collectShellUnits, scriptLines } from './run-script.mjs';
 import { mapEntries, resolveNode, scalarNode as yamlScalarNode, scalarOffset } from './yaml-reader.mjs';
-import { envCandidates, followOutputs } from './workflow-outputs.mjs';
+import { followOutputs } from './workflow-outputs.mjs';
 import { describeScript, readWorkflow, reportWorkflowDiagnostics, shellScope, sourcePositionAt, startsWithNoclobber } from './workflow-steps.mjs';
 
 const WORKFLOW_GLOBS = [
@@ -352,7 +352,7 @@ const expressionDataflow = defineRule({
     const findings = [];
     const analyzed = new Map();
     const constrainedInputs = constrainedWorkflowInputs(model, ctx.path);
-    const outputScopes = followOutputs(model, {
+    const { scopes: outputScopes } = followOutputs(model, {
       file: ctx.path,
       isClean: (value, scope) => isConstrained(value, constrainedInputs, scope),
       shellOf,
@@ -377,29 +377,15 @@ const expressionDataflow = defineRule({
         tainted.push(entry);
       };
       for (const entry of step.env) addTainted(entry, scope.get(entry.name.toLowerCase()));
-      const writtenNames = new Set();
       for (const [name, value] of scope.writtenEnv ?? []) {
         if (declared.has(name)) continue;
         for (const spelling of value.spellings ?? [value.envName ?? name]) {
-          writtenNames.add(spelling.toLowerCase());
           addTainted({
             name: spelling,
             line: value.writeLine ?? step.startLine,
             column: value.writeColumn ?? 1,
             dynamic: true,
           }, value);
-        }
-      }
-      if (scope.envOverride?.untrusted === true && !envOnlyReadsConstrainedInputs(scope.envOverride, constrainedInputs, scope)) {
-        for (const name of envCandidates(step.run.text, reader)) {
-          const key = name.toLowerCase();
-          if (declared.has(key) || writtenNames.has(key)) continue;
-          addTainted({
-            name,
-            line: scope.envOverride.writeLine ?? step.startLine,
-            column: scope.envOverride.writeColumn ?? 1,
-            dynamic: true,
-          }, scope.envOverride);
         }
       }
       if (tainted.length === 0) continue;
@@ -1384,6 +1370,21 @@ const envFileInjection = defineRule({
           `Untrusted expression "\${{ ${snippet} }}" is written to GITHUB_${name}. Runner command files must never receive pull request or issue controlled text.`,
           () => judgeScript(ctx, joinSources(written), { node, script: node.value, scope, reader: readerOf(step) }));
       }
+    }
+
+    const { envInjections } = followOutputs(model, {
+      file: ctx.path,
+      isClean: (value, scope) => isConstrained(value, constrained, scope),
+      shellOf,
+      // expression-dataflow reports the same reader diagnostics when it runs.
+      report: () => {},
+    });
+    for (const { write, values, step, scope, offset } of envInjections) {
+      const message = write.kind === 'block'
+        ? 'Attacker controlled text that can contain line breaks is written to GITHUB_ENV through a variable in a block whose delimiter is fixed text. A matching line can end the block and add any other environment variable for later steps. Use a random delimiter or remove the line breaks before writing.'
+        : 'Attacker controlled text that can contain line breaks is written to GITHUB_ENV through a variable as KEY=VALUE. Each new line can add any other environment variable for later steps. Use a random delimiter or remove the line breaks before writing.';
+      addInjection(ctx, model, findings, seen, scalarOffset(step.run.node, offset), message,
+        () => judgeScript(ctx, joinSources(values), { node: step.run.node, script: step.run.text, scope, reader: readerOf(step) }));
     }
     return findings;
   },
