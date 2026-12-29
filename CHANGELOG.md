@@ -4,6 +4,8 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-29
+
 ### Added
 
 - `actions/expression-dataflow` follows untrusted text that a step writes to `$GITHUB_ENV` into the later steps of the same job or composite action, in POSIX shells and PowerShell. A use is reported only when it is unsafe, such as `eval "$NAME"`, an unquoted `$NAME` or `${{ env.NAME }}` in `run:`. A later fixed write clears the value when it stands plainly in the script, not in a branch, a loop or a step whose `if:` can skip it. PowerShell redirection and simple `Out-File`, `Add-Content` and `Set-Content` forms are covered. `actions/env-file-injection` now also reports a write in which such text can contain line breaks, once, at the value.
