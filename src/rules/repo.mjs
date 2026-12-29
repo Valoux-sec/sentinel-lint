@@ -1499,10 +1499,12 @@ const PYTHON_NAME_RE = new RegExp([
   String.raw`(?<![\w.])(?:${[
     String.raw`from\s+(?<module>[\w.]+)\s+import\s+(?:\((?<bracket>[^()]*)\)|(?<names>[^\n;]*))`,
     String.raw`import\s+(?<modules>[^\n;]*)`,
-    String.raw`(?<kind>def|class)\s+(?<defined>\w+)\s*(?<list>\()?`,
+    String.raw`(?<kind>def|class)\s+(?<defined>\w+)\s*(?:\[[^\n]{0,250}?\])?\s*(?<list>\()?`,
     String.raw`(?<shared>global|nonlocal)\s+(?=(?<sharedNames>[\w, \t]{0,200}))`,
     String.raw`(?:for|lambda)\s+(?=(?<targets>[\w*, \t]{0,200}))`,
     String.raw`as\s+(?<as>\w+)`,
+    String.raw`(?<attribute>\w+(?:\s*\.\s*\w+){1,3})(?=\s*(?::[^\n=]{1,80})?=(?!=))`,
+    String.raw`(?<walrus>\w+)(?=\s*:=)`,
     String.raw`(?<assigned>\w+(?:\s*,\s*\w+){0,9})(?=\s*(?::[^\n=]{1,80})?=(?!=))`,
     String.raw`(?<call>\w+(?:\s*\.\s*\w+){0,3})\s*\(`,
   ].join('|')})`,
@@ -1510,6 +1512,84 @@ const PYTHON_NAME_RE = new RegExp([
 ].join('|'), 'g');
 
 const PYTHON_CONDITION_END_RE = /\b(?:if|elif|while|and|or|not|in|is)\s+$/;
+const YAML_FUNCTION_VALUES = new Set(['load', 'unsafe load']);
+
+function stripPythonOuterParens(expression) {
+  let text = expression.trim();
+  while (text.startsWith('(')) {
+    let depth = 0;
+    let close = -1;
+    for (let index = 0; index < text.length; index += 1) {
+      const char = text[index];
+      if ('([{'.includes(char)) depth += 1;
+      else if (')]}'.includes(char)) {
+        depth -= 1;
+        if (depth === 0) {
+          close = index;
+          break;
+        }
+      }
+    }
+    if (close !== text.length - 1) return text;
+    text = text.slice(1, -1).trim();
+  }
+  return text;
+}
+
+function splitPythonConditional(expression) {
+  let depth = 0;
+  let ifAt = -1;
+  let elseAt = -1;
+  for (let index = 0; index < expression.length; index += 1) {
+    const char = expression[index];
+    if ('([{'.includes(char)) {
+      depth += 1;
+      continue;
+    }
+    if (')]}'.includes(char)) {
+      depth = Math.max(0, depth - 1);
+      continue;
+    }
+    if (depth !== 0 || !/\s/.test(char)) continue;
+    if (ifAt === -1 && expression.startsWith('if', index + 1) && /\s/.test(expression[index + 3] ?? '')) {
+      ifAt = index;
+      index += 2;
+    } else if (ifAt !== -1 && expression.startsWith('else', index + 1) && /\s/.test(expression[index + 5] ?? '')) {
+      elseAt = index;
+      break;
+    }
+  }
+  if (ifAt === -1 || elseAt === -1) return null;
+  return [expression.slice(0, ifAt), expression.slice(elseAt + 5)];
+}
+
+function readPythonAssignmentValue(masked, end, walrus = false) {
+  const prefix = masked.slice(end, end + 500);
+  const startMatch = walrus ? /^\s*:=/.exec(prefix) : /^\s*(?::[^\n=]{1,120})?=(?!=)/.exec(prefix);
+  if (startMatch === null) return null;
+  const start = end + startMatch[0].length;
+  let depth = 0;
+  let stop = start;
+  for (; stop < Math.min(masked.length, start + 1000); stop += 1) {
+    const char = masked[stop];
+    if ('([{'.includes(char)) {
+      depth += 1;
+      continue;
+    }
+    if (')]}'.includes(char)) {
+      if (depth === 0) break;
+      depth -= 1;
+      continue;
+    }
+    if (depth === 0 && (char === '\n' || char === ';' || (walrus && (char === ',' || char === ':')))) break;
+  }
+  return { text: masked.slice(start, stop), start, end: stop };
+}
+
+function yamlImportOrSkip(read, original) {
+  const expression = original.slice(read.start, read.end).trim();
+  return /^(?:pytest\s*\.\s*)?importorskip\s*\(\s*(['"])yaml\1(?:\s*,[^)]*)?\)\s*(?:#.*)?$/s.test(expression) ? 'yaml' : null;
+}
 
 /**
  * Reads what the names of a Python file stand for, in masked text, and gives each call to
@@ -1517,7 +1597,7 @@ const PYTHON_CONDITION_END_RE = /\b(?:if|elif|while|and|or|not|in|is)\s+$/;
  * None or False counts as no value. A call sees what its own scope has set so far and all that the scopes
  * around it set, which only `known`, the result of an earlier reading, can tell.
  */
-function readPythonNames(masked, budget, known = [], onCall = () => {}) {
+function readPythonNames(masked, budget, known = [], onCall = () => {}, original = masked) {
   const scopes = [];
   let scope;
   let indent = 0;
@@ -1547,10 +1627,44 @@ function readPythonNames(masked, budget, known = [], onCall = () => {}) {
     }
     return 'unknown';
   };
+  const exactNames = new Set();
+  for (const names of known) {
+    for (const name of names.keys()) if (name.includes('.')) exactNames.add(name);
+  }
+  const lookupExact = (name) => {
+    if (!exactNames.has(name)) return undefined;
+    for (let at = scope; at !== undefined; at = at.parent) {
+      budget.left -= 1;
+      if (at !== scope && at.kind === 'class') continue;
+      const values = at === scope ? at.names : known[at.id] ?? at.names;
+      if (values.has(name)) return values.get(name);
+    }
+    return undefined;
+  };
+  const lookupClassMember = (member) => {
+    for (let at = scope; at !== undefined; at = at.parent) {
+      budget.left -= 1;
+      if (at.kind !== 'class') continue;
+      const values = at === scope ? at.names : known[at.id] ?? at.names;
+      if (values.has(member)) return values.get(member);
+    }
+    return 'unknown';
+  };
   const valueOf = (expression) => {
-    const path = /^[\s(]*(\w+(?:\s*\.\s*\w+)*)[\s)]*$/.exec(expression)?.[1];
+    const cleaned = stripPythonOuterParens(expression);
+    const conditional = splitPythonConditional(cleaned);
+    if (conditional !== null) {
+      const [left, right] = conditional.map(valueOf);
+      if (left === right) return left;
+      return left === 'unsafe loader' && right === 'unsafe loader' ? 'unsafe loader' : 'unknown';
+    }
+    const ownMember = /^(?:self|cls)\s*\.\s*(\w+)$/.exec(cleaned);
+    if (ownMember !== null) return lookupClassMember(ownMember[1]);
+    const path = /^\s*(\w+(?:\s*\.\s*\w+)*)\s*$/.exec(cleaned)?.[1];
     if (path === undefined) return 'unknown';
     if (path === 'None' || path === 'False') return 'None';
+    const exact = lookupExact(path.replace(/\s+/g, ''));
+    if (exact !== undefined) return exact;
     const [first, ...members] = path.split(/\s*\.\s*/);
     return members.reduce((value, member) => YAML_NAMES.get(`${value}.${member}`) ?? 'unknown', lookup(first));
   };
@@ -1558,7 +1672,7 @@ function readPythonNames(masked, budget, known = [], onCall = () => {}) {
   enter('module');
   for (const match of masked.matchAll(PYTHON_NAME_RE)) {
     if (budget.left < 0) break;
-    const { module, bracket, names, modules, kind, defined, shared, targets, assigned, call } = match.groups;
+    const { module, bracket, names, modules, kind, defined, shared, targets, attribute, walrus, assigned, call } = match.groups;
     const end = match.index + match[0].length;
     if (match.groups.indent !== undefined) {
       // These words never start a line inside brackets, so an open one before them was misread.
@@ -1603,16 +1717,29 @@ function readPythonNames(masked, budget, known = [], onCall = () => {}) {
       for (const name of targets.split(/\bin\b/, 1)[0].match(/\w+/g) ?? []) bind(name, 'unknown');
     } else if (match.groups.as !== undefined) {
       bind(match.groups.as, 'unknown');
+    } else if (attribute !== undefined) {
+      if (depth > 0) continue;
+      const read = readPythonAssignmentValue(masked, end);
+      if (read === null) continue;
+      const value = valueOf(read.text);
+      const name = attribute.replace(/\s+/g, '');
+      exactNames.add(name);
+      assignments.push([name, YAML_FUNCTION_VALUES.has(value) ? 'unknown' : value]);
+    } else if (walrus !== undefined) {
+      const read = readPythonAssignmentValue(masked, end, true);
+      if (read === null) continue;
+      const value = valueOf(read.text);
+      bind(walrus, YAML_FUNCTION_VALUES.has(value) ? 'unknown' : value);
     } else if (assigned !== undefined) {
       if (depth > 0) continue;
-      const [statement] = masked.slice(end, end + 300).split(/[\n;]/, 1);
       // In `if yaml: options = {}` the colon belongs to the condition.
-      if (/^\s*:/.test(statement) && PYTHON_CONDITION_END_RE.test(masked.slice(Math.max(0, match.index - 12), match.index))) continue;
-      const right = statement.slice(statement.indexOf('=') + 1);
-      // With a bracket left open, the value goes on in the next line.
-      const value = right.split('(').length > right.split(')').length ? 'unknown' : valueOf(right);
+      if (/^\s*:/.test(masked.slice(end, end + 12)) && PYTHON_CONDITION_END_RE.test(masked.slice(Math.max(0, match.index - 12), match.index))) continue;
+      const read = readPythonAssignmentValue(masked, end);
+      if (read === null) continue;
+      let value = valueOf(read.text);
+      value = yamlImportOrSkip(read, original) ?? value;
       // A function under another name, as in `load = yaml.load`, is not followed.
-      for (const name of assigned.split(',')) assignments.push([name.trim(), value.endsWith('load') ? 'unknown' : value]);
+      for (const name of assigned.split(',')) assignments.push([name.trim(), YAML_FUNCTION_VALUES.has(value) ? 'unknown' : value]);
     } else if (call !== undefined) {
       depth += 1;
       onCall(match.index, end - 1, valueOf(call), valueOf);
@@ -1636,7 +1763,7 @@ function pythonInsecureYamlCalls(text, onLimit = () => {}) {
   const findings = [];
   const budget = { left: MAX_ARGUMENT_CHARACTERS };
 
-  const known = readPythonNames(masked, budget);
+  const known = readPythonNames(masked, budget, [], () => {}, text);
   readPythonNames(masked, budget, known, (start, openParen, called, valueOf) => {
     // unsafe_load is unsafe regardless of its arguments.
     if (called === 'unsafe load') findings.push(start);
@@ -1668,7 +1795,7 @@ function pythonInsecureYamlCalls(text, onLimit = () => {}) {
       ? !parts.some((part) => /^\s*\*/.test(part))
       : valueOf(loader.replace(/^\s*Loader\s*=/, '')) === 'unsafe loader';
     if (unsafe) findings.push(start);
-  });
+  }, text);
 
   if (budget.left < 0) onLimit();
   return findings;

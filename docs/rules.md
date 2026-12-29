@@ -2271,7 +2271,10 @@ reports a call when each value that the name can have there is an unsafe loader,
 as in `from yaml import CLoader as Loader` with `from yaml import Loader` as its
 fallback. It stays quiet when one of the values is safe or unknown, when
 `*args` or `**options` may hold the loader, and where `yaml` is something else,
-such as `yaml = YAML()` of ruamel.yaml.
+such as `yaml = YAML()` of ruamel.yaml. It reads type parameter lists,
+assignment expressions, class attributes used through `self`, conditionals and
+`pytest.importorskip("yaml")`. Setting `yaml.Loader` to another value is
+followed as far as the value is known.
 
 It does not follow a function under another name (`load = yaml.load`),
 `functools.partial` or reflection such as `getattr(yaml, 'load')`.
