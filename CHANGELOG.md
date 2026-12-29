@@ -13,6 +13,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Fixed
 
+- `actions/expression-dataflow` now describes `<<<` as input. It accepts more data readers, including `jaq`, `gojq` and registry logins with `--password-stdin`, and warns for an unknown program on its own. It still reports code read from a here-string. The new messages change baseline fingerprints for affected findings. Review those entries when updating a baseline.
 - `repo/hardcoded-token` no longer reports code that only checks how a private key starts and ends, as Home Assistant does with `startswith` and `endswith`. A header that stands anywhere else in a file with an end line is still reported.
 - `repo/python-subprocess-shell-true` and `repo/python-verify-false` no longer read a function definition as a call when a backslash at the end of a line splits `def` from the name, and they read a call that is split that way.
 

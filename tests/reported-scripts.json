@@ -2637,7 +2637,6 @@
 ["shell","python3 < <(tee /dev/null <<< \"$TAINTED\")",[{"name":"TAINTED","sourceEnv":"TAINTED"}],{},["TAINTED@31"]],
 ["shell","python3 < <(tr a b <<< \"$TAINTED\")",[{"name":"TAINTED","sourceEnv":"TAINTED"}],{},["TAINTED@24"]],
 ["shell","python3 <<< \"$TAINTED\"",[{"name":"TAINTED","sourceEnv":"TAINTED"}],{},["TAINTED@13"]],
-["shell","python3 check.py <<< \"$TAINTED\"",[{"name":"TAINTED","sourceEnv":"TAINTED"}],{},["TAINTED@22"]],
 ["shell","read -a pieces <<< \"$TAINTED\"\neval \"$pieces\"",[{"name":"TAINTED","sourceEnv":"TAINTED"}],{},["TAINTED@36"]],
 ["shell","read -r CALL <<< \"$TAINTED\"\nmapfile -C \"$CALL\" -c 1 -t A <<< x",[{"name":"TAINTED","sourceEnv":"TAINTED"}],{},["TAINTED@18"]],
 ["shell","read -r L <<< \"$TAINTED\"\ndeclare -n ref=L\neval \"$ref\"",[{"name":"TAINTED","sourceEnv":"TAINTED"}],{},["TAINTED@15"]],
@@ -3771,6 +3770,7 @@
 ["powershell","true && iex $env:B",[{"name":"B","sourceEnv":"B"}],{},["B@12"]],
 ["powershell","wsl bash -c $env:B",[{"name":"B","sourceEnv":"B"}],{},["B@12"]]
 ],"ended":[
+{"entry":["shell","python3 check.py <<< \"$TAINTED\"",[{"name":"TAINTED","sourceEnv":"TAINTED"}],{},["TAINTED@22"]],"reason":"python3 runs the named check.py script. The here-string supplies its input, just as it does in a pipe to python3 check.py."},
 {"entry":["cmd","call echo %%B%%\ncall call echo %%%%B%%%%",[{"name":"B","sourceEnv":"B"}],{},["B@10","B@31"]],"reason":"CALL only prints the value, as a real cmd.exe showed"},
 {"entry":["cmd","call echo 100%%%% %%B%%\necho %%B%%\ncall /? %%B%%",[{"name":"B","sourceEnv":"B"}],{},["B@18"]],"reason":"CALL only prints the value, as a real cmd.exe showed"},
 {"entry":["shell","printf \"%s\" \"$TAINTED\" | tee fixture.sh\nvalue=$(sed s/x/y/ fixture.sh)\necho \"$value\" > fixture.sh\nbash fixture.sh",[{"name":"TAINTED","sourceEnv":"TAINTED"}],{},["TAINTED@13"]],"reason":"the finding now stands at \"$value\", as it did for cat"}
