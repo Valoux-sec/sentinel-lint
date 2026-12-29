@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: sentinel-lint
         uses: draarivpatel-ui/sentinel-lint@v0.19.0
         with:
@@ -57,7 +57,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: sentinel-lint
         id: sentinel
         uses: draarivpatel-ui/sentinel-lint@v0.19.0
@@ -68,7 +68,7 @@ jobs:
           fail-on: high
       - name: upload SARIF
         if: always()
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: ${{ steps.sentinel.outputs.sarif-file }}
 ```
@@ -152,7 +152,7 @@ being checked. Require review for changes to it, for example with a
 Or use the copy from the base branch, which the pull request cannot change:
 
 ```yaml
-- uses: actions/checkout@v4
+- uses: actions/checkout@v7
 - name: take the baseline from the base branch
   if: github.event_name == 'pull_request'
   env:
