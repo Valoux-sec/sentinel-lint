@@ -1200,6 +1200,16 @@ const imdsV1Allowed = defineRule({
   },
 });
 
+/** The listener whose redirect this block is, also through `dynamic` blocks, or null. */
+function redirectedListener(block) {
+  let inRedirect = false;
+  for (let at = block; at; at = at.parent) {
+    if (at.type === 'resource') return inRedirect && at.labels[0] === 'aws_lb_listener' ? at : null;
+    if (at.type === 'redirect' || (at.type === 'dynamic' && at.labels[0] === 'redirect')) inRedirect = true;
+  }
+  return null;
+}
+
 const lbListenerHttp = defineRule({
   id: 'terraform/lb-listener-http',
   title: 'Load balancer listener uses cleartext HTTP',
@@ -1215,50 +1225,31 @@ const lbListenerHttp = defineRule({
   check(ctx) {
     // Group protocol assignments by owning aws_lb_listener resource so a redirect
     // block with protocol = "HTTPS" only silences its own listener.
-    const groups = new Map();
+    const protocols = [];
+    const redirected = new Set();
     for (const assignment of settingsOf(ctx, LB_LISTENER_NAMES)) {
-      const { block } = assignment;
+      const { block, text, word } = assignment;
       if (block?.type === 'resource' && block.labels[0] === 'aws_lb_listener') {
-        let group = groups.get(block);
-        if (group === undefined) {
-          group = { block, protocols: [], redirectsToHttps: false };
-          groups.set(block, group);
-        }
-        group.protocols.push(assignment);
-      } else if (
-        block?.type === 'redirect' &&
-        block.parent?.type === 'default_action' &&
-        block.parent.parent?.type === 'resource' &&
-        block.parent.parent.labels[0] === 'aws_lb_listener'
-      ) {
-        const listener = block.parent.parent;
-        let group = groups.get(listener);
-        if (group === undefined) {
-          group = { block: listener, protocols: [], redirectsToHttps: false };
-          groups.set(listener, group);
-        }
-        if ((assignment.word ?? assignment.text) === 'HTTPS') {
-          group.redirectsToHttps = true;
-        }
+        protocols.push(assignment);
+        continue;
       }
+      const value = word ?? text;
+      // A redirect to a variable can be one to HTTPS, so it stays quiet too.
+      if (value === undefined || value === 'HTTPS' || value.includes('${')) redirected.add(redirectedListener(block));
     }
 
     const findings = [];
-    const ordered = [...groups.values()].sort((a, b) => a.block.offset - b.block.offset);
-    for (const { protocols, redirectsToHttps } of ordered) {
-      if (redirectsToHttps) continue;
-      for (const { text, word, offset } of protocols) {
-        if ((word ?? text) !== 'HTTP') continue;
-        if (findings.length === MAX_FINDINGS_PER_FILE) {
-          reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
-          return findings;
-        }
-        findings.push({
-          ...positionAt(ctx.text, offset),
-          message:
-            'aws_lb_listener uses protocol = "HTTP" without an HTTPS redirect. Use protocol = "HTTPS" or redirect traffic to HTTPS.',
-        });
+    for (const { block, text, word, offset } of protocols) {
+      if ((word ?? text) !== 'HTTP' || redirected.has(block)) continue;
+      if (findings.length === MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
       }
+      findings.push({
+        ...positionAt(ctx.text, offset),
+        message:
+          'aws_lb_listener uses protocol = "HTTP" without an HTTPS redirect. Use protocol = "HTTPS" or redirect traffic to HTTPS.',
+      });
     }
     return findings;
   },

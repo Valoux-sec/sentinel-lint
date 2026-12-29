@@ -3838,8 +3838,10 @@ Set `protocol = "HTTPS"` on the listener, or configure a `default_action`
 
 The rule checks only explicit `"HTTP"` assignments on `aws_lb_listener`
 resources. It skips missing settings, variables, comments, string contents,
-heredocs, and other resource types such as `aws_lb_target_group`. Findings are
-capped at 100 per file.
+heredocs, and other resource types such as `aws_lb_target_group`. A redirect
+whose `protocol` is a variable stays quiet, because it can be `HTTPS`. One
+without `protocol`, or with `"#{protocol}"`, keeps HTTP and is reported.
+Redirects in `dynamic` blocks are read too. Findings are capped at 100 per file.
 
 ## Adding a rule
 

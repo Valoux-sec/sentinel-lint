@@ -2030,3 +2030,40 @@ resource "aws_lb_target_group" "internal" {
   });
   assert.equal(byRule(result, LB_HTTP_RULE).length, 0);
 });
+
+test('lb-listener-http: reads redirects in dynamic blocks and to a variable', async (t) => {
+  const redirect = (inner) => `resource "aws_lb_listener" "it" {
+  protocol = "HTTP"
+  default_action {
+    type = "redirect"
+    ${inner}
+  }
+}`;
+  const cases = [
+    [redirect('redirect {\n protocol = var.redirect_protocol\n }'), 0],
+    [redirect('redirect {\n protocol = "#{protocol}"\n }'), 1],
+    [redirect('dynamic "redirect" {\n for_each = [1]\n content {\n protocol = "HTTPS"\n }\n }'), 0],
+    [`resource "aws_lb_listener" "it" {
+  protocol = "HTTP"
+  dynamic "default_action" {
+    for_each = [1]
+    content {
+      redirect {
+        protocol = "HTTPS"
+      }
+    }
+  }
+}`, 0],
+    [`resource "aws_lb_listener" "it" {
+  protocol = "HTTP"
+  default_action {
+    forward {
+      protocol = "HTTPS"
+    }
+  }
+}`, 1],
+  ];
+  for (const [text, count] of cases) {
+    assert.equal(byRule(await scanTree(t, { 'main.tf': text }), LB_HTTP_RULE).length, count, text);
+  }
+});
