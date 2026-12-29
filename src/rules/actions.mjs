@@ -321,7 +321,7 @@ function reportOutputs(ctx, model, step, scope, constrained, findings, seen) {
       const { origin } = described;
       const offset = scalarOffset(node, start);
       const directMessage = origin.envWrite === true
-        ? `Untrusted environment variable "${origin.label}" is interpolated directly into a shell script. ${originNote(origin)} This substitution happens before the shell runs, so quoting cannot make it safe. Use the quoted shell variable instead.`
+        ? `Untrusted environment variable "${origin.envName ?? origin.label}" is interpolated directly into a shell script. ${originNote(origin)} This substitution happens before the shell runs, so quoting cannot make it safe. Use the quoted shell variable instead.`
         : `Untrusted output "${origin.label}" is interpolated directly into a shell script. ${originNote(origin)} Assign it to env: and use the quoted shell variable instead.`;
       addInjection(ctx, model, findings, seen, offset,
         directMessage,

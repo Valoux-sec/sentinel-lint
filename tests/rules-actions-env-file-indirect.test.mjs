@@ -86,7 +86,7 @@ test('case b follows a custom GITHUB_ name with the spelling of the write', asyn
   const found = byRule(result, DATAFLOW);
   assert.equal(found.length, 2);
   assert.ok(found.some((finding) => /shell -c/.test(finding.message)));
-  assert.ok(found.some((finding) => finding.message.includes('env.GITHUB_BRANCH_NAME')));
+  assert.ok(found.some((finding) => finding.message.includes('variable "GITHUB_BRANCH_NAME" is interpolated directly')));
   assert.ok(found.every((finding) => finding.message.includes('environment variable "GITHUB_BRANCH_NAME"')));
 });
 

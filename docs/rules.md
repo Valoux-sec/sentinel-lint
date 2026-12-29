@@ -477,11 +477,18 @@ expression is expanded before the shell reads them.
 The POSIX reader uses the same file model as for outputs: `KEY=VALUE`,
 `KEY<<END`, redirections, pipes, blocks, functions, copies, conditional writes
 and truncation. A fixed write that surely runs later clears an earlier value;
-one that can be skipped does not. Simple PowerShell redirections and pipeline
-writes through `Out-File` or `Add-Content` are read as well. Only variables
-whose key is known are followed into later uses. Multiline text that can add
-other entries is reported once at the write by `actions/env-file-injection`;
-it does not make every later variable use a dataflow finding.
+one behind a step `if:`, in a conditional part of its script, or after an
+explicit `exit`, `return` or `throw` does not. `continue-on-error` decides
+whether the job continues after the step, not whether the write ran. Whether
+an ordinary command fails is not modeled, so a fixed write after such a
+command is treated as running. PowerShell redirections and simple writes
+through `Out-File`, `Add-Content` or `Set-Content` are read as well, including
+pipeline input, positional arguments, `-Path` and `-LiteralPath`, shortened
+options and the `ac` alias. A path that is not the env file is not read. Only
+variables whose key is known are followed into later uses. Multiline text
+that can add other entries is reported once at the write by
+`actions/env-file-injection`; it does not make every later variable use a
+dataflow finding.
 
 Entries named for the runner's default variables, every `RUNNER_*` name and
 `NODE_OPTIONS` are not followed, because those values do not survive as
@@ -490,7 +497,7 @@ written. A custom name such as `GITHUB_BRANCH_NAME` is followed.
 Not followed here: writes from cmd, Python and other languages, writes inside
 text run by `eval`, `bash -c` or `trap`, keys that are not known, artifacts and
 caches, and exact control flow. A conditional write is treated as able to have
-happened.
+happened, and a conditional fixed write is never trusted as the only overwrite.
 
 The rule is deterministic. It does not model job or workflow env propagation,
 matrix, artifact or cache handoff beyond the env file values above, the full shell grammar or control flow, or

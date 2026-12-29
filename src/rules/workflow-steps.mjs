@@ -191,6 +191,7 @@ function readStep(yaml, item, context) {
     inContainer: context.inContainer === true,
     duplicateRun: runs.length > 1,
     duplicateEnv: hasDuplicates(env),
+    conditional: mapEntries(step, 'if').length > 0,
   };
 }
 

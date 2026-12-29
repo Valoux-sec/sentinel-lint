@@ -556,7 +556,7 @@ export class OutputReader {
       const name = key.toLowerCase();
       const oneLine = value.every((piece) => typeof piece === 'string' ? !piece.includes('\n') : piece.oneLine || holdsNothing(piece));
       const valueStart = value.find((piece) => typeof piece !== 'string' && piece.start !== undefined)?.start;
-      const write = { name: key, start, conditions, exits, from: sourcesIn(value), unknown: value.some(holdsNothing), oneLine, valueStart, ...extra };
+      const write = { name: key, start, conditions, exits, from: sourcesIn(value), unknown: value.some(holdsNothing), oneLine, valueStart, sure: conditions.length === 0 && exits === 0, ...extra };
       found.set(name, [...(found.get(name) ?? []).filter((earlier) => !covers(write, earlier)), write]);
       if (file === ENV_FILE && write.from.length > 0 && write.oneLine !== true) reading.writeCandidates.push(write);
       return write;
@@ -713,9 +713,6 @@ function lookup(groups, count, [, id, what, name], isWhole) {
 function powerShellTainted(write, start, end) {
   for (let index = start; index < end; index += 1) {
     if (write.expressionAt.has(index) || write.useAt.has(index)) return true;
-    // A copied variable is a "0" in the literal. Its exact output place is not
-    // known after the copy, so a zero on the line counts as its place.
-    if (write.uses.length > 0 && write.text[index] === '0') return true;
   }
   return false;
 }
@@ -724,7 +721,6 @@ function powerShellTainted(write, start, end) {
 function powerShellValueStart(write, start, end) {
   for (let index = start; index < end; index += 1) {
     if (write.expressionAt.has(index) || write.useAt.has(index)) return write.at(index);
-    if (write.uses.length > 0 && write.text[index] === '0') return write.at(index);
   }
   return write.at(start);
 }
@@ -732,15 +728,12 @@ function powerShellValueStart(write, start, end) {
 /** Untrusted source keys in one part of a PowerShell write. */
 function powerShellSources(write, start, end) {
   const found = new Set();
-  let copied = false;
   for (let index = start; index < end; index += 1) {
     const use = write.useAt.get(index);
     if (use !== undefined) found.add(write.uses[use]?.sourceEnv);
     const expression = write.expressionAt.get(index);
     if (expression !== undefined) found.add(`expression ${expression}`);
-    if (write.uses.length > 0 && write.text[index] === '0') copied = true;
   }
-  if (copied) for (const use of write.uses) found.add(use.sourceEnv);
   return [...found].filter((source) => source !== undefined);
 }
 
@@ -763,7 +756,7 @@ function powerShellEnvEntries(writes) {
       const at = write.at(start);
       if (block !== null) {
         if (line === block.delimiter && !powerShellTainted(write, start, end)) {
-          store(block.name, block.start, block.from, { kind: 'block', delimiterFixed: true, valueStart: block.valueStart });
+          store(block.name, block.start, block.from, { kind: 'block', delimiterFixed: true, valueStart: block.valueStart, sure: block.sure });
           block = null;
         } else {
           if (powerShellTainted(write, start, end)) block.valueStart ??= powerShellValueStart(write, start, end);
@@ -775,12 +768,12 @@ function powerShellEnvEntries(writes) {
       if (simple !== null) {
         const keyEnd = start + simple[1].length;
         if (powerShellTainted(write, start, keyEnd)) continue;
-        store(simple[1], at, powerShellSources(write, keyEnd + 1, end), { kind: 'simple', valueStart: powerShellValueStart(write, keyEnd + 1, end) });
+        store(simple[1], at, powerShellSources(write, keyEnd + 1, end), { kind: 'simple', valueStart: powerShellValueStart(write, keyEnd + 1, end), sure: write.sure !== false });
         continue;
       }
       const open = /^([A-Za-z_]\w*)<<(\S+)$/.exec(line);
       if (open !== null && !powerShellTainted(write, start, end)) {
-        block = { name: open[1], delimiter: open[2], start: at, from: [], valueStart: undefined };
+        block = { name: open[1], delimiter: open[2], start: at, from: [], valueStart: undefined, sure: write.sure !== false };
       }
     }
   }
@@ -795,8 +788,8 @@ function isEnvInjectionWrite(write, values) {
 }
 
 /** A fixed value written over a variable from an earlier step. */
-function cleanEnvValue(unknown) {
-  return { value: '', untrusted: false, multiline: false, outsider: false, inputs: [], unknown, paths: [] };
+function cleanEnvValue(unknown, sure) {
+  return { value: '', untrusted: false, multiline: false, outsider: false, inputs: [], unknown, paths: [], writeSure: sure };
 }
 
 /**
@@ -813,6 +806,13 @@ export function followOutputs(model, { file, isClean, shellOf, report }) {
   if (!model.steps.some(({ run }) => run !== null && RUNNER_FILE_RE.test(run.text))) return empty;
   const needed = new Map();
   let left = MAX_FOLLOWED_CHARACTERS;
+  const followsEnv = model.steps.some(({ run }) => run !== null && ENV_RE.test(run.text));
+  const togetherLimit = followsEnv
+    ? 'the scripts that write step outputs or env values are too long together; the values of later steps were not followed'
+    : 'the scripts that write step outputs are too long together; the outputs of later steps were not followed';
+  const branchLimit = followsEnv
+    ? 'a script that writes step outputs or env values has too many functions or branches in each other; some of its values were not followed'
+    : 'a script that writes step outputs has too many functions or branches in each other; some of its outputs were not followed';
 
   /** What is known about one untrusted value, with the way it took so far. */
   const sourceOf = (value, text, place, message, kind) => ({
@@ -907,7 +907,7 @@ export function followOutputs(model, { file, isClean, shellOf, report }) {
     if (sources.size === 0 && !(trackClean && wantsEnv)) return none;
     left -= text.length;
     if (left < 0) {
-      report('workflow-output-work-limit', 'the scripts that write step outputs or env values are too long together; the values of later steps were not followed');
+      report('workflow-output-work-limit', togetherLimit);
       return none;
     }
 
@@ -918,7 +918,7 @@ export function followOutputs(model, { file, isClean, shellOf, report }) {
       const readerFile = new OutputReader(marks);
       const { diagnostics } = analyzeShellTaint(masked, initial, { ...shellOf(step), outputs: readerFile });
       for (const { code, message } of diagnostics) report(code, message);
-      if (readerFile.isCut) report('workflow-output-work-limit', 'a script that writes step outputs or env values has too many functions or branches in each other; some of its values were not followed');
+      if (readerFile.isCut) report('workflow-output-work-limit', branchLimit);
       outputWrites = readerFile.outputs();
       const result = readerFile.envWrites();
       envWrites = result.writes;
@@ -945,7 +945,7 @@ export function followOutputs(model, { file, isClean, shellOf, report }) {
       for (const write of envWrites) {
         if (write.from.length === 0) {
           const key = write.name.toLowerCase();
-          if (!isRunnerResetVariable(key)) env.set(key, cleanEnvValue(write.unknown));
+          if (!isRunnerResetVariable(key) && write.sure === true) env.set(key, cleanEnvValue(write.unknown, true));
           continue;
         }
         const values = write.from.map((source) => sources.get(source));
@@ -989,7 +989,9 @@ export function followOutputs(model, { file, isClean, shellOf, report }) {
       } else scope = step.scope;
       const found = writesOf(step, scope, written.size > 0);
       if (found.outputs.size > 0 && !steps.has(step.id)) steps.set(step.id, { outputs: found.outputs, place: steps.size });
-      for (const [name, value] of found.env) written.set(name, value);
+      for (const [name, value] of found.env) {
+        if (value.untrusted === true || (value.writeSure === true && step.conditional !== true)) written.set(name, value);
+      }
       for (const injection of found.injections) {
         const offset = injection.write.valueStart ?? injection.write.start;
         envInjections.push({ ...injection, step, scope, offset, place: sourcePositionAt(step.run.source, offset) });

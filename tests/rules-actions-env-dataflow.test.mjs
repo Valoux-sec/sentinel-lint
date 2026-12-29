@@ -48,7 +48,8 @@ test('actions/expression-dataflow reports env interpolation because it happens b
   const yaml = posixWorkflow('echo "TITLE=$B" >> "$GITHUB_ENV"', 'echo "${{ env.TITLE }}"');
   const found = await findingsFor(t, yaml);
   assert.equal(found.length, 1);
-  assert.match(found[0].message, /env\.TITLE/);
+  assert.match(found[0].message, /variable "TITLE"/);
+  assert.doesNotMatch(found[0].message, /variable "env\.TITLE"/);
   assert.match(found[0].message, /before the shell runs|interpolated directly/);
 });
 
