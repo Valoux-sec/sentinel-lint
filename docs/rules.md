@@ -272,6 +272,11 @@ they set. It also accepts programs such as `jq`, `jaq`, `gojq`, `grep` and
 `git commit -F -` when their output goes to the log, to `$GITHUB_OUTPUT`, to
 the job summary, into a variable or into a comparison in `[[ ]]`. This includes
 `docker login`, `podman login` and `helm registry login` with `--password-stdin`.
+For `jq`, `jaq` and `gojq` the rule reads the program position after the tool's
+own options. A fixed file behind `-f` or `--from-file` leaves the input data,
+while standard input or an unclear file name keeps the error. `yq` is read
+with its own options: `--from-file` names the expression file, while `-f` is
+its front-matter option.
 
 A here-string passed to an unknown program, to a named script such as
 `node check.js` or to fixed inline code such as `python3 -c 'print(input())'`
