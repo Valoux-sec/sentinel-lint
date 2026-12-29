@@ -258,8 +258,9 @@ export class OutputReader {
         const { found } = part.digits === true ? { found: null } : strongestUse([part], view, context, 0);
         result.push(textOfUse(found, isWhole ? part.name : null));
       } else if (chargeAnalysisWork(context, known.length)) {
+        const atUse = (piece) => (typeof piece === 'string' ? piece : { ...piece, start: part.start, end: part.end });
         // Without quotes a line break becomes a blank.
-        result.push(...(isSplit && part.quoted === 'unquoted' ? known.map((piece) => (typeof piece === 'string' ? piece.replaceAll('\n', ' ') : piece)) : known));
+        result.push(...(isSplit && part.quoted === 'unquoted' ? known.map((piece) => (typeof piece === 'string' ? piece.replaceAll('\n', ' ') : piece)) : known).map(atUse));
       }
     }
     return joined(result);
@@ -800,7 +801,7 @@ function cleanEnvValue(unknown) {
  *
  * @param {object} model From readWorkflow.
  * @param {{isClean: (value: object, scope: object) => boolean, shellOf: (step: object) => object, report: (code: string, message: string) => void}} options
- * @returns {Map<object, object>} The scope of each step that can read such a value.
+ * @returns {{scopes: Map<object, object>, envInjections: object[]}} Step scopes and multiline env writes.
  */
 export function followOutputs(model, { file, isClean, shellOf, report }) {
   const scopes = new Map();
