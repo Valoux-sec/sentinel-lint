@@ -76,7 +76,7 @@ test('GOOD_FIRST_ISSUES.md links to the open issues instead of naming rules', as
 
 test('each example with a file name in docs/rules.md is reported, and its safe version is not', async (t) => {
   const EXAMPLE_RE = /^File `([^`]+)`([^\n]*):\n\n```\w*\n([\s\S]*?)```/gm;
-  const sections = (await read('docs/rules.md')).split(/^## /m).slice(1);
+  const sections = (await read('docs/rules.md')).replaceAll('\r\n', '\n').split(/^## /m).slice(1);
   let checked = 0;
   for (const section of sections) {
     const id = section.slice(0, section.indexOf('\n')).trim();
