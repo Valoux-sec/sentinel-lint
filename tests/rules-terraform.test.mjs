@@ -600,6 +600,65 @@ test('caps ElastiCache at-rest encryption findings at 100 per file', async (t) =
   assert.ok(result.diagnostics.some((d) => d.code === 'finding-limit'));
 });
 
+const MEMORYDB_TLS_RULE_ID = 'terraform/memorydb-tls-disabled';
+
+test('flags MemoryDB clusters that disable TLS with boolean or quoted false', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_memorydb_cluster" "cache" {
+  tls_enabled = false
+}
+resource "aws_memorydb_cluster" "quoted" {
+  tls_enabled = "false"
+}
+`,
+  });
+  const findings = byRule(result, MEMORYDB_TLS_RULE_ID);
+  assert.deepEqual(findings.map((f) => [f.line, f.column]), [[2, 3], [5, 3]]);
+  assert.equal(findings[0].severity, 'warning');
+  assert.equal(findings[0].cwe, 'CWE-319');
+  assert.match(findings[0].message, /tls_enabled = false/);
+});
+
+test('keeps enabled, defaulted and unresolved MemoryDB TLS settings clean', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_memorydb_cluster" "safe" { tls_enabled = true }
+resource "aws_memorydb_cluster" "defaulted" { name = "defaulted" }
+resource "aws_memorydb_cluster" "variable" { tls_enabled = var.enable_tls }
+`,
+  });
+  assert.deepEqual(byRule(result, MEMORYDB_TLS_RULE_ID), []);
+});
+
+test('ignores tls_enabled in comments, strings, heredocs and outside MemoryDB cluster resources', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_memorydb_cluster" "cache" {
+  # tls_enabled = false
+  /* tls_enabled = false */
+  description = "tls_enabled = false"
+  note = <<-EOT
+    tls_enabled = false
+  EOT
+  nested { tls_enabled = false }
+}
+resource "aws_instance" "other" { tls_enabled = false }
+data "aws_memorydb_cluster" "read" { tls_enabled = false }
+module "cache" { tls_enabled = false }
+`,
+    'example.txt': 'resource "aws_memorydb_cluster" "ignored" { tls_enabled = false }',
+  });
+  assert.deepEqual(byRule(result, MEMORYDB_TLS_RULE_ID), []);
+});
+
+test('caps MemoryDB TLS findings at 100 per file', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': Array.from({ length: 105 }, (_, i) =>
+      `resource "aws_memorydb_cluster" "cache_${i}" { tls_enabled = false }`).join('\n'),
+  });
+  const findings = byRule(result, MEMORYDB_TLS_RULE_ID);
+  assert.equal(findings.length, 100);
+  assert.ok(result.diagnostics.some((d) => d.code === 'finding-limit'));
+});
+
 const RDS_RULE_ID = 'terraform/unencrypted-rds-instance';
 
 test('detects explicit unencrypted storage on RDS instances and clusters', async (t) => {
