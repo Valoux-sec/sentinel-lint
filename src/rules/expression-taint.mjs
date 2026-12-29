@@ -4341,6 +4341,8 @@ function inputRole(words, { commandName, baseName, effectiveIndex }) {
   // With -f the filter itself can come from the input.
   if (baseName === 'jaq' || baseName === 'gojq') {
     for (const [index, text] of texts.entries()) {
+      // An unquoted variable can hold the option and its file.
+      if (text === null && operands[index].hadQuote !== true) return null;
       const option = /^(?:-[A-Za-z]*?f|--from-file(?:=|$))/.exec(text);
       if (option === null) continue;
       const file = text.slice(option[0].length) || texts[index + 1];

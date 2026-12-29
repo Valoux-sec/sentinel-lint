@@ -42,6 +42,7 @@ test('actions/expression-dataflow accepts here-strings used as data', async (t) 
     'build_id=$(jaq -er .build_id <<< "$T")',
     'gojq -r .title <<< $T',
     'jaq -f filter.jq <<< "$T"',
+    'jaq --arg name "$NAME" .title <<< "$T"',
     'json=$(gh api "repos/$T"); jaq . <<< "$json"',
     'docker login -u user --password-stdin <<< "$T"',
     'podman login registry.example --password-stdin <<< $T',
@@ -106,6 +107,9 @@ test('actions/expression-dataflow keeps known risks behind here-strings at error
     'jaq -f /dev/stdin <<< "$T"',
     'gojq --from-file=/dev/stdin <<< "$T"',
     'jaq() { eval "$(cat)"; }; jaq <<< "$T"',
+    'opts="-f /dev/stdin"; jaq $opts <<< "$T"',
+    'opts=--from-file=/dev/stdin; gojq $opts <<< "$T"',
+    'node -e \'require("repl").start()\' <<< "$T"',
     // Programs that run their input, and commands that start one.
     'python3 manage.py shell <<< "$T"',
     'python3 manage.py dbshell <<< "$T"',
