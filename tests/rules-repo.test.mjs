@@ -2580,6 +2580,55 @@ for document in yaml.load_all(stream, yaml.SafeLoader):
     print(document)
 yaml = yaml.load(content)  # unsafe
 `,
+  'a type parameter list and a walrus assignment': `
+import yaml
+def read[T](text):
+    return yaml.load(text)  # unsafe
+def safe[T](text, Loader=yaml.SafeLoader):
+    return yaml.load(text, Loader=Loader)
+def given[T](yaml, text):
+    return yaml.load(text)
+if loader := yaml.Loader:
+    yaml.load(content, Loader=loader)  # unsafe
+if other := yaml.CLoader: yaml.load(content, Loader=other)  # unsafe
+`,
+  'pytest.importorskip still means PyYAML': `
+yaml = pytest.importorskip("yaml")  # test dependency
+yaml.load(content)  # unsafe
+`,
+  'an attribute of the yaml module can be set again': `
+import yaml
+yaml.Loader = yaml.SafeLoader
+yaml.load(content, Loader=yaml.Loader)
+`,
+  'a class loader behind self': `
+import yaml
+class Reader:
+    LOADER = yaml.Loader
+    def read(self, text):
+        return yaml.load(text, Loader=self.LOADER)  # unsafe
+class SafeReader:
+    LOADER = yaml.SafeLoader
+    def read(self, text):
+        return yaml.load(text, Loader=self.LOADER)
+`,
+  'an unsafe loader on both sides of a conditional': `
+import yaml
+chosen = yaml.CLoader if fast else yaml.Loader
+yaml.load(content, Loader=chosen)  # unsafe
+chosen = (yaml.CLoader
+          if fast else yaml.loader.UnsafeLoader)
+yaml.load(content, Loader=chosen)  # unsafe
+mixed = yaml.CLoader if fast else yaml.SafeLoader
+yaml.load(content, Loader=mixed)
+`,
+  'a module-level function called yaml': `
+import yaml
+before = yaml.load(content)  # unsafe
+def yaml():
+    return None
+yaml.load(content)
+`,
 };
 
 for (const [name, source] of Object.entries(YAML_NAME_CASES)) {

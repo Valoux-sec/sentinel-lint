@@ -272,6 +272,12 @@ they set. It also accepts programs such as `jq`, `jaq`, `gojq`, `grep` and
 `git commit -F -` when their output goes to the log, to `$GITHUB_OUTPUT`, to
 the job summary, into a variable or into a comparison in `[[ ]]`. This includes
 `docker login`, `podman login` and `helm registry login` with `--password-stdin`.
+For `jq`, `jaq` and `gojq` the rule reads the program position after the tool's
+own options. A fixed file behind `-f` or `--from-file` leaves the input data,
+while standard input or an unclear file name keeps the error. `yq` is read
+with its own options: `--from-file` names the expression file. `-f extract` and
+`-f process` mean front matter there, and any other word behind `-f` counts as
+a filter file, since the Python program of the same name hands it to `jq`.
 
 A here-string passed to an unknown program, to a named script such as
 `node check.js` or to fixed inline code such as `python3 -c 'print(input())'`
@@ -1861,7 +1867,9 @@ the MCP client.
 Pin a registry package with an exact version, as in `@scope/server@1.4.2`,
 and update deliberately. Hosted git shorthand such as `github:owner/repo` or
 `owner/repo` uses `#<full-commit-hash>` instead. A branch, a tag or a `semver:`
-range after `#` is not pinned.
+range after `#` is not pinned. The value of an npx option in front of the
+package, such as a registry or a token, is never taken for the package and
+never repeated in a finding.
 
 ## mcp/shell-metacharacter-arg
 
@@ -2264,7 +2272,10 @@ reports a call when each value that the name can have there is an unsafe loader,
 as in `from yaml import CLoader as Loader` with `from yaml import Loader` as its
 fallback. It stays quiet when one of the values is safe or unknown, when
 `*args` or `**options` may hold the loader, and where `yaml` is something else,
-such as `yaml = YAML()` of ruamel.yaml.
+such as `yaml = YAML()` of ruamel.yaml. It reads type parameter lists,
+assignment expressions, class attributes used through `self`, conditionals and
+`pytest.importorskip("yaml")`. Setting `yaml.Loader` to another value is
+followed as far as the value is known.
 
 It does not follow a function under another name (`load = yaml.load`),
 `functools.partial` or reflection such as `getattr(yaml, 'load')`.

@@ -4202,6 +4202,263 @@ function runsInput(words, { commandName, baseName, effectiveIndex }) {
 }
 
 
+
+function leadingLiteralText(word) {
+  let text = '';
+  for (const part of word?.parts ?? []) {
+    if (part.kind !== 'literal') break;
+    text += part.text;
+  }
+  return text;
+}
+
+function positionalDynamicWord(word) {
+  return word?.hadQuote === true && leadingLiteralText(word).length > 0 && !leadingLiteralText(word).startsWith('-');
+}
+
+function unstableFilterOptionWord(word) {
+  return word === undefined || (staticWordText(word) === null && word.hadQuote !== true);
+}
+
+function consumeFilterOptionValues(operands, start, count) {
+  for (let index = 0; index < count; index += 1) {
+    if (unstableFilterOptionWord(operands[start + index])) return false;
+  }
+  return true;
+}
+
+function filterInputFileRole(word) {
+  const text = typeof word === 'string' ? word : staticWordText(word);
+  if (text === '-' || INPUT_FILES.has(text) || fdFileNumber(text) !== null) return 'input';
+  if (typeof word !== 'string' && namesUnknownFd(word)) return 'input';
+  return text === null ? 'unknown' : 'fixed';
+}
+
+const JQ_LONG_VALUES = new Map([
+  ['indent', 1], ['library-path', 1], ['arg', 2], ['argjson', 2], ['slurpfile', 2], ['rawfile', 2],
+]);
+const JQ_LONG_FLAGS = new Set([
+  'null-input', 'raw-input', 'slurp', 'raw-output', 'join-output', 'compact-output', 'ascii-output',
+  'sort-keys', 'color-output', 'monochrome-output', 'exit-status', 'binary', 'version', 'help', 'seq',
+  'stream', 'stream-errors', 'tab', 'args', 'jsonargs', 'raw-output0', 'unbuffered', 'build-configuration',
+  'debug-dump-disasm', 'debug-trace',
+]);
+
+const JQ_PROGRAM_SPECS = {
+  jq: {
+    shortFlags: 'nRsrjcaSCMebhV',
+    shortValues: new Map([['L', 1]]),
+    longFlags: JQ_LONG_FLAGS,
+    longValues: JQ_LONG_VALUES,
+    programShort: 'f',
+    programLong: 'from-file',
+    longEquals: false,
+    shortAttached: true,
+    testLong: 'run-tests',
+  },
+  gojq: {
+    shortFlags: 'rjcCMnRsehv',
+    shortValues: new Map([['L', 1]]),
+    longFlags: new Set([
+      'raw-output', 'raw-output0', 'join-output', 'compact-output', 'tab', 'yaml-output', 'color-output',
+      'monochrome-output', 'null-input', 'raw-input', 'stream', 'yaml-input', 'slurp', 'args', 'jsonargs',
+      'exit-status', 'version', 'help',
+    ]),
+    longValues: new Map([
+      ['indent', 1], ['library-path', 1], ['arg', 2], ['argjson', 2], ['slurpfile', 2], ['rawfile', 2],
+    ]),
+    programShort: 'f',
+    programLong: 'from-file',
+    longEquals: true,
+    shortAttached: true,
+  },
+  jaq: {
+    shortFlags: 'RnsrjciSCMeVh',
+    shortValues: new Map([['o', 1], ['L', 1]]),
+    longFlags: new Set([
+      'null-input', 'raw-input', 'raw-input0', 'slurp', 'compact-output', 'raw-output', 'raw-output0',
+      'join-output', 'in-place', 'sort-keys', 'color-output', 'monochrome-output', 'tab', 'args',
+      'exit-status', 'version', 'help',
+    ]),
+    longValues: new Map([
+      ['from', 1], ['to', 1], ['output', 1], ['indent', 1], ['library-path', 1],
+      ['arg', 2], ['argjson', 2], ['slurpfile', 2], ['rawfile', 2],
+    ]),
+    programShort: 'f',
+    programLong: 'from-file',
+    longEquals: false,
+    shortAttached: false,
+    testLong: 'run-tests',
+  },
+};
+
+function filterFilesReadInput(words) {
+  if (words.length === 0) return true;
+  return words.some((word) => filterInputFileRole(word) !== 'fixed');
+}
+
+function jqProgramInputIsFilter(operands, spec) {
+  let fromFile = false;
+  let first = null;
+  let options = true;
+  for (let index = 0; index < operands.length; index += 1) {
+    const word = operands[index];
+    const text = staticWordText(word);
+    if (options && text === '--') {
+      options = false;
+      continue;
+    }
+    if (options && text === null) {
+      if (!positionalDynamicWord(word)) return true;
+      first ??= word;
+      continue;
+    }
+    if (options && text !== null && text.length > 1 && text.startsWith('-')) {
+      if (text.startsWith('--')) {
+        const equal = spec.longEquals ? text.indexOf('=') : -1;
+        const name = text.slice(2, equal === -1 ? undefined : equal);
+        if (name === spec.programLong) {
+          if (equal !== -1) return true;
+          fromFile = true;
+          continue;
+        }
+        if (name === spec.testLong) {
+          if (equal !== -1) return true;
+          return filterFilesReadInput(operands.slice(index + 1));
+        }
+        if (spec.longFlags.has(name)) {
+          if (equal !== -1) return true;
+          continue;
+        }
+        const count = spec.longValues.get(name);
+        if (count === undefined) return true;
+        let needed = count;
+        if (equal !== -1) needed -= 1;
+        if (!consumeFilterOptionValues(operands, index + 1, needed)) return true;
+        index += needed;
+        continue;
+      }
+      const cluster = text.slice(1);
+      for (let place = 0; place < cluster.length; place += 1) {
+        const short = cluster[place];
+        if (short === spec.programShort) {
+          fromFile = true;
+          continue;
+        }
+        if (spec.shortFlags.includes(short)) continue;
+        const count = spec.shortValues.get(short);
+        if (count === undefined) return true;
+        const attached = cluster.slice(place + 1).replace(/^=/, '');
+        if (attached.length > 0 && spec.shortAttached === true) break;
+        if (!consumeFilterOptionValues(operands, index + 1, count)) return true;
+        index += count;
+        if (spec.shortAttached === true) break;
+      }
+      continue;
+    }
+    first ??= word;
+  }
+  if (first === null) return true;
+  if (!fromFile) return false;
+  return filterInputFileRole(first) !== 'fixed';
+}
+
+const YQ_LONG_OPTIONS = new Map([
+  ['from-file', { values: 1, programFile: true }],
+  ['split-exp-file', { values: 1, programFile: true }],
+  ['expression', { values: 1, inlineProgram: true }],
+  ['output-format', { values: 1 }], ['input-format', { values: 1 }], ['xml-attribute-prefix', { values: 1 }],
+  ['xml-content-name', { values: 1 }], ['xml-proc-inst-prefix', { values: 1 }], ['xml-directive-name', { values: 1 }],
+  ['csv-separator', { values: 1 }], ['lua-prefix', { values: 1 }], ['lua-suffix', { values: 1 }],
+  ['ini-key-value-delimiters', { values: 1 }], ['properties-separator', { values: 1 }], ['shell-key-separator', { values: 1 }],
+  ['indent', { values: 1 }], ['front-matter', { values: 1 }], ['split-exp', { values: 1 }],
+  ['security-allow-load-dir', { values: 1 }], ['max-alias-expansion-nodes', { values: 1 }],
+  ['max-expansion-bytes', { values: 1 }], ['max-array-padding-nodes', { values: 1 }],
+  ['max-nesting-depth', { values: 1 }], ['max-hcl-loop-iterations', { values: 1 }],
+  ['verbose', { flag: true }], ['debug-node-info', { flag: true }], ['tojson', { flag: true }],
+  ['xml-strict-mode', { flag: true }], ['xml-keep-namespace', { flag: true }], ['xml-raw-token', { flag: true }],
+  ['xml-skip-proc-inst', { flag: true }], ['xml-skip-directives', { flag: true }],
+  ['csv-auto-parse', { flag: true }], ['tsv-auto-parse', { flag: true }], ['lua-unquoted', { flag: true }],
+  ['lua-globals', { flag: true }], ['security-allow-unsafe-lua-scalars', { flag: true }],
+  ['security-allow-unquoted-hcl-expressions', { flag: true }], ['ini-preserve-quotes', { flag: true }],
+  ['security-allow-unsafe-ini-encoding', { flag: true }], ['properties-array-brackets', { flag: true }],
+  ['security-force-never-escape-shell-output', { flag: true }], ['string-interpolation', { flag: true }],
+  ['null-input', { flag: true }], ['no-doc', { flag: true }], ['version', { flag: true }], ['inplace', { flag: true }],
+  ['unwrapScalar', { flag: true }], ['nul-output', { flag: true }], ['prettyPrint', { flag: true }],
+  ['exit-status', { flag: true }], ['colors', { flag: true }], ['no-colors', { flag: true }],
+  ['header-preprocess', { flag: true }], ['yaml-fix-merge-anchor-to-spec', { flag: true }],
+  ['yaml-compact-seq-indent', { flag: true }], ['security-disable-env-ops', { flag: true }],
+  ['security-disable-file-ops', { flag: true }], ['security-enable-system-operator', { flag: true }],
+  ['security-allow-load-any-path', { flag: true }], ['security-allow-write-any-path', { flag: true }],
+  ['help', { flag: true }],
+]);
+
+const YQ_SHORT_OPTIONS = new Map([
+  // The yq of mikefarah takes -f as front matter, "extract" or "process". The Python yq hands -f to jq, which reads its filter there.
+  ['f', { values: 1, filterFile: true }], ['I', { values: 1 }], ['o', { values: 1 }], ['p', { values: 1 }], ['s', { values: 1 }],
+  ['i', { flag: true }], ['N', { flag: true }], ['n', { flag: true }], ['P', { flag: true }],
+  ['C', { flag: true }], ['M', { flag: true }], ['r', { flag: true }], ['j', { flag: true }],
+  ['e', { flag: true }], ['v', { flag: true }], ['V', { flag: true }], ['h', { flag: true }],
+  ['c', { flag: true }], ['0', { flag: true }],
+]);
+
+function readYqOptionValue(operands, index, inline) {
+  if (inline !== null) return { next: index, inline };
+  const word = operands[index + 1];
+  if (unstableFilterOptionWord(word)) return null;
+  return { next: index + 1, word };
+}
+
+function yqProgramInputIsFilter(operands) {
+  const programFiles = [];
+  let inlinePrograms = 0;
+  let options = true;
+  for (let index = 0; index < operands.length; index += 1) {
+    const word = operands[index];
+    const text = staticWordText(word);
+    if (options && text === '--') {
+      options = false;
+      continue;
+    }
+    if (!options || text === null || text.length <= 1 || !text.startsWith('-')) {
+      if (options && text === null && !positionalDynamicWord(word)) return true;
+      continue;
+    }
+    if (text.startsWith('--')) {
+      const equal = text.indexOf('=');
+      const name = text.slice(2, equal === -1 ? undefined : equal);
+      const option = YQ_LONG_OPTIONS.get(name);
+      if (option === undefined) return true;
+      if (option.flag === true) continue;
+      const inline = equal === -1 ? null : text.slice(equal + 1);
+      const value = readYqOptionValue(operands, index, inline);
+      if (value === null) return true;
+      index = value.next;
+      if (option.programFile === true) programFiles.push(value);
+      if (option.inlineProgram === true) inlinePrograms += 1;
+      continue;
+    }
+    const cluster = text.slice(1);
+    for (let place = 0; place < cluster.length; place += 1) {
+      const short = cluster[place];
+      const option = YQ_SHORT_OPTIONS.get(short);
+      if (option === undefined) return true;
+      if (option.flag === true) continue;
+      const attached = cluster.slice(place + 1).replace(/^=/, '');
+      const value = readYqOptionValue(operands, index, attached.length > 0 ? attached : null);
+      if (value === null) return true;
+      index = value.next;
+      if (option.filterFile === true && !/^(?:extract|process)$/.test(value.inline ?? staticWordText(value.word) ?? '')) programFiles.push(value);
+      break;
+    }
+  }
+  if (programFiles.length === 0) return false;
+  if (programFiles.length !== 1 || inlinePrograms > 0) return true;
+  const [{ word, inline }] = programFiles;
+  if (inline !== undefined) return filterInputFileRole(inline) !== 'fixed';
+  return filterInputFileRole(word) !== 'fixed';
+}
+
 function fdFileNumber(text) {
   const match = text === null ? null : /^\/(?:dev\/fd|proc\/self\/fd)\/(\d+)$/.exec(text);
   return match === null ? null : Number(match[1]);
@@ -4340,28 +4597,9 @@ function inputRole(words, { commandName, baseName, effectiveIndex }) {
   if (baseName === 'gh') return /^(?:api|issue|pr|release|gist)$/.test(texts[0] ?? '') ? 'data' : null;
   if (baseName === 'curl') return texts.some((text) => text === null || /^(?:-[A-Za-z]*K|--config)/.test(text)) ? null : 'data';
   if (!DATA_READERS.has(baseName)) return (NAMED_LAUNCHERS.has(baseName) && texts.includes(null)) || [baseName, ...texts.map((text) => commandBaseName(text).replace(/@[^@]*$/, ''))].some((name) => CONSOLES.has(name) || POSIX_SHELLS.has(name) || INTERPRETER_RE.test(name) || CONSOLE_WORD_RE.test(name)) ? null : 'unknown';
-  // With -f the filter itself can come from the input.
-  if (baseName === 'jaq' || baseName === 'gojq') {
-    for (let index = 0; index < texts.length; index += 1) {
-      const text = texts[index];
-      if (/^--(?:arg|argjson|slurpfile|rawfile)$/.test(text)) {
-        // The name and the value behind it are no options, but an unquoted value can become more words.
-        if (operands.slice(index + 1, index + 3).some((word) => staticWordText(word) === null && word.hadQuote !== true)) return null;
-        index += 2;
-        continue;
-      }
-      if (text === null) {
-        // A variable can hold the option, its file or both. Text in front of it rules that out, but not a dash or a slash.
-        const [first] = operands[index].parts;
-        if (operands[index].hadQuote !== true || first?.kind !== 'literal' || /^(?:$|[-/])/.test(first.text)) return null;
-        continue;
-      }
-    }
-    // Which word is the filter depends on every option in front of it, so any name of the input beside -f counts.
-    const files = texts.map((text) => text?.replace(/^(?:-[A-Za-z]*?f|--from-file=)/, ''));
-    if (texts.some((text) => /^(?:-[A-Za-z]*f|--from-file)/.test(text)) && files.some((file) => file === '-' || INPUT_FILES.has(file) || fdFileNumber(file ?? null) !== null)) return null;
-  }
-  if (/^[jy]q$/.test(baseName) && texts.some((text) => text === '-f' || text === '--from-file') && texts.some((text) => INPUT_FILES.has(text))) return null;
+  const jqSpec = JQ_PROGRAM_SPECS[baseName];
+  if (jqSpec !== undefined && jqProgramInputIsFilter(operands, jqSpec)) return null;
+  if (baseName === 'yq' && yqProgramInputIsFilter(operands)) return null;
   // A program for awk or sed can come from the input, and it can start commands.
   if (/^(?:[gm]?awk|sed)$/.test(baseName) && texts.some((text) => text === null || /^(?:-[A-Za-z]*f|--file)/.test(text) || (baseName !== 'sed' && /system|[|]|getline|>\s*"/.test(text)))) return null;
   if (baseName === 'sed' && sedProgramActs(texts)) return null;
