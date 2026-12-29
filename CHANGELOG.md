@@ -6,7 +6,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Fixed
 
-- `repo/hardcoded-token` no longer reports code or a text that only names the first and the last line of a private key, as in `value.startswith("-----BEGIN PRIVATE KEY-----")`. When anything in the file looks like a key, it is still reported.
+- `repo/hardcoded-token` no longer reports code that only checks how a private key starts and ends, as in `value.startswith("-----BEGIN PRIVATE KEY-----")`. A header that stands anywhere else in a file with an end line is still reported.
 - `repo/python-subprocess-shell-true` and `repo/python-verify-false` no longer read a function definition as a call when a backslash at the end of a line splits `def` from the name, and they read a call that is split that way.
 
 ## [0.19.0] - 2026-12-29

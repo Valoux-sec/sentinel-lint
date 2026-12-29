@@ -1798,7 +1798,9 @@ starts, is skipped only when nothing in the file looks like its key. All of this
   strings or lines
 - the file has no run of 40 or more such characters, before or after the header
 - when the file also has an `-----END` marker, no such text of 16 or more
-  characters stands before the header either
+  characters stands before the header either, and the header is the only text in a
+  call that looks at a prefix, such as `value.startswith("...")`,
+  `value.startsWith('...')` or `strings.HasPrefix(value, "...")`
 
 The patterns match synthetic formats only. No real credential is embedded in
 this repository or its tests.

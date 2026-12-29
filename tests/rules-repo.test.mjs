@@ -129,6 +129,8 @@ test('repo/hardcoded-token still reports a private key header that a key can fol
     'encrypted.pem': `${['-----BEGIN', 'RSA', 'PRIVATE KEY-----'].join(' ')}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF\n\n${PEM_BODY}\n`,
     'pieces.js': `const parts = ["${PEM_HEADER}", "MI", "IE", "vQ", "IB", "AD", "AN", "Bg", "kq", "hk", "iG", "9w", "0B"];\n`,
     'later.js': `const doc = "${PEM_HEADER}";\nconst body = "${PEM_BODY}";\n`,
+    'end.js': `const pem = '${PEM_HEADER}';\nconst end = '-----END PRIVATE KEY-----';\n`,
+    'short-pieces.js': `const a = '${PEM_BODY.slice(0, 12)}';\nconst b = '${PEM_BODY.slice(12, 24)}';\nconst c = '${PEM_BODY.slice(24, 36)}';\nconst ok = (text) => text.startsWith('-----BEGIN CERTIFICATE-----');\nconst pem = '${PEM_HEADER}' + a + b + c + '-----END PRIVATE KEY-----';\n`,
     'pieces-above.js': `const a = '${PEM_BODY.slice(0, 24)}';\nconst b = '${PEM_BODY.slice(24, 48)}';\nconst pem = '${PEM_HEADER}' + a + b + '-----END PRIVATE KEY-----';\n`,
     'pieces-below.js': `const end = '-----END PRIVATE KEY-----';\nconst pem = '${PEM_HEADER}';\nconst a = '${PEM_BODY.slice(0, 24)}';\n`,
     'above.js': `const end = '-----END PRIVATE KEY-----';\nconst body = '${PEM_BODY}';\nconst pem = '${PEM_HEADER}' + body + end;\n`,
@@ -2121,7 +2123,8 @@ for (const [rule, importLine, name, call, parameters = 'cmd'] of PYTHON_SPLIT_DE
       '        pass',
       call,
     ].join('\n');
-    const result = await scanTree(t, { 'definition.py': source });
-    assert.deepEqual(byRule(result, rule).map(({ line }) => line), [6], rule);
+    const nameAtBracket = [importLine, 'def \\', `    ${name}(${parameters}):`, '        pass', call].join('\n');
+    const result = await scanTree(t, { 'definition.py': source, 'name.py': nameAtBracket });
+    assert.deepEqual(byRule(result, rule).map(({ file, line }) => `${file}:${line}`).sort(), ['definition.py:6', 'name.py:5'], rule);
   });
 }

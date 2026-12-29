@@ -196,13 +196,18 @@ const PEM_HEADER = ['-----BEGIN', 'PRIVATE KEY-----'].join(' ');
 test('findTokenMatches skips a private key header that no key can follow', () => {
   assert.deepEqual(findTokenMatches(`The file must start with \`${PEM_HEADER}\`.`), []);
   assert.deepEqual(findTokenMatches(`export const isPem = (text) => /^${PEM_HEADER}/.test(text);`), []);
-  assert.deepEqual(findTokenMatches(`Delete the lines '${PEM_HEADER}' and '-----END PRIVATE KEY-----' first.`), []);
+  const end = "'-----END PRIVATE KEY-----'";
+  for (const check of [`value.startswith("${PEM_HEADER}")`, `value.startsWith('${PEM_HEADER}')`, `strings.HasPrefix(value, "${PEM_HEADER}")`, `str_starts_with($value, '${PEM_HEADER}' )`]) {
+    assert.deepEqual(findTokenMatches(`${check} && ${end}`), [], check);
+  }
 });
 
 test('findTokenMatches keeps a private key header when a key can follow it', () => {
   const body = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7';
   assert.equal(findTokenMatches(`"${PEM_HEADER}" + "\\n${body}";`).length, 1);
   assert.equal(findTokenMatches(`'${PEM_HEADER}'\n${body}\n`).length, 1);
+  assert.equal(findTokenMatches(`'${PEM_HEADER}'\n-----END PRIVATE KEY-----\n`).length, 1);
+  assert.equal(findTokenMatches(`value.startsWith('${PEM_HEADER}' + a + b + '-----END PRIVATE KEY-----')`).length, 1);
   assert.equal(findTokenMatches(`'${PEM_HEADER}'\n${body.slice(0, 20)}\n-----END PRIVATE KEY-----\n`).length, 1);
 });
 

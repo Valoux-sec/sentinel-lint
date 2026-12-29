@@ -425,16 +425,24 @@ function keyTailOf(text) {
   return { hasEnd: text.includes('-----END'), hasKeyBody, lastKey };
 }
 
+/** The code around a string that a text is only compared with, as in `value.startsWith('...')` or `strings.HasPrefix(value, "...")`. */
+const PREFIX_TEST_START = /(?:startswith|starts_with|HasPrefix)\(\s*(?:[$\w.]+\s*,\s*)?["'`]$/i;
+const PREFIX_TEST_END = /^["'`]\s*\)/;
+
 /**
  * A private key header that no key can follow. A closing quote, backtick,
  * regular expression slash or ellipsis comes right after it, no key-like text
  * comes after it, and the text has no run as long as a key body anywhere. When
- * the text also has an END marker, no key-like text may stand above the header
- * either. Anything else, such as a key joined from strings, stays a finding.
+ * the text also has an END marker, a key can be cut into pieces too short to
+ * see. Then no key-like text may stand above the header either, and the header
+ * has to be the prefix that a call such as `startswith("...")` looks for.
+ * Anything else, such as a key joined from strings, stays a finding.
  */
-function isBareKeyHeader(text, end, tail) {
+function isBareKeyHeader(text, start, end, tail) {
   const closed = HEADER_CLOSERS.has(text.charAt(end)) || text.startsWith('...', end);
-  return closed && !tail.hasKeyBody && (tail.hasEnd ? tail.lastKey === -1 : tail.lastKey < end);
+  if (!closed || tail.hasKeyBody) return false;
+  if (!tail.hasEnd) return tail.lastKey < end;
+  return tail.lastKey === -1 && PREFIX_TEST_START.test(text.slice(Math.max(0, start - 120), start)) && PREFIX_TEST_END.test(text.slice(end, end + 20));
 }
 
 /**
@@ -451,7 +459,7 @@ export function findTokenMatches(text) {
     let match = regex.exec(text);
     while (match !== null) {
       const end = match.index + match[0].length;
-      if (kind !== PRIVATE_KEY_KIND || !isBareKeyHeader(text, end, (tail ??= keyTailOf(text)))) {
+      if (kind !== PRIVATE_KEY_KIND || !isBareKeyHeader(text, match.index, end, (tail ??= keyTailOf(text)))) {
         matches.push({ kind, index: match.index, value: match[0] });
       }
       if (match[0].length === 0) regex.lastIndex += 1;
