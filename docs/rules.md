@@ -2590,8 +2590,9 @@ resource "aws_rds_cluster" "example" {
 ```
 
 Set `storage_encrypted = true`. Leaving out `storage_encrypted` means encryption
-is off by default in AWS, and this rule does not report that. Changing it on an
-existing instance creates the instance anew. An existing instance has to be
+is off, except on an Aurora cluster with `engine_mode = "serverless"`, and this
+rule does not report that. Changing it on an existing instance creates the
+instance anew. An existing instance has to be
 restored from an encrypted copy of its snapshot. The string `"false"` counts too,
 because Terraform reads it as `false`. Comments, strings and heredoc text are
 skipped. Only direct attributes of the resource are checked, and variables are
