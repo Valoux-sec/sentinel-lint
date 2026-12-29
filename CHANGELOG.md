@@ -14,6 +14,10 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Fixed
 
+- The log of the GitHub Action says that the findings, or the worst 20 of them, are listed in the summary of the run. Before, a red step showed only their number.
+- A mistyped command such as `sentinel-lint scna .` is named in the error. Before, the error only spoke of the path behind it.
+- The plugin example in the documentation works with `npx` and in the GitHub Action, where the package is not installed next to the plugin. A plugin that imports `sentinel-lint` and does not find it now gets an error that says what to do.
+- The commands that a report names start with `npx sentinel-lint` when the scan was started with npx. Before, they began with `sentinel-lint`, which is not found when it is not installed. The README says how to install it.
 - `actions/expression-dataflow` now describes `<<<` as input. It accepts more data readers, including `jaq`, `gojq` and registry logins with `--password-stdin`, and warns for an unknown program, a named script or fixed inline code on its own. It still reports text that a shell, an interpreter or a console it knows reads from a here-string as an error. The new messages change baseline fingerprints for affected findings. Review those entries when updating a baseline.
 - `repo/hardcoded-token` no longer reports code that only checks how a private key starts and ends, as Home Assistant does with `startswith` and `endswith`. A header that stands anywhere else in a file with an end line is still reported.
 - `repo/python-subprocess-shell-true` and `repo/python-verify-false` no longer read a function definition as a call when a backslash at the end of a line splits `def` from the name, and they read a call that is split that way.

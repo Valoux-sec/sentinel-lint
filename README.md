@@ -70,7 +70,7 @@ jobs:
   sentinel-lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: draarivpatel-ui/sentinel-lint@v0.19.0
         with:
           fail-on: high
@@ -212,6 +212,8 @@ or drive the read only MCP server in a repository you do not trust; see
 Every rule is documented with examples and fixes in [docs/rules.md](docs/rules.md).
 
 ## Commands
+
+Put `npx` in front of each command, or run `npm install --global sentinel-lint` once.
 
 ```bash
 sentinel-lint scan . --sarif --output sentinel.sarif   # GitHub code scanning
