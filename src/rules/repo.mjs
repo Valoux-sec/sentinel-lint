@@ -2348,6 +2348,43 @@ const pythonJwtDecodeVerifyFalse = defineRule({
   },
 });
 
+const jinjaAutoescapeFalseCalls = pythonCallFinder(
+  new Map([['jinja2', new Set(['Environment'])]]),
+  String.raw`autoescape\s*=\s*False\b(?=(?:\s|\\\r?\n)*(?:[,)]|$))`,
+  true,
+);
+
+const pythonJinjaAutoescapeFalse = defineRule({
+  id: 'repo/python-jinja-autoescape-false',
+  title: 'Jinja2 Environment created with autoescape disabled',
+  category: 'repo',
+  severity: 'warning',
+  cwe: 'CWE-79',
+  docsUrl: DOCS + 'repopython-jinja-autoescape-false',
+  rationale:
+    'A Jinja2 Environment with autoescape=False renders template variables without HTML escaping. In a web page, a value that a user controls can then run as a script. Templates for other text, such as code or mail without HTML, do not need it.',
+  fix: 'Pass autoescape=select_autoescape(["html", "xml"]) to the Environment, or set autoescape=True for HTML templates.',
+  appliesTo: ['**/*.py'],
+  check(ctx) {
+    if (!hasWords(ctx.text, 'jinja2', 'autoescape', 'False')) return [];
+    const findings = [];
+    for (const { index } of jinjaAutoescapeFalseCalls(maskPythonSource(ctx.text))) {
+      if (findings.length >= MAX_TOKENS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
+        break;
+      }
+      const { line, column } = positionAt(ctx.text, index);
+      findings.push({
+        line,
+        column,
+        message:
+          'Jinja2 Environment is created with autoescape=False, so template variables are not HTML escaped. Use autoescape=select_autoescape(...) for HTML templates.',
+      });
+    }
+    return findings;
+  },
+});
+
 export const repoRules = Object.freeze([
   hardcodedToken,
   dangerousEval,
@@ -2367,4 +2404,5 @@ export const repoRules = Object.freeze([
   pythonHashlibWeakHash,
   pythonVerifyFalse,
   pythonJwtDecodeVerifyFalse,
+  pythonJinjaAutoescapeFalse,
 ]);
