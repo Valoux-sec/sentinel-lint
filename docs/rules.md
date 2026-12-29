@@ -573,6 +573,41 @@ jobs:
 Use a trusted registry's full SHA-256 digest for both references and update pins
 through a reviewed dependency update.
 
+## actions/unpinned-docker-action
+
+This workflow runs a Docker image as an action without pinning it to a SHA-256
+digest. A tag can move to different code without a workflow change. Pin the image
+to `repository@sha256:` followed by 64 hexadecimal characters.
+
+- Severity: warning
+- CWE: CWE-829
+- OWASP: A08:2021-Software and Data Integrity Failures
+- Files: workflow files and composite action metadata
+
+GitHub's guide to [using pre-written building blocks](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/find-and-customize-actions)
+section "Referencing a container on Docker Hub" describes the
+`docker://{image}:{tag}` syntax and strongly recommends verifying the image's
+integrity before use. [Docker image digests](https://docs.docker.com/dhi/core-concepts/digests/)
+are immutable, unlike tags, which can be reused or changed.
+
+```yaml
+# finding
+- uses: docker://alpine:3.8
+
+# safe
+- uses: docker://alpine:3.20@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+```
+
+Every `uses:` value beginning with `docker://` needs a full SHA-256 digest,
+including images with full version tags. Missing, partial, malformed and
+wrong-algorithm digests are reported. A tag may precede the digest, and registry
+ports and quoted references are supported. An image or digest that is one whole
+GitHub expression is not reported because it can hold a pinned image.
+
+Comments, scripts, arbitrary `image` inputs and `uses:` values in ordinary YAML
+files outside the workflow and action metadata globs stay clean. Shared aliases
+produce one finding per reference. Findings are capped at 100 per file.
+
 ## actions/write-all-permissions
 
 - Severity: error
