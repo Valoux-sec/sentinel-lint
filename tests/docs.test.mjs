@@ -67,14 +67,8 @@ test('continuous integration runs the test suite without external services', asy
   assert.equal(workflow.includes('secrets.'), false);
 });
 
-test('GOOD_FIRST_ISSUES.md contains twenty self contained specifications', async () => {
+test('GOOD_FIRST_ISSUES.md links to the open issues instead of naming rules', async () => {
   const text = await read('GOOD_FIRST_ISSUES.md');
-  const numbers = [...text.matchAll(/^### (\d+)\. /gm)].map((match) => Number(match[1]));
-  assert.deepEqual(numbers, Array.from({ length: 20 }, (_, index) => index + 1));
-  const sections = text.split(/^### \d+\. /m).slice(1);
-  assert.equal(sections.length, 20);
-  for (const [index, section] of sections.entries()) {
-    assert.match(section, /Acceptance criteria/, `issue ${index + 1} has no acceptance criteria`);
-    assert.match(section, /Files/, `issue ${index + 1} does not name the files to touch`);
-  }
+  assert.match(text, /\/issues\?q=[^)]*good%20first%20issue/);
+  assert.doesNotMatch(text, /Rule id/);
 });

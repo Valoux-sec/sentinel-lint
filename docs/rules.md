@@ -3300,5 +3300,5 @@ file.
 ## Adding a rule
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for the contract and
-[GOOD_FIRST_ISSUES.md](../GOOD_FIRST_ISSUES.md) for ready to claim
-specifications.
+[GOOD_FIRST_ISSUES.md](../GOOD_FIRST_ISSUES.md) for the issues that nobody has
+yet.
