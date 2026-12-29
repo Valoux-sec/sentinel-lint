@@ -6,6 +6,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Added
 
+- Added `terraform/memorydb-tls-disabled` (CWE-319), which reports an `aws_memorydb_cluster` with `tls_enabled = false`. Contributed by [@sam2900](https://github.com/sam2900) in [#304](https://github.com/draarivpatel-ui/sentinel-lint/pull/304).
 - Added `terraform/elasticache-at-rest-encryption-disabled` (CWE-311), which reports an `aws_elasticache_replication_group` with `at_rest_encryption_enabled = false`. Contributed by [@Valoux-sec](https://github.com/Valoux-sec) in [#291](https://github.com/draarivpatel-ui/sentinel-lint/pull/291).
 - Added `repo/python-insecure-yaml-load` (CWE-502), which reports `yaml.load()` and `yaml.load_all()` without a loader or with `Loader`, `CLoader`, `UnsafeLoader` or `CUnsafeLoader`, also under another name, and `yaml.unsafe_load()` and `yaml.unsafe_load_all()`. Thanks to @avantikaab1507.
 
