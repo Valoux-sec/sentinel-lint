@@ -581,8 +581,8 @@ export interface CliIo {
   cwd?: string;
   /** Only the pin command reads it: GITHUB_API_URL, GITHUB_TOKEN and GH_TOKEN. */
   env?: Record<string, string | undefined>;
-  /** Only the pin command calls it. */
-  fetch?: (url: string, init?: any) => Promise<any>;
+  /** Only the pin command calls it, like the global `fetch`, with a `URL` object. */
+  fetch?: (url: any, init?: any) => Promise<any>;
 }
 
 export interface CliOptions {
