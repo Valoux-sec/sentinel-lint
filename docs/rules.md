@@ -3795,6 +3795,52 @@ The rule checks only direct assignments on MemoryDB cluster resources. It
 skips variables, comments, string contents and heredocs. Findings are capped
 at 100 per file.
 
+## terraform/lb-listener-http
+
+Severity: `warning` | CWE: CWE-319 | Applies to: `**/*.tf`
+
+Flags an `aws_lb_listener` resource that sets `protocol = "HTTP"` unless its
+`default_action` contains a `redirect` block with `protocol = "HTTPS"`. An HTTP
+listener accepts cleartext traffic, exposing credentials and data in transit.
+
+File `main.tf`:
+
+```hcl
+# finding
+resource "aws_lb_listener" "public" {
+  load_balancer_arn = aws_lb.example.arn
+  port              = 80
+  protocol          = "HTTP"
+}
+
+# safe (redirect to HTTPS)
+resource "aws_lb_listener" "redirect" {
+  port     = 80
+  protocol = "HTTP"
+  default_action {
+    type = "redirect"
+    redirect {
+      port        = "443"
+      protocol    = "HTTPS"
+      status_code = "HTTP_301"
+    }
+  }
+}
+
+# safe
+resource "aws_lb_listener" "secure" {
+  protocol = "HTTPS"
+}
+```
+
+Set `protocol = "HTTPS"` on the listener, or configure a `default_action`
+`redirect` block with `protocol = "HTTPS"`.
+
+The rule checks only explicit `"HTTP"` assignments on `aws_lb_listener`
+resources. It skips missing settings, variables, comments, string contents,
+heredocs, and other resource types such as `aws_lb_target_group`. Findings are
+capped at 100 per file.
+
 ## Adding a rule
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for the contract and

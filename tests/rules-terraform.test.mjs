@@ -1935,3 +1935,98 @@ test('imds: finding cap at 100 per file', async (t) => {
   const findings = byRule(result, IMDS_RULE);
   assert.equal(findings.length, 100);
 });
+
+const LB_HTTP_RULE = 'terraform/lb-listener-http';
+
+test('lb-listener-http: reports explicit HTTP protocol at assignment', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_lb_listener" "public" {
+  load_balancer_arn = aws_lb.example.arn
+  port              = 80
+  protocol          = "HTTP"
+}`,
+  });
+  const findings = byRule(result, LB_HTTP_RULE);
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].line, 4);
+  assert.equal(findings[0].severity, 'warning');
+  assert.equal(findings[0].cwe, 'CWE-319');
+});
+
+test('lb-listener-http: reports HTTP listener whose redirect lacks protocol', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_lb_listener" "redirect_incomplete" {
+  port     = 80
+  protocol = "HTTP"
+  default_action {
+    type = "redirect"
+    redirect {
+      port        = "443"
+      status_code = "HTTP_301"
+    }
+  }
+}`,
+  });
+  assert.equal(byRule(result, LB_HTTP_RULE).length, 1);
+});
+
+test('lb-listener-http: quiet on HTTPS redirect while still reporting sibling HTTP listener', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_lb_listener" "redirect" {
+  port     = 80
+  protocol = "HTTP"
+  default_action {
+    type = "redirect"
+    redirect {
+      port        = "443"
+      protocol    = "HTTPS"
+      status_code = "HTTP_301"
+    }
+  }
+}
+
+resource "aws_lb_listener" "plain" {
+  port     = 8080
+  protocol = "HTTP"
+}`,
+  });
+  const findings = byRule(result, LB_HTTP_RULE);
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].line, 16);
+});
+
+test('lb-listener-http: quiet on HTTPS, TLS, TCP, variable, comment, string, heredoc, other resource, non-.tf', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_lb_listener" "secure" {
+  protocol = "HTTPS"
+}
+
+resource "aws_lb_listener" "tls" {
+  protocol = "TLS"
+}
+
+resource "aws_lb_listener" "passthrough" {
+  protocol = "TCP"
+}
+
+resource "aws_lb_listener" "variable" {
+  protocol = var.listener_protocol
+}
+
+resource "aws_lb_listener" "comment_and_string" {
+  # protocol = "HTTP"
+  description = "protocol = \\"HTTP\\""
+  notes = <<-EOT
+    protocol = "HTTP"
+  EOT
+}
+
+resource "aws_lb_target_group" "internal" {
+  protocol = "HTTP"
+}`,
+    'main.txt': `resource "aws_lb_listener" "public" {
+  protocol = "HTTP"
+}`,
+  });
+  assert.equal(byRule(result, LB_HTTP_RULE).length, 0);
+});

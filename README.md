@@ -209,6 +209,7 @@ or drive the read only MCP server in a repository you do not trust; see
 | [`terraform/imds-v1-allowed`](docs/rules.md#terraformimds-v1-allowed) | error | EC2 instance, launch template, launch configuration or spot request allows IMDSv1 |
 | [`terraform/elasticache-at-rest-encryption-disabled`](docs/rules.md#terraformelasticache-at-rest-encryption-disabled) | warning | ElastiCache replication group explicitly disables at-rest encryption |
 | [`terraform/memorydb-tls-disabled`](docs/rules.md#terraformmemorydb-tls-disabled) | warning | MemoryDB cluster explicitly disables TLS |
+| [`terraform/lb-listener-http`](docs/rules.md#terraformlb-listener-http) | warning | Load balancer listener uses cleartext HTTP without an HTTPS redirect |
 
 </details>
 
