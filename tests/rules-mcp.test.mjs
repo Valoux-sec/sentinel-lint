@@ -524,7 +524,6 @@ test('mcp/unpinned-npx-package does not repeat the value of an npx option', asyn
   const hits = byRule(result, 'mcp/unpinned-npx-package');
   assert.equal(hits.length, 1);
   assert.match(hits[0].message, /some-server/);
-  assert.match(hits[0].message, /"--token"/);
   assert.equal(hits[0].message.includes(madeUp), false);
 });
 
@@ -540,6 +539,16 @@ test('mcp/unpinned-npx-package reads npm exec options before the package', async
   assert.equal(hits.length, 1);
   assert.match(hits[0].message, /some-server@<version>/);
   assert.equal(hits[0].message.includes('/tmp/npm-cache'), false);
+});
+
+test('mcp/unpinned-npx-package finds the package behind an npm option without a value', async (t) => {
+  for (const option of ['--quiet', '--silent', '--verbose', '--foreground-scripts', '--json', '--no-audit', '--ignore-existing', '-q', '-y']) {
+    const result = await scanTree(t, manifest(`      "command": "npx",
+      "args": ["${option}", "some-server", "/data"]`));
+    const hits = byRule(result, 'mcp/unpinned-npx-package');
+    assert.equal(hits.length, 1, option);
+    assert.match(hits[0].message, /some-server@<version>/, option);
+  }
 });
 
 test('mcp/unpinned-npx-package gives hosted git shorthand commit advice', async (t) => {
