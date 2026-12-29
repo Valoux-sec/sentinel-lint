@@ -210,7 +210,7 @@ it unsafely in the shell script, turning data back into code. Use the variable
 only as a double-quoted data argument, never as a command or inside eval,
 source, or shell -c.
 
-- Severity: error, or warning for [inputs that only the project sets](#who-can-write-an-input)
+- Severity: error, or warning for [inputs that only the project sets](#who-can-write-an-input) or a here-string passed to an unknown program or a named script
 - CWE: CWE-94
 - Files: workflow files and composite action metadata
 
@@ -256,15 +256,32 @@ is accepted for `python3` and `deno`, and `awk` takes the value with
 A program behind `sudo` or `env` is followed too, but not one that another tool
 starts, such as `uv run python -c`.
 
-The input of a command counts as well. A here-string such as `<<< "$NAME"` and
-text in a pipe are followed into shells, interpreters such as `python3`, `read`,
-loops, functions, files and the script of `bash -c`. A here-string is accepted
-only where it is certain to be data: for `read` and `mapfile`, whose variables are
-followed, and for programs such as `jq`, `grep` or `git commit -F -` when their
-output goes to the log, to `$GITHUB_OUTPUT`, to the job summary, into a variable
-or into a comparison in `[[ ]]`. Every other here-string is reported. Behind a
-plain pipe, as in `echo "$NAME" | tool`, a program that sentinel-lint does not
-know is not reported.
+A here-string such as `<<< "$NAME"` supplies text to a command. Bash 4.4 and
+later and zsh also keep `<<< $NAME` in one piece. Quote the value to preserve
+spaces in older Bash. Support in `sh` depends on the shell. Dash rejects this
+syntax.
+
+The rule follows here-strings and pipes into shells, interpreters, `read`,
+loops, functions, files and the script of `bash -c`. A bare `python3`, `node` or
+`bash` runs its standard input as code. Quoting the here-string cannot prevent
+that. `parallel` can build commands from the input and `xargs` builds command
+arguments from it.
+
+The rule accepts data read by `read` and `mapfile` and follows the variables
+they set. It also accepts programs such as `jq`, `jaq`, `gojq`, `grep` and
+`git commit -F -` when their output goes to the log, to `$GITHUB_OUTPUT`, to
+the job summary, into a variable or into a comparison in `[[ ]]`. This includes
+`docker login`, `podman login` and `helm registry login` with `--password-stdin`.
+
+A here-string passed to an unknown program, to a named script such as
+`node check.js` or to fixed inline code such as `python3 -c 'print(input())'`
+gets a warning to check how it uses the text. The rule does not read the script.
+It keeps the error when it sees a way to run text in the inline code. Shells,
+consoles and commands that start one, such as `python3 manage.py shell` or
+`uv run python -`, keep the error. A use that runs the text takes precedence.
+Other here-strings are still reported when the rule cannot follow the output,
+for example into a file. An unknown program behind a plain pipe, as in
+`echo "$NAME" | tool`, is not reported.
 
 Within the same script, the rule tracks text that echo or printf writes to a
 file, the expansions of an unquoted here-document such as `cat > file <<EOF`,
