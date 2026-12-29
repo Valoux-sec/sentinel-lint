@@ -31,7 +31,7 @@ Dockerfiles, Compose files, Kubernetes manifests, Helm charts and Terraform. It
 also finds committed credentials, such as cloud keys and database passwords. It
 tells you what is wrong, where it is and how to fix it.
 
-It ships **93 security rules**, scans offline and has no runtime dependencies.
+It ships **94 security rules**, scans offline and has no runtime dependencies.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/.github/assets/demo.png" width="820" alt="sentinel-lint scanning the bundled vulnerable example and reporting one critical, two error and one warning finding">
@@ -94,7 +94,7 @@ or drive the read only MCP server in a repository you do not trust; see
 | ---- | ----- | -------- |
 | GitHub Actions | 10 | Script injection, unpinned actions, `write-all` tokens, fork code in `pull_request_target`, self-hosted runners on PRs |
 | AI agent instructions | 5 | Hidden Unicode, remote shell installers, instructions that leak keys |
-| Containers | 13 | Root users, privileged mode, host PID/IPC, dangerous `cap_add` capabilities, mounted Docker sockets, secrets in image layers, `curl` piped to a shell |
+| Containers | 14 | Root users, privileged mode, host PID/IPC, dangerous `cap_add` capabilities, mounted Docker sockets, secrets in image layers, `curl` piped to a shell |
 | Kubernetes | 14 | Privileged containers, root users, privilege escalation, unmasked `/proc`, dangerous capabilities, seccomp turned off, host namespaces and `hostPath` volumes in manifests and Helm charts |
 | CircleCI | 1 | Orbs on `volatile`, major-only or missing versions |
 | GitLab CI | 1 | Job images with no tag or on `latest` |
@@ -105,7 +105,7 @@ or drive the read only MCP server in a repository you do not trust; see
 | Attack chains | 1 | Weak CI combined with risky agent or MCP settings in one repository |
 
 <details>
-<summary><b>See all 93 rules</b></summary>
+<summary><b>See all 94 rules</b></summary>
 
 | Rule | Severity | Catches |
 | ---- | -------- | ------- |
@@ -137,6 +137,7 @@ or drive the read only MCP server in a repository you do not trust; see
 | [`container/compose-pid-ipc-host`](docs/rules.md#containercompose-pid-ipc-host) | error | Compose service sets `pid: host` or `ipc: host` |
 | [`container/compose-apparmor-unconfined`](docs/rules.md#containercompose-apparmor-unconfined) | error | Compose service disables AppArmor confinement via `security_opt` |
 | [`container/compose-user-root`](docs/rules.md#containercompose-user-root) | error | Compose service explicitly sets `user` to root or uid `0` |
+| [`container/compose-mutable-image`](docs/rules.md#containercompose-mutable-image) | warning | Compose service image without a tag or on `latest` or a floating channel tag |
 | [`k8s/privileged-container`](docs/rules.md#k8sprivileged-container) | critical | Kubernetes container sets `privileged: true` or passes `--privileged` |
 | [`k8s/host-network-enabled`](docs/rules.md#k8shost-network-enabled) | error | Kubernetes pod spec sets `hostNetwork`, `hostPID` or `hostIPC` to `true` |
 | [`k8s/share-process-namespace`](docs/rules.md#k8sshare-process-namespace) | warning | Kubernetes pod spec shares its process namespace across containers |

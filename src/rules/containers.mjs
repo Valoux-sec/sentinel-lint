@@ -1133,6 +1133,45 @@ const composeUserRoot = defineRule({
   },
 });
 
+const composeMutableImage = defineRule({
+  id: 'container/compose-mutable-image',
+  title: 'Compose service image has no tag or uses a floating tag',
+  category: 'container',
+  severity: 'warning',
+  cwe: 'CWE-1357',
+  owasp: [OWASP_INTEGRITY],
+  docsUrl: DOCS + 'containercompose-mutable-image',
+  rationale:
+    'A Compose service image without a tag, on latest, or on a floating channel tag can change when the publisher pushes a new build. A later pull or deployment can then run unreviewed code without any change to the repository.',
+  fix: 'Pin every pulled Compose image to a full version tag such as node:20.11.1-bookworm-slim or, better, an immutable @sha256 digest, and update it through reviewed changes.',
+  match: isComposeFile,
+  check(ctx) {
+    const yaml = readYamlFile(ctx);
+    const services = composeServices(yaml);
+    const resolveImage = createServiceKeyResolver('image');
+    const resolveBuild = createServiceKeyResolver('build');
+    const found = new Map();
+    for (const service of services) {
+      // Compose builds and tags this image locally instead of pulling the tag.
+      if (resolveBuild(service).length > 0) continue;
+      for (const entry of resolveImage(service)) {
+        if (found.has(entry)) continue;
+        const reference = composeValue(entry.value);
+        const reason = mutableBaseImageReason(reference, new Set());
+        if (reason === null) continue;
+        const shown = reference.length > MAX_IMAGE_REF_LENGTH ? `${reference.slice(0, MAX_IMAGE_REF_LENGTH)}...` : reference;
+        found.set(entry, `Compose service image "${shown}" ${reason}. Pin a full version tag or an @sha256 digest.`);
+      }
+    }
+    const entries = [...found].sort(([a], [b]) => a.key.start - b.key.start);
+    if (entries.length > MAX_MUTABLE_BASE_FINDINGS) {
+      reportFindingLimit(ctx, MAX_MUTABLE_BASE_FINDINGS);
+      entries.length = MAX_MUTABLE_BASE_FINDINGS;
+    }
+    return entries.map(([entry, message]) => ({ ...yaml.position(entry.key.start), message }));
+  },
+});
+
 export const containerRules = Object.freeze([
   missingNonRootUser,
   explicitRootUser,
@@ -1146,4 +1185,5 @@ export const containerRules = Object.freeze([
   composePidIpcHost,
   composeApparmorUnconfined,
   composeUserRoot,
+  composeMutableImage,
 ]);

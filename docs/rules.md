@@ -938,6 +938,54 @@ earlier `AS <alias>` stages and values containing build variables such as
 Leading `FROM` flags such as `--platform=` are ignored when reading the image
 reference, and findings are capped at 100 per file.
 
+## container/compose-mutable-image
+
+This Compose service pulls an image with no tag or with a floating tag. A later
+pull can run different code without any change to the repository. Pin a full
+version tag or, better, an immutable digest.
+
+- Severity: warning
+- CWE: CWE-1357
+- OWASP: A08:2021-Software and Data Integrity Failures
+- Files: Compose YAML files
+
+The [Compose service reference](https://docs.docker.com/reference/compose-file/services/)
+describes services as containers backed by a Docker image. [Docker Hub tag
+mutability](https://docs.docker.com/docker-hub/repos/manage/hub-images/immutable-tags/)
+says tags are mutable by default and can be changed to reference a different
+image. [Docker image digests](https://docs.docker.com/dhi/core-concepts/digests/)
+are immutable and ensure the same image is pulled every time.
+
+```yaml
+# finding
+services:
+  web:
+    image: nginx:latest
+  worker:
+    image: example/worker
+
+# safe
+services:
+  web:
+    image: nginx:1.27.4
+  worker:
+    image: example/worker@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+```
+
+Untagged images, `latest` in any case, and the floating channel tags `stable`,
+`edge`, `nightly` and `canary` are reported. Full version tags and dated snapshot
+tags are accepted as reviewed version pins, although a digest is stronger because
+tags remain mutable unless the registry makes them immutable. A tag pinned by a
+valid digest is accepted.
+
+A service with `build:` is not reported because Compose builds and tags that image
+locally. Variables without a default are not resolved. A default such as
+`${TAG:-latest}` is read, so it is reported when it resolves to a floating tag.
+Comments, unused extension blocks, nested keys such as a label named `image`, and
+ordinary YAML files whose names do not contain `compose` stay clean. Aliases and
+`<<` merge keys are followed, a service's own `image` or `build` overrides a merged
+one, and shared anchors produce one finding. Findings are capped at 100 per file.
+
 ## container/remote-add
 
 Use COPY for local files. For a remote artifact, download a pinned version and
