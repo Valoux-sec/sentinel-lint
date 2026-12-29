@@ -210,7 +210,7 @@ it unsafely in the shell script, turning data back into code. Use the variable
 only as a double-quoted data argument, never as a command or inside eval,
 source, or shell -c.
 
-- Severity: error, or warning for [inputs that only the project sets](#who-can-write-an-input)
+- Severity: error, or warning for [inputs that only the project sets](#who-can-write-an-input) or a here-string passed to an unknown program or a named script
 - CWE: CWE-94
 - Files: workflow files and composite action metadata
 
@@ -256,15 +256,32 @@ is accepted for `python3` and `deno`, and `awk` takes the value with
 A program behind `sudo` or `env` is followed too, but not one that another tool
 starts, such as `uv run python -c`.
 
-The input of a command counts as well. A here-string such as `<<< "$NAME"` and
-text in a pipe are followed into shells, interpreters such as `python3`, `read`,
-loops, functions, files and the script of `bash -c`. A here-string is accepted
-only where it is certain to be data: for `read` and `mapfile`, whose variables are
-followed, and for programs such as `jq`, `grep` or `git commit -F -` when their
-output goes to the log, to `$GITHUB_OUTPUT`, to the job summary, into a variable
-or into a comparison in `[[ ]]`. Every other here-string is reported. Behind a
-plain pipe, as in `echo "$NAME" | tool`, a program that sentinel-lint does not
-know is not reported.
+A here-string such as `<<< "$NAME"` supplies text to a command. Bash 4.4 and
+later and zsh also keep `<<< $NAME` in one piece. Quote the value to preserve
+spaces in older Bash. Support in `sh` depends on the shell. Dash rejects this
+syntax.
+
+The rule follows here-strings and pipes into shells, interpreters, `read`,
+loops, functions, files and the script of `bash -c`. A bare `python3`, `node` or
+`bash` runs its standard input as code. Quoting the here-string cannot prevent
+that. `parallel` can build commands from the input and `xargs` builds command
+arguments from it.
+
+The rule accepts data read by `read` and `mapfile` and follows the variables
+they set. It also accepts programs such as `jq`, `jaq`, `gojq`, `grep` and
+`git commit -F -` when their output goes to the log, to `$GITHUB_OUTPUT`, to
+the job summary, into a variable or into a comparison in `[[ ]]`. This includes
+`docker login`, `podman login` and `helm registry login` with `--password-stdin`.
+
+A here-string passed to an unknown program, to a named script such as
+`node check.js` or to fixed inline code such as `python3 -c 'print(input())'`
+gets a warning to check how it uses the text. The rule does not read the script.
+It keeps the error when it sees a way to run text in the inline code. Shells,
+consoles and commands that start one, such as `python3 manage.py shell` or
+`uv run python -`, keep the error. A use that runs the text takes precedence.
+Other here-strings are still reported when the rule cannot follow the output,
+for example into a file. An unknown program behind a plain pipe, as in
+`echo "$NAME" | tool`, is not reported.
 
 Within the same script, the rule tracks text that echo or printf writes to a
 file, the expansions of an unquoted here-document such as `cat > file <<EOF`,
@@ -455,7 +472,7 @@ has `^` and `$` around all of it and only lets such letters, digits and signs th
 branch leaves with `exit` or, in a function, `return`. `grep -E '^...$'` is no such test, because one
 good line is enough for it.
 
-Not followed: values in `$GITHUB_ENV`, artifacts and caches, outputs of actions and
+Not followed for outputs: artifacts and caches, outputs of actions and
 reusable workflows, `core.setOutput`, the old `::set-output`, writes from PowerShell,
 cmd, Python and other languages and from text run by `eval`, `bash -c` or `trap`, keys that are
 not known, and `BASH_REMATCH`. The
@@ -464,16 +481,54 @@ output of a program that is not known to print its text, such as
 outputs have more than 50,000 characters in one file, the rest is not followed and
 the scan says so.
 
+### Values that pass through GITHUB_ENV
+
+An untrusted value that a step writes to `$GITHUB_ENV` is followed into later
+steps of the same job or composite action. The step that writes it does not see
+the new value, a step `env:` overrides it for that step, and another job does
+not see it. A shell use such as `eval "$NAME"`, an unquoted `$NAME` and a
+`${{ env.NAME }}` in `run:` are reported when the variable can hold untrusted
+text. The interpolation finding is reported even inside quotes because the
+expression is expanded before the shell reads them.
+
+The POSIX reader uses the same file model as for outputs: `KEY=VALUE`,
+`KEY<<END`, redirections, pipes, blocks, functions, copies, conditional writes
+and truncation. A later fixed write clears an earlier value only when it stands
+plainly in the script. One in an `if`, a loop, a `try` or a PowerShell function,
+behind a step `if:` other than `always()`, `success()` or `!cancelled()`, or after
+an explicit `exit`, `return` or `throw` does not, also when every branch writes a
+fixed value. Write the fixed value once behind the branches, or give it a name of
+its own. `continue-on-error` decides
+whether the job continues after the step, not whether the write ran. Whether
+an ordinary command fails is not modeled, so a fixed write after such a
+command is treated as running. PowerShell redirections and simple writes
+through `Out-File`, `Add-Content` or `Set-Content` are read as well, including
+pipeline input, positional arguments, `-Path` and `-LiteralPath`, shortened
+options and the `ac` alias. A path that is not the env file is not read. Only
+variables whose key is known are followed into later uses. Multiline text
+that can add other entries is reported once at the write by
+`actions/env-file-injection`; it does not make every later variable use a
+dataflow finding.
+
+Entries named for the runner's default variables, every `RUNNER_*` name and
+`NODE_OPTIONS` are not followed, because those values do not survive as
+written. A custom name such as `GITHUB_BRANCH_NAME` is followed.
+
+Not followed here: writes from cmd, Python and other languages, writes inside
+text run by `eval`, `bash -c` or `trap`, keys that are not known, artifacts and
+caches, and exact control flow. A conditional write is treated as able to have
+happened, and a conditional fixed write is never trusted as the only overwrite.
+
 The rule is deterministic. It does not model job or workflow env propagation,
-matrix, artifact or cache handoff, the full shell grammar or control flow, or
+matrix, artifact or cache handoff beyond the env file values above, the full shell grammar or control flow, or
 cross-step file dataflow. Direct
 untrusted `${{ ... }}` interpolation in `run:` remains owned by
 `actions/script-injection` and is not double-counted here. If a here-document
 ending is shell dependent, the scan is marked incomplete instead of choosing one
 reading silently.
 
-Related evidence identifies the env assignment, the writes to `GITHUB_OUTPUT` and job
-`outputs:` on the way, the first copy assignment when one is present, and up to four
+Related evidence identifies the env assignment, the writes to `GITHUB_OUTPUT` or
+`GITHUB_ENV` and job `outputs:` on the way, the first copy assignment when one is present, and up to four
 unsafe shell uses. Additional uses are omitted by the evidence cap and counted in the
 finding message.
 
@@ -679,7 +734,9 @@ finding still matters because those defaults can change without a code review.
 Flags attacker controlled GitHub expressions written to `GITHUB_ENV` or
 `GITHUB_PATH`. Those files are runner command files, not ordinary output. A
 pull request title, issue body, branch name or dispatch input written there can
-poison later steps or alter executable resolution.
+poison later steps or alter executable resolution. The rule also reports one
+write in which such text reaches `GITHUB_ENV` through a shell or PowerShell
+variable and can contain line breaks.
 
 ```yaml
 # finding
@@ -696,6 +753,16 @@ write to `GITHUB_ENV` does not become dangerous merely because a later command
 prints untrusted text to stdout. `${{ github.env }}`, `$env:GITHUB_ENV`,
 `%GITHUB_ENV%` and a `{ ... } >> file` group count as the file. Continuation lines, heredocs, CRLF input and
 multiline GitHub expressions are followed.
+
+In a simple `KEY=VALUE` write, line breaks in attacker controlled text can add
+any other variable. The rule reports that write once, at the value in the
+writing script. A `KEY<<END` block is reported when `END` is fixed text, since
+the same line in the value can end the block. Use a random delimiter or remove
+the line breaks before writing. The write is quiet when the value is one line
+by nature, when something such as `tr -d '\n'` surely removes the line breaks,
+and when the delimiter is random or not known. A write whose untrusted
+expression stands in the command directly already has the finding above and is
+not reported twice.
 
 An expression that can only be fixed text, true or false, such as
 `${{ inputs.beta && 'beta' || 'latest' }}`, is not reported. A matrix key can
