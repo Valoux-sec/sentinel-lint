@@ -3723,32 +3723,44 @@ file.
 
 Severity: `warning` | CWE: CWE-311 | Applies to: `**/*.tf`
 
-Flags an `aws_elasticache_replication_group` resource that explicitly sets
-`at_rest_encryption_enabled = false`. Cached data and backups are then stored
-unencrypted on disk, which can expose sensitive data if the storage or a backup
-is accessed without authorization.
+Flags an `aws_elasticache_replication_group` resource that sets
+`at_rest_encryption_enabled = false`, or that sets `engine = "redis"` and leaves
+`at_rest_encryption_enabled` out. For `redis` the AWS provider uses `false` when
+the setting is left out, so cached data and backups are stored unencrypted on
+disk. That can expose sensitive data if the storage or a backup is accessed
+without authorization. For `valkey` the default is `true`. A finding for a
+written `false` stands at the setting, and a finding for a left out setting
+stands at the resource line.
+
+File `main.tf`:
 
 ```hcl
 # finding
 resource "aws_elasticache_replication_group" "cache" {
-  replication_group_id       = "cache"
-  at_rest_encryption_enabled = false
+  replication_group_id = "cache"
+  description          = "cache"
+  engine               = "redis"
 }
 
-# clean
+# safe
 resource "aws_elasticache_replication_group" "cache" {
   replication_group_id       = "cache"
+  description                = "cache"
+  engine                     = "redis"
   at_rest_encryption_enabled = true
 }
 ```
 
-Set `at_rest_encryption_enabled = true`. The default of a left out setting
-depends on the engine: the AWS provider uses `false` for `redis` and `true` for
-`valkey`. This rule only reads a written `false`, and it does not report a left
-out setting. The string `"false"` counts too, because Terraform reads it as
-`false`. Comments, strings and heredoc text are skipped. Other resource types,
-`data` and `module` blocks do not match. Variables and expressions are not
-resolved. Findings are capped at 100 per file.
+Set `at_rest_encryption_enabled = true`. The string `"false"` counts as
+`false`, because Terraform reads it that way. The rule reports nothing when
+`engine` is left out, is a variable or another expression, or is not the plain
+written string `"redis"`. It also reports nothing when
+`at_rest_encryption_enabled` is there with a value it cannot read, such as a
+variable, or when `global_replication_group_id` is set, because the global
+replication group decides then. Comments, strings and heredoc text are skipped.
+Other resource types, such as `aws_elasticache_cluster`, `data` and `module`
+blocks do not match. Variables and expressions are not resolved. Findings are
+capped at 100 per file.
 
 ## terraform/memorydb-tls-disabled
 
