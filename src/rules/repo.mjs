@@ -1478,94 +1478,98 @@ const verifyFalseCalls = pythonCallFinder(
   String.raw`verify\s*=\s*False\b(?=(?:\s|\\\r?\n)*(?:[,)]|$))`,
   true,
 );
+
 /**
  * Find Python YAML loading calls that do not use a safe loader.
  * Comments, strings and docstrings are masked before analysing arguments.
  */
-function pythonInsecureYamlCalls(text) {
+function pythonInsecureYamlCalls(text, onLimit = () => {}) {
   const masked = maskPythonSource(text);
   const findings = [];
-  const callPattern =
-    /(?<![\w.])yaml\s*\.\s*(unsafe_load|load)\s*\(/g;
 
-  let match = callPattern.exec(masked);
+  // Do not trust yaml after it has been rebound.
+  const reassignsYaml =
+    /(?:^|[;\n])\s*(?:global\s+|nonlocal\s+)?yaml\s*(?::\s*[^=\n]+)?(?:=(?!=)|:=|\+=|-=|\*=|\/=|\/\/=|%=|&=|\|=|\^=|>>=|<<=)/m.test(masked);
 
-  while (match !== null) {
-    const callIndex = match.index;
+  if (reassignsYaml) return findings;
 
-    // unsafe_load is unsafe regardless of the supplied arguments.
-    if (match[1] === 'unsafe_load') {
-      findings.push(callIndex);
-      match = callPattern.exec(masked);
+  let scanned = 0;
+
+  for (const start of importedCalls(masked, 'yaml', ['load', 'unsafe_load'])) {
+    if (scanned > MAX_ARGUMENT_CHARACTERS) {
+      onLimit();
+      break;
+    }
+
+    const openParen = masked.indexOf('(', start);
+    if (openParen === -1) continue;
+
+    const calledUnsafeLoad = /unsafe_load\s*$/.test(
+      masked.slice(start, openParen),
+    );
+
+    // unsafe_load is unsafe regardless of its arguments.
+    if (calledUnsafeLoad) {
+      findings.push(start);
       continue;
     }
 
-    const openIndex = match.index + match[0].lastIndexOf('(');
-    const args = [];
-    const delimiters = ['('];
-    let argumentStart = openIndex + 1;
-    let index = argumentStart;
-    let closed = false;
+    let read = -1;
+    const args = readCallArgument(masked, openParen, (length) => {
+      read = length;
+      scanned += length;
+    });
 
-    while (index < masked.length) {
-      const char = masked[index];
-
-      if (char === '(' || char === '[' || char === '{') {
-        delimiters.push(char);
-      } else if (char === ')' || char === ']' || char === '}') {
-        const expected = {
-          ')': '(',
-          ']': '[',
-          '}': '{',
-        }[char];
-
-        if (delimiters.at(-1) !== expected) break;
-
-        delimiters.pop();
-
-        if (delimiters.length === 0) {
-          args.push(masked.slice(argumentStart, index));
-          closed = true;
-          break;
-        }
-      } else if (char === ',' && delimiters.length === 1) {
-        args.push(masked.slice(argumentStart, index));
-        argumentStart = index + 1;
-      }
-
-      index += 1;
-    }
+    const closed =
+      read === args.length &&
+      masked[openParen + 1 + args.length] === ')';
 
     if (!closed) {
-      findings.push(callIndex);
-      match = callPattern.exec(masked);
+      findings.push(start);
       continue;
     }
 
-    const loaderArgument = args.find((argument) =>
-      /^\s*Loader\s*=/.test(argument),
+    const parts = maskedArguments(args);
+
+    // **kwargs may contain a loader supplied indirectly.
+    if (parts.some(({ part }) => /^\s*\*\*/.test(part))) continue;
+
+    const loaderArgument = parts.find(({ part }) =>
+      /^\s*Loader\s*=/.test(part),
     );
 
     const positionalLoader =
-      args[1] && !/^\s*\w+\s*=/.test(args[1])
-        ? args[1]
+      parts[1] && !/^\s*\w+\s*=/.test(parts[1].part)
+        ? parts[1].part
         : null;
 
-    const loaderValue = loaderArgument
-      ? loaderArgument.slice(loaderArgument.indexOf('=') + 1)
+    let loaderValue = loaderArgument
+      ? loaderArgument.part.slice(loaderArgument.part.indexOf('=') + 1)
       : positionalLoader;
 
-    const safeLoader =
+    if (loaderValue !== null) {
+      loaderValue = loaderValue.trim();
+
+      // Strip enclosing parentheses, e.g. (yaml.SafeLoader).
+      while (
+        loaderValue.startsWith('(') &&
+        loaderValue.endsWith(')')
+      ) {
+        loaderValue = loaderValue.slice(1, -1).trim();
+      }
+    }
+
+    const unsafeLoader =
       loaderValue !== null &&
-      /^\s*(?:yaml\s*\.\s*)?(?:SafeLoader|CSafeLoader|FullLoader)\s*$/.test(
+      /^(?:yaml\s*\.\s*)?(?:Loader|CLoader|UnsafeLoader|CUnsafeLoader)$/.test(
         loaderValue,
       );
 
-    if (!safeLoader) {
-      findings.push(callIndex);
+    // Missing loader or a known unsafe loader is reportable.
+    // Safe and custom/unknown loaders are intentionally ignored.
+    if (loaderValue === null || unsafeLoader) {
+      findings.push(start);
     }
-
-    match = callPattern.exec(masked);
   }
 
   return findings;
@@ -1585,7 +1589,12 @@ const pythonInsecureYamlLoad = defineRule({
   check(ctx) {
     const findings = [];
 
-    for (const start of pythonInsecureYamlCalls(ctx.text)) {
+    for (const start of pythonInsecureYamlCalls(ctx.text, () => {
+      ctx.diagnostic?.(
+        'call-scan-work-limit',
+        `${ctx.path}: too many YAML calls; later calls were not checked`,
+      );
+    })) {
       if (findings.length >= MAX_TOKENS_PER_FILE) {
         reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
         break;

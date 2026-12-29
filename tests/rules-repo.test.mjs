@@ -2189,3 +2189,69 @@ test('repo/python-insecure-yaml-load ignores comments, strings and near-misses',
     0,
   );
 });
+
+test('repo/python-insecure-yaml-load ignores ruamel and reassigned yaml', async (t) => {
+  const result = await scanTree(t, {
+    'ruamel.py': [
+      'from ruamel.yaml import YAML',
+      'yaml = YAML()',
+      'data = yaml.load(content)',
+    ].join('\n') + '\n',
+    'reassigned.py': [
+      'import yaml',
+      'yaml = get_custom_yaml()',
+      'data = yaml.load(content)',
+    ].join('\n') + '\n',
+  });
+
+  assert.equal(
+    byRule(result, 'repo/python-insecure-yaml-load').length,
+    0,
+  );
+});
+
+test('repo/python-insecure-yaml-load flags only explicitly unsafe loaders', async (t) => {
+  const result = await scanTree(t, {
+    'loaders.py': [
+      'import yaml',
+      'yaml.load(content, Loader)',
+      'yaml.load(content, Loader=yaml.Loader)',
+      'yaml.load(content, Loader=CLoader)',
+      'yaml.load(content, Loader=yaml.CLoader)',
+      'yaml.load(content, Loader=UnsafeLoader)',
+      'yaml.load(content, Loader=yaml.UnsafeLoader)',
+      'yaml.load(content, Loader=CUnsafeLoader)',
+      'yaml.load(content, Loader=yaml.CUnsafeLoader)',
+      'yaml.load(content, Loader=yaml.SafeLoader)',
+      'yaml.load(content, Loader=yaml.CSafeLoader)',
+      'yaml.load(content, Loader=yaml.BaseLoader)',
+      'yaml.load(content, Loader=yaml.CBaseLoader)',
+      'yaml.load(content, Loader=yaml.FullLoader)',
+      'yaml.load(content, Loader=ConfigLoader)',
+    ].join('\n') + '\n',
+  });
+
+  const findings = byRule(result, 'repo/python-insecure-yaml-load');
+
+  assert.equal(findings.length, 8);
+  assert.deepEqual(
+    findings.map((finding) => finding.line),
+    [2, 3, 4, 5, 6, 7, 8, 9],
+  );
+});
+
+test('repo/python-insecure-yaml-load accepts parenthesized safe loaders and unpacked options', async (t) => {
+  const result = await scanTree(t, {
+    'options.py': [
+      'import yaml',
+      'yaml.load(content, Loader=(yaml.SafeLoader))',
+      'yaml.load(content, Loader=(yaml.CSafeLoader))',
+      'yaml.load(content, **options)',
+    ].join('\n') + '\n',
+  });
+
+  assert.equal(
+    byRule(result, 'repo/python-insecure-yaml-load').length,
+    0,
+  );
+});
