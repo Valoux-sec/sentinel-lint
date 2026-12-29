@@ -4257,7 +4257,7 @@ const JQ_PROGRAM_SPECS = {
     testLong: 'run-tests',
   },
   gojq: {
-    shortFlags: 'rjCMnRsehv',
+    shortFlags: 'rjcCMnRsehv',
     shortValues: new Map([['L', 1]]),
     longFlags: new Set([
       'raw-output', 'raw-output0', 'join-output', 'compact-output', 'tab', 'yaml-output', 'color-output',
@@ -4394,7 +4394,8 @@ const YQ_LONG_OPTIONS = new Map([
 ]);
 
 const YQ_SHORT_OPTIONS = new Map([
-  ['f', { values: 1 }], ['I', { values: 1 }], ['o', { values: 1 }], ['p', { values: 1 }], ['s', { values: 1 }],
+  // The yq of mikefarah takes -f as front matter, "extract" or "process". The Python yq hands -f to jq, which reads its filter there.
+  ['f', { values: 1, filterFile: true }], ['I', { values: 1 }], ['o', { values: 1 }], ['p', { values: 1 }], ['s', { values: 1 }],
   ['i', { flag: true }], ['N', { flag: true }], ['n', { flag: true }], ['P', { flag: true }],
   ['C', { flag: true }], ['M', { flag: true }], ['r', { flag: true }], ['j', { flag: true }],
   ['e', { flag: true }], ['v', { flag: true }], ['V', { flag: true }], ['h', { flag: true }],
@@ -4447,6 +4448,7 @@ function yqProgramInputIsFilter(operands) {
       const value = readYqOptionValue(operands, index, attached.length > 0 ? attached : null);
       if (value === null) return true;
       index = value.next;
+      if (option.filterFile === true && !/^(?:extract|process)$/.test(value.inline ?? staticWordText(value.word) ?? '')) programFiles.push(value);
       break;
     }
   }

@@ -41,6 +41,9 @@ test('actions/expression-dataflow accepts here-strings used as data', async (t) 
   await accepts(t, [
     'build_id=$(jaq -er .build_id <<< "$T")',
     'gojq -r .title <<< $T',
+    'gojq -c . <<< "$T"',
+    'yq -f extract .title <<< "$T"',
+    'yq -f filter.jq <<< "$T"',
     'jaq -f filter.jq <<< "$T"',
     'jq -rf filter.jq <<< "$T"',
     'jq -f --arg a b filter.jq <<< "$T"',
@@ -122,6 +125,8 @@ test('actions/expression-dataflow keeps known risks behind here-strings at error
     'yq --from-file=/dev/stdin <<< "$T"',
     'yq --from-file "$FILTER" <<< "$T"',
     'gojq --from-file=/dev/stdin <<< "$T"',
+    'yq -f /dev/stdin <<< "$T"',
+    'yq -f - <<< "$T"',
     'jaq() { eval "$(cat)"; }; jaq <<< "$T"',
     'opts="-f /dev/stdin"; jaq $opts <<< "$T"',
     'opts=--from-file=/dev/stdin; gojq $opts <<< "$T"',

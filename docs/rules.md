@@ -275,8 +275,9 @@ the job summary, into a variable or into a comparison in `[[ ]]`. This includes
 For `jq`, `jaq` and `gojq` the rule reads the program position after the tool's
 own options. A fixed file behind `-f` or `--from-file` leaves the input data,
 while standard input or an unclear file name keeps the error. `yq` is read
-with its own options: `--from-file` names the expression file, while `-f` is
-its front-matter option.
+with its own options: `--from-file` names the expression file. `-f extract` and
+`-f process` mean front matter there, and any other word behind `-f` counts as
+a filter file, since the Python program of the same name hands it to `jq`.
 
 A here-string passed to an unknown program, to a named script such as
 `node check.js` or to fixed inline code such as `python3 -c 'print(input())'`

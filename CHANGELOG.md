@@ -16,7 +16,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 ### Fixed
 
 - `mcp/unpinned-npx-package` knows which npm options take a value. Before, the value of an option such as `--token` was taken for the package and repeated in the finding, and the package behind it was not looked at.
-- `actions/expression-dataflow` reads the options of `jq`, `jaq`, `gojq` and `yq` before deciding where the filter comes from. Forms such as `jq -nf /dev/stdin`, `jq -f --arg a b /dev/stdin`, `yq --from-file=/dev/stdin` and a variable file name are now understood, while `yq -f` stays its front-matter option.
+- `actions/expression-dataflow` reads the options of `jq`, `jaq`, `gojq` and `yq` before deciding where the filter comes from. Forms such as `jq -nf /dev/stdin`, `jq -f --arg a b /dev/stdin`, `yq --from-file=/dev/stdin` and a variable file name are now understood, and `yq -f extract` and `yq -f process` are read as front matter.
 - `repo/python-insecure-yaml-load` reads type parameter lists, assignment expressions, `pytest.importorskip("yaml")`, class loader attributes used through `self`, conditionals and assignments to loader attributes of `yaml`. A function called `yaml` only hides later uses of that name.
 
 ## [0.20.0] - 2026-12-29
