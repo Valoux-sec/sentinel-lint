@@ -4217,11 +4217,11 @@ const INTERPRETER_RE = /^(?:python[\d.]*|pypy[\d.]*|perl|ruby|node|nodejs|php|de
 const READS_INPUT = new Set(['read', 'mapfile', 'readarray', 'tee']);
 const INPUT_RUNNERS = new Set(['at', 'batch', 'crontab', 'ssh']);
 // Programs that can start a shell from the text they read.
-const INPUT_PROGRAMS = new Set(['ed', 'ex', 'gdb', 'mariadb', 'mysql', 'psql', 'sqlite3']);
+const INPUT_PROGRAMS = new Set(['ed', 'ex', 'gdb', 'mariadb', 'mysql', 'mysqlsh', 'psql', 'sqlite3']);
 // Shells, consoles and tools that run their input or start a program that does. What they do depends on their options.
-const CONSOLES = new Set(['bpython', 'clickhouse-client', 'csh', 'fish', 'ghci', 'iex', 'ipython', 'irb', 'jshell', 'julia', 'mongo', 'mongosh', 'nix-shell', 'nu', 'nvim', 'octave', 'powershell', 'pry', 'ptpython', 'pwsh', 'r', 'rails', 'scala', 'tcsh', 'ts-node', 'ts-node-cwd', 'ts-node-esm', 'ts-node-transpile-only', 'tsx', 'uv', 'vi', 'vim']);
+const CONSOLES = new Set(['bpython', 'clickhouse-client', 'cqlsh', 'csh', 'duckdb', 'fish', 'ghci', 'iex', 'ipython', 'irb', 'jshell', 'julia', 'mongo', 'mongosh', 'nix-shell', 'nu', 'nvim', 'octave', 'powershell', 'pry', 'ptpython', 'pwsh', 'r', 'rails', 'redis-cli', 'scala', 'sqlcmd', 'sqlplus', 'tcsh', 'ts-node', 'ts-node-cwd', 'ts-node-esm', 'ts-node-transpile-only', 'tsx', 'uv', 'vi', 'vim']);
 // Tools that start the program named behind them.
-const NAMED_LAUNCHERS = new Set(['bundle', 'bunx', 'conda', 'fly', 'flyctl', 'hatch', 'heroku', 'mamba', 'npm', 'npx', 'pdm', 'pipenv', 'pnpm', 'poetry', 'railway', 'rye', 'yarn']);
+const NAMED_LAUNCHERS = new Set(['bundle', 'bunx', 'conda', 'fly', 'flyctl', 'hatch', 'heroku', 'mamba', 'npm', 'npx', 'pdm', 'pipenv', 'pipx', 'pnpm', 'poetry', 'railway', 'rye', 'uvx', 'yarn']);
 const CONSOLE_WORD_RE = /^(?:console|repl|ssh|(?:db)?shell(?:_plus)?)$/;
 const SHELL_CARRIERS = new Set(['xargs', 'parallel', 'docker', 'podman', 'kubectl', 'chroot', 'nsenter', 'su']);
 
@@ -4339,12 +4339,23 @@ function inputRole(words, { commandName, baseName, effectiveIndex }) {
   if (baseName === 'git') return /^(?:commit|tag|notes|hash-object|interpret-trailers|stripspace|check-ignore)$/.test(texts[0] ?? '') ? 'data' : null;
   if (baseName === 'gh') return /^(?:api|issue|pr|release|gist)$/.test(texts[0] ?? '') ? 'data' : null;
   if (baseName === 'curl') return texts.some((text) => text === null || /^(?:-[A-Za-z]*K|--config)/.test(text)) ? null : 'data';
-  if (!DATA_READERS.has(baseName)) return (NAMED_LAUNCHERS.has(baseName) && texts.includes(null)) || [baseName, ...texts.map(commandBaseName)].some((name) => CONSOLES.has(name) || POSIX_SHELLS.has(name) || INTERPRETER_RE.test(name) || CONSOLE_WORD_RE.test(name)) ? null : 'unknown';
+  if (!DATA_READERS.has(baseName)) return (NAMED_LAUNCHERS.has(baseName) && texts.includes(null)) || [baseName, ...texts.map((text) => commandBaseName(text).replace(/@[^@]*$/, ''))].some((name) => CONSOLES.has(name) || POSIX_SHELLS.has(name) || INTERPRETER_RE.test(name) || CONSOLE_WORD_RE.test(name)) ? null : 'unknown';
   // With -f the filter itself can come from the input.
   if (baseName === 'jaq' || baseName === 'gojq') {
-    for (const [index, text] of texts.entries()) {
-      // An unquoted variable can hold the option and its file.
-      if (text === null && operands[index].hadQuote !== true) return null;
+    for (let index = 0; index < texts.length; index += 1) {
+      const text = texts[index];
+      if (/^--(?:arg|argjson|slurpfile|rawfile)$/.test(text)) {
+        // The name and the value behind it are no options, but an unquoted value can become more words.
+        if (operands.slice(index + 1, index + 3).some((word) => staticWordText(word) === null && word.hadQuote !== true)) return null;
+        index += 2;
+        continue;
+      }
+      if (text === null) {
+        // A variable can hold the option, its file or both. Text in front of it that is no dash rules that out.
+        const [first] = operands[index].parts;
+        if (operands[index].hadQuote !== true || first?.kind !== 'literal' || first.text === '' || first.text.startsWith('-')) return null;
+        continue;
+      }
       const option = /^(?:-[A-Za-z]*?f|--from-file(?:=|$))/.exec(text);
       if (option === null) continue;
       const file = text.slice(option[0].length) || texts[index + 1];
