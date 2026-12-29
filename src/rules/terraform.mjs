@@ -13,6 +13,7 @@ const DYNAMODB_PITR_NAMES = new Set(['enabled']);
 const CLOUDTRAIL_VALIDATION_NAMES = new Set(['enable_log_file_validation']);
 const RDS_ENCRYPTION_NAMES = new Set(['storage_encrypted']);
 const ELASTICACHE_AT_REST_NAMES = new Set(['at_rest_encryption_enabled']);
+const MEMORYDB_TLS_NAMES = new Set(['tls_enabled']);
 const RDS_RESOURCE_TYPES = new Set(['aws_db_instance', 'aws_rds_cluster']);
 const RDS_PUBLICLY_ACCESSIBLE_NAMES = new Set(['publicly_accessible']);
 const RDS_PUBLIC_RESOURCE_TYPES = new Set(['aws_db_instance', 'aws_rds_cluster_instance']);
@@ -38,6 +39,7 @@ const SETTING_NAMES = new Set([
   ...CLOUDTRAIL_VALIDATION_NAMES,
   ...RDS_ENCRYPTION_NAMES,
   ...ELASTICACHE_AT_REST_NAMES,
+  ...MEMORYDB_TLS_NAMES,
   ...RDS_PUBLICLY_ACCESSIBLE_NAMES,
   ...KMS_ROTATION_NAMES,
   ...IMDS_NAMES,
@@ -1062,6 +1064,36 @@ const elasticacheAtRestEncryptionDisabled = defineRule({
   },
 });
 
+const memorydbTlsDisabled = defineRule({
+  id: 'terraform/memorydb-tls-disabled',
+  title: 'MemoryDB cluster has TLS disabled',
+  category: 'terraform',
+  severity: 'warning',
+  cwe: 'CWE-319',
+  docsUrl: DOCS + 'terraformmemorydb-tls-disabled',
+  rationale:
+    'Without TLS, MemoryDB sends traffic in plain text and requires the open-access ACL, which allows clients to connect without authentication.',
+  fix: 'Set tls_enabled = true. Enabling TLS on an existing MemoryDB cluster requires replacing the cluster.',
+  appliesTo: ['**/*.tf'],
+  check(ctx) {
+    const findings = [];
+    for (const { text, word, block, offset } of settingsOf(ctx, MEMORYDB_TLS_NAMES)) {
+      if ((word ?? text) !== 'false' || block?.type !== 'resource' || block.labels[0] !== 'aws_memorydb_cluster') {
+        continue;
+      }
+      if (findings.length === MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      findings.push({
+        ...positionAt(ctx.text, offset),
+        message: 'MemoryDB cluster sets tls_enabled = false, leaving traffic unencrypted. Set tls_enabled = true.',
+      });
+    }
+    return findings;
+  },
+});
+
 /**
  * The resource that owns a metadata_options block, for a plain block and for
  * `dynamic "metadata_options"` whose settings stand in its `content` block.
@@ -1147,4 +1179,5 @@ export const terraformRules = Object.freeze([
   dynamodbPitrDisabled,
   imdsV1Allowed,
   elasticacheAtRestEncryptionDisabled,
+  memorydbTlsDisabled,
 ]);
