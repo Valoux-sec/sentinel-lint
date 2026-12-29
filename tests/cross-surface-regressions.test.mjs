@@ -3254,7 +3254,6 @@ test('regression: input of a program that can run it is reported', () => {
 
 test('a here-string that is certain to be data stays quiet', () => {
   for (const script of [
-    'python3 check.py <<< "$TAINTED"',
     'jq -r .title <<< "$TAINTED"',
     'if grep -q fix <<< "$TAINTED"; then echo yes; fi',
     'grep x <<< "$TAINTED" | wc -l',
@@ -3273,6 +3272,7 @@ test('a here-string that is certain to be data stays quiet', () => {
 
 test('a here-string that is not certain to be data is reported', () => {
   for (const script of [
+    'python3 check.py <<< "$TAINTED"',
     'jq . <<< "$TAINTED" > out.json',
     'cat <<< "$TAINTED" | some-unknown-tool',
     'say() { read -r V; echo "$V"; }\nsay <<< "$TAINTED"',

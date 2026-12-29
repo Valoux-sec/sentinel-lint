@@ -210,7 +210,7 @@ it unsafely in the shell script, turning data back into code. Use the variable
 only as a double-quoted data argument, never as a command or inside eval,
 source, or shell -c.
 
-- Severity: error, or warning for [inputs that only the project sets](#who-can-write-an-input) or a here-string passed to an unknown program
+- Severity: error, or warning for [inputs that only the project sets](#who-can-write-an-input) or a here-string passed to an unknown program or a named script
 - CWE: CWE-94
 - Files: workflow files and composite action metadata
 
@@ -272,13 +272,14 @@ they set. It also accepts programs such as `jq`, `jaq`, `gojq`, `grep` and
 `git commit -F -` when their output goes to the log, to `$GITHUB_OUTPUT`, to
 the job summary, into a variable or into a comparison in `[[ ]]`. This includes
 `docker login`, `podman login` and `helm registry login` with `--password-stdin`.
-For Python and Node.js the rule treats a fixed script such as `node check.js`
-or fixed inline code such as `python3 -c 'print(input())'` as a data reader
-unless it sees a way to run the input in the inline code. It does not inspect
-the named script.
+For Python and Node.js the rule treats fixed inline code such as
+`python3 -c 'print(input())'` as a data reader unless it sees a way to run the
+input in it.
 
-A here-string passed to an unknown program on its own gets a warning to check
-how the program uses the text. A use that runs the text takes precedence.
+A here-string passed to an unknown program or to a named script such as
+`node check.js` gets a warning to check how it uses the text. Shells, consoles
+and commands that start one, such as `python3 manage.py shell` or
+`uv run python -`, keep the error. A use that runs the text takes precedence.
 Other here-strings are still reported when the rule cannot follow the output,
 for example into a file. An unknown program behind a plain pipe, as in
 `echo "$NAME" | tool`, is not reported.

@@ -47,7 +47,6 @@ test('actions/expression-dataflow accepts here-strings used as data', async (t) 
     'podman login registry.example --password-stdin <<< $T',
     'helm registry login example.org -u user --password-stdin <<< "$T"',
     "python3 -c 'import sys; print(sys.stdin.read())' <<< \"$T\"",
-    'node x.js <<< "$T"',
     'while IFS= read -r item; do echo "$item"; done < <(jaq -r .items[] <<< "$T")',
     'readarray -t tags < <(jaq -r .tags[] <<< "$T")',
     'gojq . <<< "$(printf %s "$T")"',
@@ -77,10 +76,10 @@ test('actions/expression-dataflow names what runs the here-string or builds argu
 });
 
 test('actions/expression-dataflow warns about unknown here-string readers without guessing what they do', async (t) => {
-  for (const script of ['tool <<< "$T"', 'tool <<< $T', 'x="$T"\ntool <<< "$x"']) {
+  for (const script of ['tool <<< "$T"', 'tool <<< $T', 'x="$T"\ntool <<< "$x"', 'python3 check.py <<< "$T"', 'node x.js --strict <<< "$T"']) {
     const finding = await hereFinding(t, script);
     assert.equal(finding.severity, 'warning', script);
-    assert.match(finding.message, /tool.*here-string/);
+    assert.match(finding.message, /(?:tool|python3|node).*here-string/);
     assert.doesNotMatch(finding.message, /path|word splitting|runs as code/i);
   }
 });
@@ -107,6 +106,22 @@ test('actions/expression-dataflow keeps known risks behind here-strings at error
     'jaq -f /dev/stdin <<< "$T"',
     'gojq --from-file=/dev/stdin <<< "$T"',
     'jaq() { eval "$(cat)"; }; jaq <<< "$T"',
+    // Programs that run their input, and commands that start one.
+    'python3 manage.py shell <<< "$T"',
+    'python3 manage.py dbshell <<< "$T"',
+    'echo "$T" > a.py; python3 a.py <<< "$T"',
+    'python3 -c "import code; code.interact()" <<< "$T"',
+    'fish <<< "$T"',
+    'irb <<< "$T"',
+    'pwsh -Command - <<< "$T"',
+    'R --no-save <<< "$T"',
+    'npx tsx <<< "$T"',
+    'uv run - <<< "$T"',
+    'poetry run python <<< "$T"',
+    'bundle exec rails c <<< "$T"',
+    'heroku run bash <<< "$T"',
+    'gcloud compute ssh vm <<< "$T"',
+    'fly ssh console <<< "$T"',
   ]) {
     const finding = await hereFinding(t, script);
     assert.equal(finding.severity, 'error', script);

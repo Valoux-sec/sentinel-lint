@@ -4218,6 +4218,9 @@ const READS_INPUT = new Set(['read', 'mapfile', 'readarray', 'tee']);
 const INPUT_RUNNERS = new Set(['at', 'batch', 'crontab', 'ssh']);
 // Programs that can start a shell from the text they read.
 const INPUT_PROGRAMS = new Set(['ed', 'ex', 'gdb', 'mariadb', 'mysql', 'psql', 'sqlite3']);
+// Shells, consoles and tools that run their input or start a program that does. What they do depends on their options.
+const CONSOLES = new Set(['csh', 'fish', 'ghci', 'irb', 'julia', 'nix-shell', 'nu', 'nvim', 'powershell', 'pry', 'pwsh', 'r', 'rails', 'tcsh', 'ts-node', 'tsx', 'uv', 'vi', 'vim']);
+const CONSOLE_WORD_RE = /^(?:console|repl|ssh|(?:db)?shell(?:_plus)?)$/;
 const SHELL_CARRIERS = new Set(['xargs', 'parallel', 'docker', 'podman', 'kubectl', 'chroot', 'nsenter', 'su']);
 
 /** True when a sed program can write a file or start a command, with `w`, `W` or `e`. */
@@ -4334,7 +4337,7 @@ function inputRole(words, { commandName, baseName, effectiveIndex }) {
   if (baseName === 'git') return /^(?:commit|tag|notes|hash-object|interpret-trailers|stripspace|check-ignore)$/.test(texts[0] ?? '') ? 'data' : null;
   if (baseName === 'gh') return /^(?:api|issue|pr|release|gist)$/.test(texts[0] ?? '') ? 'data' : null;
   if (baseName === 'curl') return texts.some((text) => text === null || /^(?:-[A-Za-z]*K|--config)/.test(text)) ? null : 'data';
-  if (!DATA_READERS.has(baseName)) return 'unknown';
+  if (!DATA_READERS.has(baseName)) return [baseName, ...texts.map(commandBaseName)].some((name) => CONSOLES.has(name) || POSIX_SHELLS.has(name) || INTERPRETER_RE.test(name) || CONSOLE_WORD_RE.test(name)) ? null : 'unknown';
   // With -f the filter itself can come from the input.
   if (baseName === 'jaq' || baseName === 'gojq') {
     for (const [index, text] of texts.entries()) {
@@ -4356,16 +4359,22 @@ function inputRole(words, { commandName, baseName, effectiveIndex }) {
 const PLAIN_TARGETS = new Set(['/dev/null', '/dev/stderr', '/dev/stdout', '\u0000GITHUB_STEP_SUMMARY\u0000', '\u0000GITHUB_OUTPUT\u0000']);
 const LISTED_PROGRAMS = new Set(['git', 'gh', 'curl', 'docker', 'podman', 'helm']);
 
-/** Only accept a fixed script or inline program. An option value can look like a script name. */
+/** The word that names a script. An option value can look like one, so only the first word counts. */
+function namedScript(words, { baseName, effectiveIndex }) {
+  const name = /^python[\d.]*$/.test(baseName) ? /^[^-].*\.py$/ : /^node(?:js)?$/.test(baseName) ? /^[^-].*\.[cm]?js$/ : null;
+  const first = words[effectiveIndex + 1];
+  return name?.test(staticWordText(first) ?? '') ? first : null;
+}
+
+/** Only accept a fixed inline program. */
 function fixedProgram(words, { baseName, effectiveIndex }) {
   const python = /^python[\d.]*$/.test(baseName);
   if (!python && baseName !== 'node' && baseName !== 'nodejs') return false;
   const first = staticWordText(words[effectiveIndex + 1]);
   if (first === null) return false;
-  if (!first.startsWith('-')) return python ? /\.py$/.test(first) : /\.[cm]?js$/.test(first);
   if (python ? first !== '-c' : !/^(?:-e|--eval|-p|--print)$/.test(first)) return false;
   const code = staticWordText(words[effectiveIndex + 2]);
-  return code !== null && !/Function|runIn(?:New|This)?Context|compile/.test(code);
+  return code !== null && !/Function|runIn(?:New|This)?Context|compile|interact|Interactive|repl/i.test(code);
 }
 
 /** True for one plain program that reads its input as data and writes no file. */
@@ -5985,6 +5994,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
     };
 
     let hereRole;
+    let hereReader;
     let scriptInput;
     for (const [commandIndex, item] of command.entries()) {
       if (item.type === 'redirection-operator') continue;
@@ -6019,14 +6029,18 @@ function analyzeTokens(tokens, state, events, outerContext) {
             continue;
           }
           if (hereRole === undefined) {
-            hereRole = hereStringRole(commands, current, context, unsafeReader);
+            // What a named script does with its input is not known, unless it has this text itself or opens a console.
+            const script = candidates.length === 1 ? namedScript(words, candidates[0]) : null;
+            const starts = script !== null && (preCommandState.getFile?.(fileKey(script)) || words.some((word) => CONSOLE_WORD_RE.test(staticWordText(word) ?? '')));
+            hereReader = unsafeReader ?? (script && { role: starts ? null : 'unknown', name: candidates[0].commandName });
+            hereRole = hereStringRole(commands, current, context, hereReader);
             if (hereRole === 'code') scriptInput = operandFdUse(words, inputAtFd)?.hereString ?? stdinInputUse?.hereString;
           }
           if (item === scriptInput) {
             addEvent(events, input, provenance, 'shell-input', unsafeReader.name);
             events.at(-1).hereString = true;
           } else if (hereRole !== 'data') {
-            context.unproven.push({ part: input, provenance, consumer: hereRole === 'unknown' ? unsafeReader.name : null });
+            context.unproven.push({ part: input, provenance, consumer: hereRole === 'unknown' ? hereReader.name : null });
           }
         }
         continue;
