@@ -2121,3 +2121,79 @@ for (const [rule, importLine, name, call, parameters = 'cmd'] of PYTHON_SPLIT_DE
     assert.deepEqual(byRule(result, rule).map(({ line }) => line), [6], rule);
   });
 }
+
+// --- repo/python-jinja-autoescape-false ---
+
+test('repo/python-jinja-autoescape-false flags Environment with autoescape=False', async (t) => {
+  const result = await scanTree(t, {
+    'app.py': [
+      'from jinja2 import Environment',
+      'env = Environment(autoescape=False)',
+    ].join('\n'),
+  });
+  const findings = byRule(result, 'repo/python-jinja-autoescape-false');
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].line, 2);
+  assert.equal(findings[0].severity, 'warning');
+  assert.equal(findings[0].cwe, 'CWE-79');
+});
+
+test('repo/python-jinja-autoescape-false flags module-qualified and aliased imports', async (t) => {
+  const result = await scanTree(t, {
+    'a.py': ['import jinja2', 'env = jinja2.Environment(autoescape=False)'].join('\n'),
+    'b.py': ['from jinja2 import Environment as Env', 'env = Env(autoescape=False)'].join('\n'),
+    'c.py': ['import jinja2 as j2', 'env = j2.Environment(autoescape=False)'].join('\n'),
+  });
+  assert.equal(byRule(result, 'repo/python-jinja-autoescape-false').length, 3);
+});
+
+test('repo/python-jinja-autoescape-false flags autoescape=False among other arguments', async (t) => {
+  const result = await scanTree(t, {
+    'app.py': [
+      'from jinja2 import Environment, FileSystemLoader',
+      'env = Environment(loader=FileSystemLoader("templates"), autoescape=False)',
+    ].join('\n'),
+  });
+  assert.equal(byRule(result, 'repo/python-jinja-autoescape-false').length, 1);
+});
+
+test('repo/python-jinja-autoescape-false stays clean for safe autoescape values', async (t) => {
+  const result = await scanTree(t, {
+    'app.py': [
+      'from jinja2 import Environment, select_autoescape',
+      'env1 = Environment(autoescape=True)',
+      'env2 = Environment(autoescape=select_autoescape(["html", "xml"]))',
+      'env3 = Environment()',
+    ].join('\n'),
+  });
+  assert.deepEqual(byRule(result, 'repo/python-jinja-autoescape-false'), []);
+});
+
+test('repo/python-jinja-autoescape-false ignores comments and strings', async (t) => {
+  const result = await scanTree(t, {
+    'app.py': [
+      'from jinja2 import Environment',
+      '# env = Environment(autoescape=False)',
+      'DOC = """Environment(autoescape=False)"""',
+      "MSG = 'Environment(autoescape=False)'",
+    ].join('\n'),
+  });
+  assert.deepEqual(byRule(result, 'repo/python-jinja-autoescape-false'), []);
+});
+
+test('repo/python-jinja-autoescape-false ignores other modules with autoescape', async (t) => {
+  const result = await scanTree(t, {
+    'app.py': [
+      'from other import Environment',
+      'env = Environment(autoescape=False)',
+    ].join('\n'),
+  });
+  assert.deepEqual(byRule(result, 'repo/python-jinja-autoescape-false'), []);
+});
+
+test('repo/python-jinja-autoescape-false caps findings per file', async (t) => {
+  const result = await scanTree(t, {
+    'many.py': 'from jinja2 import Environment\n' + 'env = Environment(autoescape=False)\n'.repeat(60),
+  });
+  assert.equal(byRule(result, 'repo/python-jinja-autoescape-false').length, 50);
+});

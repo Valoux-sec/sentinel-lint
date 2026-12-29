@@ -2453,6 +2453,34 @@ or in parentheses, a key that is joined, escaped or an f-string, calls inside an
 f-string, values passed through a variable such as `options=opts` or
 `verify=flag`, `**kwargs`, `jwt.decode_complete` and `jwt.PyJWT().decode`.
 
+## repo/python-jinja-autoescape-false
+
+- Severity: warning
+- CWE: CWE-79
+- Files: `**/*.py`
+
+Flags a Jinja2 `Environment` created with `autoescape=False`. In a web
+page, a value that a user controls can then run as a script. The
+[Jinja2 documentation](https://jinja.palletsprojects.com/en/stable/api/#jinja2.Environment)
+recommends `select_autoescape` for HTML templates.
+
+```python
+from jinja2 import Environment, select_autoescape
+
+Environment(autoescape=False)                            # finding
+Environment(loader=..., autoescape=False)                # finding
+Environment(autoescape=True)                             # clean
+Environment(autoescape=select_autoescape(["html"]))      # clean
+```
+
+Imported names such as `import jinja2 as j2`, `from jinja2 import Environment`
+and `from jinja2 import Environment as Env` are followed. Comments, string
+literals and `Environment` classes imported from other modules are ignored.
+Only the explicit `autoescape=False` is flagged. A bare `Environment()` does not
+escape either, but it is not reported, because Jinja2 is also used for text that
+is not HTML. For such a template you can
+[suppress the finding](configuration.md#inline-suppression) on its line.
+
 ## supply-chain/lifecycle-script
 
 Severity: `error` | CWE: CWE-829 | OWASP: A08:2021-Software and Data Integrity Failures | Applies to: `**/package.json`
