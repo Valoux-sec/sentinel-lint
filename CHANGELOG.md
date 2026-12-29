@@ -6,7 +6,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Added
 
-- Added `repo/python-insecure-yaml-load` (CWE-502), which reports `yaml.load()` without a loader or with `Loader`, `CLoader`, `UnsafeLoader` or `CUnsafeLoader`, and `yaml.unsafe_load()`. Thanks to @avantikaab1507.
+- Added `repo/python-insecure-yaml-load` (CWE-502), which reports `yaml.load()` and `yaml.load_all()` without a loader or with `Loader`, `CLoader`, `UnsafeLoader` or `CUnsafeLoader`, also under another name, and `yaml.unsafe_load()` and `yaml.unsafe_load_all()`. Thanks to @avantikaab1507.
 
 ## [0.20.0] - 2026-12-29
 

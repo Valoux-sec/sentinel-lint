@@ -50,6 +50,13 @@ const INPUTS = {
   ],
   'empty lines beside a YAML import in Python': ['a.py', `import yaml\n${fill('\n')}`],
   'annotations beside a YAML import in Python': ['a.py', `import yaml\n${fill(';yaml:')}`],
+  'nested scopes with YAML calls in Python': [
+    'a.py',
+    `import yaml\n${Array.from({ length: 900 }, (_, i) => `${' '.repeat(i)}def f${i}():\n`).join('')}${' '.repeat(900)}pass;${fill('yaml.load(x, Loader);')}`,
+    true,
+  ],
+  'open parameter lists beside a YAML import in Python': ['a.py', `import yaml.loader\n${fill('def a(yaml=')}`, true],
+  'names beside a YAML import in Python': ['a.py', `import yaml.loader\n${fill('a, ')}\n${fill('a: ')}\n${fill('for lambda ')}\n${fill('a . ')}`],
   'nested exec calls': ['a.js', `child_process ${fill('exec(')}`],
   'tests that never close': ['.github/workflows/a.yml', shellStep(fill('[[ $T && '))],
   'copies of one descriptor on a nested block': [

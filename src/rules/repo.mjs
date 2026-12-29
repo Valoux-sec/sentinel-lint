@@ -1481,48 +1481,164 @@ const verifyFalseCalls = pythonCallFinder(
   true,
 );
 
+// What the names in PyYAML stand for. Every other name, a safe loader too, counts as unknown.
+const YAML_NAMES = new Map([
+  ...['yaml', 'yaml.loader', 'yaml.cyaml'].map((path) => [path, path]),
+  ...['yaml.load', 'yaml.load_all'].map((path) => [path, 'load']),
+  ...['yaml.unsafe_load', 'yaml.unsafe_load_all'].map((path) => [path, 'unsafe load']),
+  ...[
+    'yaml.Loader', 'yaml.CLoader', 'yaml.UnsafeLoader', 'yaml.CUnsafeLoader',
+    'yaml.loader.Loader', 'yaml.loader.UnsafeLoader', 'yaml.cyaml.CLoader', 'yaml.cyaml.CUnsafeLoader',
+  ].map((path) => [path, 'unsafe loader']),
+]);
+
+// Whatever gives a name a value or ends a scope, and calls. The limits on the lengths keep one
+// long line from being read again at each of its names.
+const PYTHON_NAME_RE = new RegExp([
+  String.raw`\n(?<indent>[ \t]*)(?=[\w@])`,
+  String.raw`(?<![\w.])(?:${[
+    String.raw`from\s+(?<module>[\w.]+)\s+import\s+(?:\((?<bracket>[^()]*)\)|(?<names>[^\n;]*))`,
+    String.raw`import\s+(?<modules>[^\n;]*)`,
+    String.raw`(?<kind>def|class)\s+(?<defined>\w+)\s*(?<list>\()?`,
+    String.raw`(?<shared>global|nonlocal)\s+(?=(?<sharedNames>[\w, \t]{0,200}))`,
+    String.raw`(?:for|lambda)\s+(?=(?<targets>[\w*, \t]{0,200}))`,
+    String.raw`as\s+(?<as>\w+)`,
+    String.raw`(?<assigned>\w+(?:\s*,\s*\w+){0,9})(?=\s*(?::[^\n=]{1,80})?=(?!=))`,
+    String.raw`(?<call>\w+(?:\s*\.\s*\w+){0,3})\s*\(`,
+  ].join('|')})`,
+  String.raw`[()[\]{};]`,
+].join('|'), 'g');
+
+/**
+ * Reads what the names of a Python file stand for, in masked text, and gives each call to
+ * `onCall`. A name has one value in each scope: a name with two different values is unknown, and
+ * None counts as no value. A call sees what its own scope has set so far and all that the scopes
+ * around it set, which only `known`, the result of an earlier reading, can tell.
+ */
+function readPythonNames(masked, budget, known = [], onCall = () => {}) {
+  const scopes = [];
+  let scope;
+  let indent = 0;
+  let depth = 0;
+  // Assignments of the current statement: its right side still sees the values before it.
+  let assignments = [];
+  const enter = (kind) => {
+    scope = { id: scopes.length, kind, indent, parent: scope, names: new Map(), shared: new Map() };
+    scopes.push(scope);
+  };
+  const bind = (name, value) => {
+    const { names } = scope.shared.get(name) ?? scope;
+    const before = names.get(name) ?? 'None';
+    names.set(name, before === 'None' || before === value ? value : value === 'None' ? before : 'unknown');
+  };
+  const endStatement = () => {
+    for (const [name, value] of assignments) bind(name, value);
+    assignments = [];
+  };
+  const lookup = (name) => {
+    for (let at = scope; at !== undefined; at = at.parent) {
+      budget.left -= 1;
+      // The names of a class are not visible in its methods.
+      if (at !== scope && at.kind === 'class') continue;
+      const value = (at === scope ? at.names : known[at.id] ?? at.names).get(name);
+      if (value !== undefined) return value;
+    }
+    return 'unknown';
+  };
+  const valueOf = (expression) => {
+    const path = /^[\s(]*(\w+(?:\s*\.\s*\w+)*)[\s)]*$/.exec(expression)?.[1];
+    if (path === undefined || path === 'None') return path ?? 'unknown';
+    const [first, ...members] = path.split(/\s*\.\s*/);
+    return members.reduce((value, member) => YAML_NAMES.get(`${value}.${member}`) ?? 'unknown', lookup(first));
+  };
+
+  enter('module');
+  for (const match of masked.matchAll(PYTHON_NAME_RE)) {
+    if (budget.left < 0) break;
+    const { module, bracket, names, modules, kind, defined, shared, targets, assigned, call } = match.groups;
+    const end = match.index + match[0].length;
+    if (match.groups.indent !== undefined) {
+      // These words never start a line inside brackets, so an open one before them was misread.
+      if (depth > 0 && !/^(?:@|(?:async|class|def|import)\b)/.test(masked.slice(end, end + 7))) continue;
+      depth = 0;
+      endStatement();
+      indent = match.groups.indent.length;
+      while (scope.parent !== undefined && indent <= scope.indent) scope = scope.parent;
+    } else if (module !== undefined || modules !== undefined) {
+      for (const entry of (bracket ?? names ?? modules).split(',')) {
+        const imported = (module === undefined ? PYTHON_MODULE_NAME_RE : PYTHON_IMPORT_NAME_RE).exec(entry.trim());
+        if (!imported) continue;
+        const [, original, alias] = imported;
+        if (original === '*') {
+          if (module === 'yaml') for (const [path, value] of YAML_NAMES) bind(path.slice('yaml.'.length), value);
+          continue;
+        }
+        // `import yaml.loader` gives the name yaml.
+        const name = alias ?? (module === undefined ? original.split('.', 1)[0].trim() : original);
+        const path = module === undefined ? (alias === undefined ? name : original) : `${module}.${original}`;
+        bind(name, YAML_NAMES.get(path) ?? 'unknown');
+      }
+    } else if (kind !== undefined) {
+      bind(defined, 'unknown');
+      const parameters = [];
+      if (match.groups.list !== undefined) {
+        depth += 1;
+        if (kind === 'def') {
+          const list = readCallArgument(masked, end - 1, (length) => { budget.left -= length; });
+          for (const { part } of maskedArguments(list)) {
+            const [, name, value] = /^[\s*]*(\w+)[^=]*(?:=([^]*))?$/.exec(part) ?? [];
+            if (name !== undefined) parameters.push([name, value === undefined ? 'unknown' : valueOf(value)]);
+          }
+        }
+      }
+      enter(kind);
+      for (const [name, value] of parameters) bind(name, value);
+    } else if (shared !== undefined) {
+      const owner = shared === 'global' ? scopes[0] : scope.parent ?? scope;
+      for (const name of match.groups.sharedNames.match(/\w+/g) ?? []) scope.shared.set(name, owner);
+    } else if (targets !== undefined) {
+      for (const name of targets.split(/\bin\b/, 1)[0].match(/\w+/g) ?? []) bind(name, 'unknown');
+    } else if (match.groups.as !== undefined) {
+      bind(match.groups.as, 'unknown');
+    } else if (assigned !== undefined) {
+      if (depth > 0) continue;
+      const [statement] = masked.slice(end, end + 300).split(/[\n;]/, 1);
+      const value = valueOf(statement.slice(statement.indexOf('=') + 1));
+      // A function under another name, as in `load = yaml.load`, is not followed.
+      for (const name of assigned.split(',')) assignments.push([name.trim(), value.endsWith('load') ? 'unknown' : value]);
+    } else if (call !== undefined) {
+      depth += 1;
+      onCall(match.index, end - 1, valueOf(call), valueOf);
+    } else if (match[0] === ';') {
+      endStatement();
+    } else {
+      depth = '([{'.includes(match[0]) ? depth + 1 : Math.max(0, depth - 1);
+    }
+  }
+  endStatement();
+  return scopes.map(({ names }) => names);
+}
+
 /**
  * Find Python YAML loading calls that do not use a safe loader.
  * Comments, strings and docstrings are masked before analysing arguments.
  */
 function pythonInsecureYamlCalls(text, onLimit = () => {}) {
-  const masked = maskPythonSource(text);
+  // A backslash at the end of a line joins it with the next one.
+  const masked = maskPythonSource(text).replace(/\\\r?\n/g, (joined) => ' '.repeat(joined.length));
   const findings = [];
+  const budget = { left: MAX_ARGUMENT_CHARACTERS };
 
-  // Do not trust yaml after it has been rebound. `yaml = None` is the usual
-  // fallback of an optional import and leaves the calls as they are.
-  const reassignsYaml = /(?:^|;)[ \t]*yaml[ \t]*(?::[^=;\n]+)?=(?!=|[ \t]*None\b)/m.test(masked);
-
-  if (reassignsYaml) return findings;
-
-  const ownNames = new Set(
-    [...masked.matchAll(/\b(?:class|as)[ \t]+(C?(?:Unsafe)?Loader)\b/g)].map((match) => match[1]),
-  );
-  let scanned = 0;
-
-  for (const start of importedCalls(masked, 'yaml', ['load', 'unsafe_load'])) {
-    if (scanned > MAX_ARGUMENT_CHARACTERS) {
-      onLimit();
-      break;
-    }
-
-    const openParen = masked.indexOf('(', start);
-    if (openParen === -1) continue;
-
-    const calledUnsafeLoad = /unsafe_load\s*$/.test(
-      masked.slice(start, openParen),
-    );
-
+  const known = readPythonNames(masked, budget);
+  readPythonNames(masked, budget, known, (start, openParen, called, valueOf) => {
     // unsafe_load is unsafe regardless of its arguments.
-    if (calledUnsafeLoad) {
-      findings.push(start);
-      continue;
-    }
+    if (called === 'unsafe load') findings.push(start);
+    if (called !== 'load') return;
 
     let read = -1;
     const args = readCallArgument(masked, openParen, (length) => {
       read = length;
-      scanned += length;
+      budget.left -= length;
     });
 
     const closed =
@@ -1531,56 +1647,23 @@ function pythonInsecureYamlCalls(text, onLimit = () => {}) {
 
     if (!closed) {
       findings.push(start);
-      continue;
+      return;
     }
 
-    const parts = maskedArguments(args);
+    const parts = maskedArguments(args).map(({ part }) => part).filter((part) => part.trim() !== '');
+    const loader =
+      parts.find((part) => /^\s*Loader\s*=/.test(part)) ??
+      (parts[1] !== undefined && !/^\s*(?:\w+\s*=|\*)/.test(parts[1]) ? parts[1] : undefined);
 
-    // **kwargs may contain a loader supplied indirectly.
-    if (parts.some(({ part }) => /^\s*\*\*/.test(part))) continue;
-
-    const loaderArgument = parts.find(({ part }) =>
-      /^\s*Loader\s*=/.test(part),
-    );
-
-    const positionalLoader =
-      parts[1] && !/^\s*\w+\s*=/.test(parts[1].part)
-        ? parts[1].part
-        : null;
-
-    let loaderValue = loaderArgument
-      ? loaderArgument.part.slice(loaderArgument.part.indexOf('=') + 1)
-      : positionalLoader;
-
-    if (loaderValue !== null) {
-      loaderValue = loaderValue.trim();
-
-      // Strip enclosing parentheses, e.g. (yaml.SafeLoader).
-      while (
-        loaderValue.startsWith('(') &&
-        loaderValue.endsWith(')')
-      ) {
-        loaderValue = loaderValue.slice(1, -1).trim();
-      }
-    }
-
-    const [, module, name] =
-      /^(?:(\w+)\s*\.\s*)?(Loader|CLoader|UnsafeLoader|CUnsafeLoader)$/.exec(loaderValue ?? '') ?? [];
-    // `y.Loader` counts when the call is `y.load`. A bare `Loader` can be the file's own
-    // class or another name for the safe one: `from yaml import CSafeLoader as Loader`.
-    const unsafeLoader =
-      name !== undefined &&
-      (module === undefined
-        ? !ownNames.has(name)
-        : module === 'yaml' || module === /^\w+/.exec(masked.slice(start, openParen))[0]);
-
-    // Missing loader or a known unsafe loader is reportable.
+    // Without a loader the call is unsafe, unless *args or **options can hold one.
     // Safe and custom/unknown loaders are intentionally ignored.
-    if (loaderValue === null || unsafeLoader) {
-      findings.push(start);
-    }
-  }
+    const unsafe = loader === undefined
+      ? !parts.some((part) => /^\s*\*/.test(part))
+      : valueOf(loader.replace(/^\s*Loader\s*=/, '')) === 'unsafe loader';
+    if (unsafe) findings.push(start);
+  });
 
+  if (budget.left < 0) onLimit();
   return findings;
 }
 
@@ -1596,6 +1679,7 @@ const pythonInsecureYamlLoad = defineRule({
   fix: 'Use yaml.safe_load() or explicitly pass yaml.SafeLoader to yaml.load().',
   appliesTo: ['**/*.py'],
   check(ctx) {
+    if (!hasWords(ctx.text, 'yaml', 'load')) return [];
     const findings = [];
 
     for (const start of pythonInsecureYamlCalls(ctx.text, () => {
