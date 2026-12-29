@@ -516,3 +516,61 @@ test('npx option values are not package names', async (t) => {
     assert.deepEqual(hits.map((hit) => hit.line), spec.endsWith('1.2.3') ? [] : [8]);
   }
 });
+
+test('mcp/unpinned-npx-package gives hosted git shorthand commit advice', async (t) => {
+  const specs = ['owner/repo', 'github:owner/repo', 'owner/repo#main', 'github:owner/repo#v1.2.3', 'owner/repo#main::path:packages/server', 'gitlab:group/sub/repo'];
+  const actual = [];
+  for (const spec of specs) {
+    const result = await scanTree(t, manifest(`      "command": "npx",\n      "args": ["-y", "${spec}"]`));
+    const finding = byRule(result, 'mcp/unpinned-npx-package')[0];
+    actual.push([spec, finding?.severity, finding?.message.match(/pin "([^"]+)"/)?.[1] ?? null]);
+  }
+  assert.deepEqual(actual, [
+    ['owner/repo', 'warning', 'owner/repo#<full-commit-hash>'],
+    ['github:owner/repo', 'warning', 'github:owner/repo#<full-commit-hash>'],
+    ['owner/repo#main', 'warning', 'owner/repo#<full-commit-hash>'],
+    ['github:owner/repo#v1.2.3', 'warning', 'github:owner/repo#<full-commit-hash>'],
+    ['owner/repo#main::path:packages/server', 'warning', 'owner/repo#<full-commit-hash>::path:packages/server'],
+    ['gitlab:group/sub/repo', 'warning', 'gitlab:group/sub/repo#<full-commit-hash>'],
+  ]);
+});
+
+test('mcp/unpinned-npx-package distinguishes hosted git commits from refs', async (t) => {
+  const commit = '0123456789abcdef0123456789abcdef01234567';
+  const cases = [
+    ['owner/repo', 1],
+    ['github:owner/repo', 1],
+    ['owner/repo#main', 1],
+    ['github:owner/repo#v1.2.3', 1],
+    [`owner/repo#${commit}`, 0],
+    [`github:owner/repo#${commit}`, 0],
+    ['owner/repo#0123456', 1],
+    [`owner/repo#${commit}${commit.slice(0, 24)}`, 0],
+    [`owner/repo#${commit}abc`, 1],
+    [`owner/repo#${commit}::path:packages/server`, 0],
+    ['owner/repo#main::path:packages/server', 1],
+    [`owner/repo#${commit}::unknown:value`, 0],
+    [`owner/repo#${commit}::main`, 1],
+    [`owner/repo#${commit}::${commit}`, 1],
+    [`owner/repo#${commit}::path:one::path:two`, 1],
+    [`owner/repo#${commit}::semver%3A%5E1`, 1],
+    [`owner/repo#${commit}%3A%3Apath%3Apackages/server`, 0],
+    [`owner/repo#${commit}%`, 1],
+    [`~/repo#${commit}`, 1],
+    ['owner/repo#semver:^1', 1],
+    ['owner/repo#semver:^1.2.3', 1],
+    [`gitlab:group/sub.group/repo#${commit}`, 0],
+    [`gist:${commit.slice(0, 32)}#${commit}`, 0],
+    [`gist:${commit.slice(0, 32)}`, 1],
+    [`\${OWNER}/repo#${commit}`, 1],
+    [`github:\${OWNER:-a}/repo#${commit}`, 1],
+    [`@scope/server#${commit}`, 1],
+    [`owner/repo#${commit.toUpperCase()}`, 1],
+  ];
+  const actual = [];
+  for (const [spec] of cases) {
+    const result = await scanTree(t, manifest(`      "command": "npx",\n      "args": ["-y", "${spec}"]`));
+    actual.push([spec, byRule(result, 'mcp/unpinned-npx-package').length]);
+  }
+  assert.deepEqual(actual, cases);
+});

@@ -2096,3 +2096,28 @@ test('repo/python-jwt-decode-verify-false caps findings and stays fast on open c
   assert.equal(byRule(result, JWT_RULE).length, 50);
   assert.ok(cpuNow() - start < 5000);
 });
+
+const PYTHON_SPLIT_DEFINITION_CASES = [
+  ['repo/python-tempfile-mktemp', 'from tempfile import mktemp', 'mktemp', 'mktemp()'],
+  ['repo/python-hashlib-weak-hash', 'from hashlib import md5', 'md5', 'md5(data)'],
+  ['repo/python-marshal-loads', 'from marshal import loads', 'loads', 'loads(raw)'],
+  ['repo/python-os-system', 'from os import system', 'system', 'system(cmd)'],
+  ['repo/python-shelve-open', 'from shelve import open', 'open', 'open(path)'],
+  ['repo/python-ssl-unverified-context', 'from ssl import _create_unverified_context', '_create_unverified_context', '_create_unverified_context()'],
+  ['repo/python-jwt-decode-verify-false', 'from jwt import decode', 'decode', 'decode(token, verify=False)', 'cmd, verify=False'],
+];
+
+for (const [rule, importLine, name, call, parameters = 'cmd'] of PYTHON_SPLIT_DEFINITION_CASES) {
+  test(`${rule} ignores a definition split with backslashes`, async (t) => {
+    const source = [
+      importLine,
+      'def \\',
+      `    ${name} \\`,
+      `    (${parameters}):`,
+      '        pass',
+      call,
+    ].join('\n');
+    const result = await scanTree(t, { 'definition.py': source });
+    assert.deepEqual(byRule(result, rule).map(({ line }) => line), [6], rule);
+  });
+}

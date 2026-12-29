@@ -1512,9 +1512,10 @@ const pythonSubprocessShellTrue = defineRule({
 
 // Import statements, function definitions and calls, read from masked text. A
 // definition is consumed so that its name is never read as a call. The gaps of a
-// call also take a backslash at the line end, which continues the line in Python.
+// definition and a call also take a backslash at the line end, which continues the
+// line in Python.
 const PYTHON_IMPORT_OR_CALL_RE =
-  /(?<![\w.])(?:from\s+(?<module>[\w.]+)\s+import\s+(?:\((?<bracket>[^()]*)\)|(?<names>(?:[^\n;\\]|\\(?:\r?\n|.))*))|import\s+(?<modules>(?:[^\n;\\]|\\(?:\r?\n|.))*)|def\s+\w+|(?<name>[A-Za-z_]\w*)(?:\s|\\\r?\n)*(?:\.(?:\s|\\\r?\n)*(?<attribute>[A-Za-z_]\w*)(?:\s|\\\r?\n)*)?\()/g;
+  /(?<![\w.])(?:from\s+(?<module>[\w.]+)\s+import\s+(?:\((?<bracket>[^()]*)\)|(?<names>(?:[^\n;\\]|\\(?:\r?\n|.))*))|import\s+(?<modules>(?:[^\n;\\]|\\(?:\r?\n|.))*)|def(?:\s|\\\r?\n)+\w+|(?<name>[A-Za-z_]\w*)(?:\s|\\\r?\n)*(?:\.(?:\s|\\\r?\n)*(?<attribute>[A-Za-z_]\w*)(?:\s|\\\r?\n)*)?\()/g;
 
 /** Where tempfile.mktemp is called, through the module or an imported name. */
 function mktempCalls(masked) {
