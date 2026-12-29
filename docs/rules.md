@@ -1064,10 +1064,11 @@ tags remain mutable unless the registry makes them immutable. A tag pinned by a
 valid digest is accepted.
 
 In a service with `build:`, the image is mostly the name of the project's own
-build, so it is not reported. Compose still [tries to pull it
-first](https://docs.docker.com/reference/compose-file/build/#using-build-and-image)
-unless `pull_policy` says `build` or `never`. With `pull_policy: always`, `daily`,
-`weekly` or `every_...` it is reported like any other image.
+build. It is reported only when `pull_policy` is `always`, `refresh`, `daily`,
+`weekly` or `every_<duration>`. Without `pull_policy`, Compose [tries to pull the
+image first and builds it when that
+fails](https://docs.docker.com/reference/compose-file/build/#using-build-and-image).
+That case, `missing` and `if_not_present` are not reported.
 
 Each file is judged alone, so `extends`, override files and a `.env` file are not
 read. Variables without a default are not resolved. A default such as

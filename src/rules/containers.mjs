@@ -1203,8 +1203,8 @@ const composeUserRoot = defineRule({
   },
 });
 
-/** The `pull_policy` values that pull a service's image even when Compose can build it. */
-const PULLS_BUILT_IMAGE = /^(?:always|daily|weekly|every_.+)$/;
+/** The `pull_policy` values that pull a service's image again although a copy is there. */
+const PULLS_AGAIN = /^(?:always|refresh|daily|weekly|every_(?:[0-9]+[wdhms])+)$/;
 
 const composeMutableImage = defineRule({
   id: 'container/compose-mutable-image',
@@ -1228,7 +1228,7 @@ const composeMutableImage = defineRule({
     for (const service of services) {
       // Next to `build` the image is mostly the name of the project's own build.
       // It is judged only when the pull policy asks for the registry's copy.
-      if (resolveBuild(service).length > 0 && !resolvePullPolicy(service).some((entry) => PULLS_BUILT_IMAGE.test(composeValue(entry.value)))) continue;
+      if (resolveBuild(service).length > 0 && !resolvePullPolicy(service).some((entry) => PULLS_AGAIN.test(composeValue(entry.value)))) continue;
       for (const entry of resolveImage(service)) {
         if (found.has(entry)) continue;
         const reference = composeValue(entry.value);

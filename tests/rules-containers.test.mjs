@@ -1476,6 +1476,8 @@ test('container/compose-mutable-image accepts version tags, digests, variables a
       '  built: {build: ., image: local/app:latest}',
       '  onlybuilt: {build: ., image: local/app:latest, pull_policy: build}',
       '  missing: {build: ., image: local/app:latest, pull_policy: missing}',
+      '  absent: {build: ., image: local/app:latest, pull_policy: if_not_present}',
+      '  never: {build: ., image: local/app:latest, pull_policy: never}',
       '  labelled: {image: node:22.1.0, labels: {image: node:latest}}',
       '  commented: {image: node:22.1.0} # image: node:latest',
     ].join('\n'),
@@ -1495,11 +1497,12 @@ test('container/compose-mutable-image reports a built service whose pull policy 
       '  always: {build: ., image: example/a:latest, pull_policy: always}',
       '  daily: {build: ., image: example/b, pull_policy: daily}',
       '  every: {build: ., image: example/c:edge, pull_policy: every_12h}',
+      '  refreshed: {build: ., image: example/f:latest, pull_policy: refresh}',
       '  merged: {<<: *pull, build: ., image: example/d:latest}',
       '  pinned: {build: ., image: example/e:1.2.3, pull_policy: always}',
     ].join('\n'),
   );
-  assert.deepEqual(byRule(result, COMPOSE_MUTABLE_IMAGE_RULE).map((entry) => entry.line), [3, 4, 5, 6]);
+  assert.deepEqual(byRule(result, COMPOSE_MUTABLE_IMAGE_RULE).map((entry) => entry.line), [3, 4, 5, 6, 7]);
 });
 
 test('container/compose-mutable-image reads defaults and merges once and honors overrides', async (t) => {
