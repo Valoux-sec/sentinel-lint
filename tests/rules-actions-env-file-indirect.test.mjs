@@ -157,6 +157,30 @@ test('a fixed delimiter cannot contain multiline text safely', async (t) => {
   assert.match(found[0].message, /random delimiter or remove the line breaks/);
 });
 
+test('overwriting the written key does not hide the unsafe write', async (t) => {
+  const yaml = workflow([
+    '      - env:',
+    '          BODY: ${{ github.event.comment.body }}',
+    '        run: |',
+    '          echo "BODY=$BODY" >> "$GITHUB_ENV"',
+    '          echo "BODY=fixed" >> "$GITHUB_ENV"',
+  ]);
+  const found = byRule(await scanWorkflow(t, yaml), ENV_FILE);
+  assert.equal(found.length, 1);
+  assert.match(found[0].message, /as KEY=VALUE/);
+});
+
+test('emptying the env file after the write is quiet', async (t) => {
+  const yaml = workflow([
+    '      - env:',
+    '          BODY: ${{ github.event.comment.body }}',
+    '        run: |',
+    '          echo "BODY=$BODY" >> "$GITHUB_ENV"',
+    '          : > "$GITHUB_ENV"',
+  ]);
+  assert.equal(byRule(await scanWorkflow(t, yaml), ENV_FILE).length, 0);
+});
+
 test('a copied variable is reported at its use in the write', async (t) => {
   const yaml = workflow([
     '      - env:',

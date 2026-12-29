@@ -547,7 +547,7 @@ export class OutputReader {
 
   entries(file, includeClean = false) {
     // One reading for each way that the file can be read. Each has the entries it found.
-    let readings = [{ found: new Map(), block: null, line: [], place: null, isLeft: false }];
+    let readings = [{ found: new Map(), block: null, line: [], place: null, isLeft: false, writeCandidates: [] }];
     let forks = 0;
     let blocks = 0;
     const store = (reading, key, value, { conditions, exits, start }, extra = {}) => {
@@ -557,14 +557,16 @@ export class OutputReader {
       const valueStart = value.find((piece) => typeof piece !== 'string' && piece.start !== undefined)?.start;
       const write = { name: key, start, conditions, exits, from: sourcesIn(value), unknown: value.some(holdsNothing), oneLine, valueStart, ...extra };
       found.set(name, [...(found.get(name) ?? []).filter((earlier) => !covers(write, earlier)), write]);
+      if (file === ENV_FILE && write.from.length > 0 && write.oneLine !== true) reading.writeCandidates.push(write);
       return write;
     };
     const isFresh = ({ block, line }) => block === null && line.length === 0;
-    const unite = (into, { found }) => {
+    const unite = (into, { found, writeCandidates = [] }) => {
       for (const [name, writes] of found) {
         const own = into.found.get(name);
         if (own !== writes) into.found.set(name, own === undefined ? writes : [...new Set([...own, ...writes])]);
       }
+      into.writeCandidates = [...new Set([...into.writeCandidates, ...writeCandidates])];
     };
     const fork = (reading, changes) => {
       forks += 1;
@@ -573,7 +575,7 @@ export class OutputReader {
         return false;
       }
       const { block } = reading;
-      readings.push({ ...reading, block: block === null ? null : { ...block, value: [...block.value] }, line: [...reading.line], ...changes, found: new Map(reading.found) });
+      readings.push({ ...reading, block: block === null ? null : { ...block, value: [...block.value] }, line: [...reading.line], ...changes, found: new Map(reading.found), writeCandidates: [...reading.writeCandidates] });
       return true;
     };
     // Readings that stand at the same place are one again.
@@ -625,7 +627,7 @@ export class OutputReader {
         const open = reading.block?.opened ?? reading.place?.conditions ?? [];
         if (isFresh(reading) || (!segment.isNew && (reading.isLeft || isWithin(open, segment.conditions)))) continue;
         reading.isLeft = true;
-        const fresh = { block: null, line: [], place: null, isLeft: false };
+        const fresh = { block: null, line: [], place: null, isLeft: false, writeCandidates: [] };
         if (!fork(reading, fresh)) Object.assign(reading, fresh);
       }
       if (readings.length > 1) tidy();
@@ -659,7 +661,7 @@ export class OutputReader {
       }
       return [{ ...last, from: [...new Set([...last.from, ...writes.flatMap(({ from }) => from)])], unknown, oneLine }];
     });
-    return { writes };
+    return { writes, writeCandidates: [...new Set(readings.flatMap(({ writeCandidates }) => writeCandidates))] };
   }
 }
 
@@ -910,6 +912,7 @@ export function followOutputs(model, { file, isClean, shellOf, report }) {
 
     let outputWrites = [];
     let envWrites = [];
+    let envWriteCandidates = [];
     if (reader === 'posix') {
       const readerFile = new OutputReader(marks);
       const { diagnostics } = analyzeShellTaint(masked, initial, { ...shellOf(step), outputs: readerFile });
@@ -918,10 +921,12 @@ export function followOutputs(model, { file, isClean, shellOf, report }) {
       outputWrites = readerFile.outputs();
       const result = readerFile.envWrites();
       envWrites = result.writes;
+      envWriteCandidates = result.writeCandidates;
     } else {
       const collected = collectPowerShellEnvWrites(text, initial);
       for (const { code, message } of collected.diagnostics) report(code, message);
       envWrites = powerShellEnvEntries(collected.writes);
+      envWriteCandidates = envWrites;
     }
 
     const outputs = new Map();
@@ -944,10 +949,13 @@ export function followOutputs(model, { file, isClean, shellOf, report }) {
         }
         const values = write.from.map((source) => sources.get(source));
         if (values.some((value) => value === undefined)) continue;
-        if (isEnvInjectionWrite(write, values)) injections.push({ write, values });
         const key = write.name.toLowerCase();
         if (isRunnerResetVariable(key)) continue;
         env.set(key, envRecord(step, write.name, write, values));
+      }
+      for (const write of envWriteCandidates) {
+        const values = write.from.map((source) => sources.get(source));
+        if (!values.some((value) => value === undefined) && isEnvInjectionWrite(write, values)) injections.push({ write, values });
       }
     }
     return { outputs, env, injections };
