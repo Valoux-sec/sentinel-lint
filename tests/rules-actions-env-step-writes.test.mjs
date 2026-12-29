@@ -186,6 +186,11 @@ test('a conditional fixed PowerShell write in the same step does not clear an un
   assert.equal(byRule(await scanWorkflow(t, yaml), DATAFLOW).length, 1);
 });
 
+test('a fixed PowerShell write inside an uncalled function does not clear an untrusted value', async (t) => {
+  const yaml = powerShellWorkflow('"TITLE=$env:B" >> $env:GITHUB_ENV\nfunction stopHere { "TITLE=fixed" >> $env:GITHUB_ENV }', 'Invoke-Expression "$env:TITLE"');
+  assert.equal(byRule(await scanWorkflow(t, yaml), DATAFLOW).length, 1);
+});
+
 test('a fixed PowerShell write after exit does not clear an untrusted value', async (t) => {
   const yaml = powerShellThreeSteps('exit 1\n"TITLE=fixed" >> $env:GITHUB_ENV');
   assert.equal(byRule(await scanWorkflow(t, yaml), DATAFLOW).length, 1);

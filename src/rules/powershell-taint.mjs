@@ -1890,7 +1890,7 @@ class EnvWriteWalk extends Walk {
   capture(value) {
     if (value === null || value === undefined || value.literal === null || value.list === true) return;
     const { literal } = value;
-    const uncertain = this.skipDepth > 0 || this.endStack.some((frame) => frame.ended);
+    const uncertain = this.skipDepth > 0 || this.inside !== null || this.endStack.some((frame) => frame.ended);
     const expressionAt = new Map();
     const useAt = new Map();
     for (let index = 0; index < literal.value.length; index += 1) {
