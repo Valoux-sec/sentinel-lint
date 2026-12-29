@@ -43,7 +43,7 @@ const SETTING_NAMES = new Set([
 const PUBLIC_ACL_VALUES = [
   'public-read',
   'public-read-write',
-  'website',
+  'authenticated-read',
 ];
 
 // The parts of Terraform code that matter here, read from left to right.
@@ -418,7 +418,10 @@ const publicBucketAcl = defineRule({
     const findings = [];
     for (const { name, text, word, block, offset } of settingsOf(ctx, PUBLIC_ACL_NAMES)) {
       let message;
-      if (name === 'acl' && PUBLIC_ACL_VALUES.includes(text)) {
+      if (name === 'acl' && text === 'authenticated-read') {
+        message =
+          'S3 bucket ACL "authenticated-read" lets every AWS account read the bucket, not only the users of the owner\'s account. Remove the ACL and keep the bucket private.';
+      } else if (name === 'acl' && PUBLIC_ACL_VALUES.includes(text)) {
         message = `S3 bucket ACL "${text}" grants public access. Remove the public ACL and keep the bucket private.`;
       } else if (name === 'block_public_acls' && word === 'false' && block?.type === 'resource' && block.labels[0] === ACCESS_BLOCK) {
         message = 'S3 public access block disables blocking public ACLs. Set block_public_acls to true.';

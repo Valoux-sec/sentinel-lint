@@ -2801,7 +2801,8 @@ section. Plain HTTP index URLs have a rule of their own.
 Severity: `critical` | CWE: CWE-732 | Applies to: `**/*.tf`
 
 Flags Terraform S3 bucket ACLs set to `public-read`, `public-read-write` or
-`website`. It also flags `aws_s3_bucket_public_access_block` resources that
+`authenticated-read`, which grants read access to every AWS account, not only
+the users of the bucket owner's account. It also flags `aws_s3_bucket_public_access_block` resources that
 set `block_public_acls = false`, disabling the protection against public ACLs.
 
 ```hcl
