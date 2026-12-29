@@ -1942,6 +1942,9 @@ starts, is skipped only when nothing in the file looks like its key. All of this
   call that looks at a prefix, such as `value.startswith("...")`,
   `value.startsWith('...')` or `strings.HasPrefix(value, "...")`
 
+A key that is cut into pieces of fewer than 16 characters, and stored away from every header,
+does not look like one. When the only header of the file is in such a check, it is missed.
+
 The patterns match synthetic formats only. No real credential is embedded in
 this repository or its tests.
 
