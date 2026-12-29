@@ -5,7 +5,7 @@ import { byRule, cpuNow, scanTree } from './helpers.mjs';
 const RULE_ID = 'terraform/public-bucket-acl';
 
 test('detects all supported public S3 ACL values', async (t) => {
-  const values = ['public-read', 'public-read-write', 'website'];
+  const values = ['public-read', 'public-read-write'];
 
   for (const value of values) {
     const result = await scanTree(t, {
@@ -19,6 +19,34 @@ test('detects all supported public S3 ACL values', async (t) => {
     assert.equal(findings.length, 1);
     assert.equal(findings[0].severity, 'critical');
     assert.equal(findings[0].line, 2);
+    assert.equal(findings[0].message, `S3 bucket ACL "${value}" grants public access. Remove the public ACL and keep the bucket private.`);
+  }
+});
+
+test('reports authenticated-read as readable by every AWS account', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_s3_bucket_acl" "example" {
+  acl = "authenticated-read"
+}`,
+  });
+
+  const findings = byRule(result, RULE_ID);
+
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].line, 2);
+  assert.match(findings[0].message, /every AWS account/);
+  assert.doesNotMatch(findings[0].message, /grants public access/);
+});
+
+test('does not report ACLs that are not public', async (t) => {
+  for (const value of ['"private"', '"log-delivery-write"', '"aws-exec-read"', '"website"', 'var.acl']) {
+    const result = await scanTree(t, {
+      'main.tf': `resource "aws_s3_bucket_acl" "example" {
+  acl = ${value}
+}`,
+    });
+
+    assert.deepEqual(byRule(result, RULE_ID), [], value);
   }
 });
 
