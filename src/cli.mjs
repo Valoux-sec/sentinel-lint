@@ -292,7 +292,8 @@ export function parseArgv(argv) {
     options.command = positionals.shift();
   }
   if (positionals.length > 1) {
-    throw new UsageError(`unexpected extra argument "${positionals[1]}"`);
+    const reason = options.command === null ? `: "${positionals[0]}" is not a command, so it was read as the path` : '';
+    throw new UsageError(`unexpected extra argument "${positionals[1]}"${reason}`);
   }
   options.target = positionals.length === 1 ? positionals[0] : null;
   options.command = options.command ?? 'scan';

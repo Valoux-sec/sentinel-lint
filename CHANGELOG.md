@@ -13,6 +13,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Fixed
 
+- A mistyped command such as `sentinel-lint scna .` is named in the error. Before, the error only spoke of the path behind it.
 - The plugin example in the documentation works with `npx` and in the GitHub Action, where the package is not installed next to the plugin. A plugin that imports `sentinel-lint` and does not find it now gets an error that says what to do.
 - The commands that a report names start with `npx sentinel-lint` when the scan was started with npx. Before, they began with `sentinel-lint`, which is not found when it is not installed. The README says how to install it.
 - `repo/hardcoded-token` no longer reports code that only checks how a private key starts and ends, as Home Assistant does with `startswith` and `endswith`. A header that stands anywhere else in a file with an end line is still reported.
