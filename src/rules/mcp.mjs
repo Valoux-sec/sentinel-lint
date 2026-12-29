@@ -157,23 +157,44 @@ export function isPinnedPackageSpec(spec) {
   return !/^(?:latest|next|beta|canary|nightly|\*)$/i.test(version);
 }
 
+const NPX_VALUE_OPTIONS = new Set([
+  '-p', '-w', '--package', '--call', '--workspace', '--allow-scripts',
+  '--auth-type', '--cache', '--ca', '--cafile', '--cert', '--fetch-retries', '--fetch-retry-maxtimeout',
+  '--fetch-retry-mintimeout', '--fetch-timeout', '--globalconfig', '--https-proxy', '--key', '--loglevel',
+  '--maxsockets', '--metrics-registry', '--node-options', '--noproxy', '--otp', '--prefix', '--proxy',
+  '--registry', '--script-shell', '--shell', '--userconfig',
+]);
+const NPX_BOOLEAN_OPTIONS = new Set([
+  '-y', '--yes', '--version', '--help', '--workspaces', '--include-workspace-root', '--strict-allow-scripts',
+  '--dangerously-allow-all-scripts', '--prefer-online', '--prefer-offline', '--offline', '--ignore-scripts',
+  '--force', '--legacy-peer-deps',
+]);
+
+function npxOptionTakesValue(value) {
+  if (NPX_VALUE_OPTIONS.has(value)) return true;
+  if (NPX_BOOLEAN_OPTIONS.has(value) || value.startsWith('--no-')) return false;
+  return /^--[A-Za-z][A-Za-z0-9-]*$/.test(value);
+}
+
 export function findNpxPackage(args) {
+  const valueOptions = [];
+  const found = (arg) => (arg === undefined || arg.value === null ? null : { ...arg, valueOptions });
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (arg.value === null) continue;
     const value = arg.value;
-    if (value === '--registry' || value === '--loglevel') {
-      index += 1;
+    if (value === '--') return found(args[index + 1]);
+    if (value === '-p' || value === '--package') return found(args[index + 1]);
+    if (value.startsWith('--package=')) return { ...arg, value: value.slice('--package='.length), valueOptions };
+    if (value === '-c' || value === '--call' || value.startsWith('--call=')) return null;
+    if (value.startsWith('-')) {
+      if (!value.includes('=') && npxOptionTakesValue(value)) {
+        if (args[index + 1]?.value !== null) valueOptions.push(value);
+        index += 1;
+      }
       continue;
     }
-    if (value === '-p' || value === '--package') {
-      const next = args[index + 1];
-      return next !== undefined && next.value !== null ? { ...next, value: next.value } : null;
-    }
-    if (value.startsWith('--package=')) return { ...arg, value: value.slice('--package='.length) };
-    if (value === '-c' || value === '--call') return null;
-    if (value.startsWith('-')) continue;
-    return arg;
+    return found(arg);
   }
   return null;
 }
@@ -272,15 +293,18 @@ const unpinnedNpx = defineRule({
       const registry = canonicalRegistryPackageSpec(spec);
       const hosted = hostedGitShorthand(spec);
       const pinName = registry === null ? packageNameOf(pkg.value) : registry.name;
+      const valueNote = pkg.valueOptions.length === 0
+        ? ''
+        : ` The value${pkg.valueOptions.length === 1 ? '' : 's'} of ${pkg.valueOptions.map((option) => `"${option}"`).join(', ')} ${pkg.valueOptions.length === 1 ? 'is' : 'are'} not repeated.`;
 
       findings.push({
         line: pkg.node.line,
         column: pkg.node.column,
         message: variablePicksPackage(pkg.value)
-          ? `MCP server "${serverName(server)}" runs npx with "${pkg.value}", where a variable picks the package. Its value can bring in unreviewed code; write the package name and an exact version.`
+          ? `MCP server "${serverName(server)}" runs npx with "${pkg.value}", where a variable picks the package. Its value can bring in unreviewed code; write the package name and an exact version.${valueNote}`
           : hosted !== null
-            ? `MCP server "${serverName(server)}" runs npx with "${pkg.value}" and no full commit hash. A branch, a tag or a version range can lead to another commit later, and that code runs unreviewed; pin "${hosted.pin}".`
-            : `MCP server "${serverName(server)}" runs npx with "${pkg.value}" and no exact version. A new upstream release can execute unreviewed code; pin "${pinName}@<version>".`,
+            ? `MCP server "${serverName(server)}" runs npx with "${pkg.value}" and no full commit hash. A branch, a tag or a version range can lead to another commit later, and that code runs unreviewed; pin "${hosted.pin}".${valueNote}`
+            : `MCP server "${serverName(server)}" runs npx with "${pkg.value}" and no exact version. A new upstream release can execute unreviewed code; pin "${pinName}@<version>".${valueNote}`,
       });
     }
     return findings;

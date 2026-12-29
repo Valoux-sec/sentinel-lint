@@ -1861,7 +1861,9 @@ the MCP client.
 Pin a registry package with an exact version, as in `@scope/server@1.4.2`,
 and update deliberately. Hosted git shorthand such as `github:owner/repo` or
 `owner/repo` uses `#<full-commit-hash>` instead. A branch, a tag or a `semver:`
-range after `#` is not pinned.
+range after `#` is not pinned. Values of npx options in front of the package,
+such as a registry or a token option, are not repeated in findings; the option
+is named instead.
 
 ## mcp/shell-metacharacter-arg
 

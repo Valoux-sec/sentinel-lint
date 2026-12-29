@@ -13,6 +13,10 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 - `terraform/public-bucket-acl` now reports the `authenticated-read` ACL, which every AWS account can read, and no longer reports `website`, which is not a canned S3 ACL.
 
+### Fixed
+
+- `mcp/unpinned-npx-package` reads npm exec options in front of the package and does not repeat their values in a finding. An option such as `--token` is named instead, so a made up or real value there does not leak into logs.
+
 ## [0.20.0] - 2026-12-29
 
 ### Added
