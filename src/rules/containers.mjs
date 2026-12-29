@@ -592,6 +592,51 @@ const mutableBaseImage = defineRule({
   },
 });
 
+const mutableCopyImage = defineRule({
+  id: 'container/mutable-copy-image',
+  title: 'Dockerfile COPY --from uses an external image with a floating tag',
+  category: 'container',
+  severity: 'warning',
+  cwe: 'CWE-1357',
+  owasp: [OWASP_INTEGRITY],
+  docsUrl: DOCS + 'containermutable-copy-image',
+  rationale:
+    'COPY --from can pull a separate image when the source is not a build stage. An external image without a tag, on latest, or on a floating channel tag can change when its publisher pushes a new build, changing the files copied into this image without a repository change.',
+  fix: 'Pin every external COPY --from image to a full version tag such as nginx:1.27.4 or, better, an immutable @sha256 digest, and update it through reviewed changes.',
+  match: isDockerfile,
+  check(ctx) {
+    const collected = collectDockerInstructionResult(ctx.text);
+    const priorStages = new Set();
+    const findings = [];
+    for (const instruction of collected.instructions) {
+      if (instruction.instruction === 'FROM') {
+        const { alias } = parseFromInstruction(instruction.text);
+        if (alias !== null) priorStages.add(alias);
+        continue;
+      }
+      if (instruction.instruction !== 'COPY') continue;
+      const copyFrom = copyFromValue(instruction.text, collected.escapeToken);
+      if (copyFrom.invalid || copyFrom.value === null) continue;
+      const reference = copyFrom.value.trim();
+      // Numeric sources name build stages, not external images.
+      if (/^[0-9]+$/.test(reference)) continue;
+      const reason = mutableBaseImageReason(reference, priorStages);
+      if (reason === null) continue;
+      if (findings.length >= MAX_MUTABLE_BASE_FINDINGS) {
+        reportFindingLimit(ctx, MAX_MUTABLE_BASE_FINDINGS);
+        return findings;
+      }
+      const shown = reference.length > MAX_IMAGE_REF_LENGTH ? `${reference.slice(0, MAX_IMAGE_REF_LENGTH)}...` : reference;
+      findings.push({
+        line: instruction.line,
+        column: instruction.column,
+        message: `COPY --from image "${shown}" ${reason}. Pin a full version tag or an @sha256 digest.`,
+      });
+    }
+    return findings;
+  },
+});
+
 const remoteAdd = defineRule({
   id: 'container/remote-add',
   title: 'Dockerfile ADD fetches a remote HTTP URL',
@@ -1186,4 +1231,5 @@ export const containerRules = Object.freeze([
   composeApparmorUnconfined,
   composeUserRoot,
   composeMutableImage,
+  mutableCopyImage,
 ]);

@@ -938,6 +938,49 @@ earlier `AS <alias>` stages and values containing build variables such as
 Leading `FROM` flags such as `--platform=` are ignored when reading the image
 reference, and findings are capped at 100 per file.
 
+## container/mutable-copy-image
+
+This Dockerfile copies files from an external image with no tag or with a
+floating tag. The pulled files can change without any change to the repository.
+Pin a full version tag or, better, an immutable digest.
+
+- Severity: warning
+- CWE: CWE-1357
+- OWASP: A08:2021-Software and Data Integrity Failures
+- Files: `Dockerfile`, `Dockerfile.*` and `*.dockerfile`
+
+Docker's [multi-stage build guide](https://docs.docker.com/build/building/multi-stage/)
+section "Use an external image as a stage" says `COPY --from` can copy from a
+separate image and that the client pulls the image if necessary. Its example is
+`COPY --from=nginx:latest`. [Docker Hub tag mutability](https://docs.docker.com/docker-hub/repos/manage/hub-images/immutable-tags/)
+says tags can be changed to reference a different image by default, while
+[Docker image digests](https://docs.docker.com/dhi/core-concepts/digests/) are
+immutable.
+
+```dockerfile
+# finding
+FROM alpine:3.20
+COPY --from=nginx:latest /etc/nginx.conf /nginx.conf
+COPY --from=example/tools /tool /tool
+
+# safe
+FROM alpine:3.20
+COPY --from=nginx:1.27.4 /etc/nginx.conf /nginx.conf
+COPY --from=example/tools@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef /tool /tool
+```
+
+Untagged external images, `latest` in any case, and the floating channel tags
+`stable`, `edge`, `nightly` and `canary` are reported. Full version tags and dated
+snapshot tags are accepted as reviewed version pins, and a valid digest is
+accepted even when a `latest` tag precedes it. Earlier stage aliases and numeric
+stage references stay clean because they do not pull an external image. Values
+containing build variables are not resolved.
+
+The rule reads the real leading `--from=` flag, including backslash continuations
+and the active parser escape character. Malformed or repeated flags, a `--from`
+written after the source path, comments, `RUN --mount=...from=...` and `ONBUILD
+COPY` are not covered. Findings are capped at 100 per file.
+
 ## container/compose-mutable-image
 
 This Compose service pulls an image with no tag or with a floating tag. A later
