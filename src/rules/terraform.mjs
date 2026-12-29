@@ -12,6 +12,7 @@ const S3_VERSIONING_NAMES = new Set(['enabled', 'status']);
 const DYNAMODB_PITR_NAMES = new Set(['enabled']);
 const CLOUDTRAIL_VALIDATION_NAMES = new Set(['enable_log_file_validation']);
 const RDS_ENCRYPTION_NAMES = new Set(['storage_encrypted']);
+const ELASTICACHE_AT_REST_NAMES = new Set(['at_rest_encryption_enabled']);
 const RDS_RESOURCE_TYPES = new Set(['aws_db_instance', 'aws_rds_cluster']);
 const RDS_PUBLICLY_ACCESSIBLE_NAMES = new Set(['publicly_accessible']);
 const RDS_PUBLIC_RESOURCE_TYPES = new Set(['aws_db_instance', 'aws_rds_cluster_instance']);
@@ -36,6 +37,7 @@ const SETTING_NAMES = new Set([
   ...DYNAMODB_PITR_NAMES,
   ...CLOUDTRAIL_VALIDATION_NAMES,
   ...RDS_ENCRYPTION_NAMES,
+  ...ELASTICACHE_AT_REST_NAMES,
   ...RDS_PUBLICLY_ACCESSIBLE_NAMES,
   ...KMS_ROTATION_NAMES,
   ...IMDS_NAMES,
@@ -1028,6 +1030,38 @@ const dynamodbPitrDisabled = defineRule({
   },
 });
 
+const elasticacheAtRestEncryptionDisabled = defineRule({
+  id: 'terraform/elasticache-at-rest-encryption-disabled',
+  title: 'ElastiCache at-rest encryption is disabled',
+  category: 'terraform',
+  severity: 'warning',
+  cwe: 'CWE-311',
+  docsUrl: DOCS + 'terraformelasticache-at-rest-encryption-disabled',
+  rationale:
+    'An ElastiCache replication group with at-rest encryption explicitly disabled stores cached data and backups unencrypted on disk. This can expose sensitive data if the underlying storage or a backup is accessed without authorization.',
+  fix: 'Set at_rest_encryption_enabled = true on the aws_elasticache_replication_group resource.',
+  appliesTo: ['**/*.tf'],
+  check(ctx) {
+    const findings = [];
+    for (const { text, word, block, offset } of settingsOf(ctx, ELASTICACHE_AT_REST_NAMES)) {
+      // Terraform reads the string "false" as the value false.
+      if ((word ?? text) !== 'false' || block?.type !== 'resource' || block.labels[0] !== 'aws_elasticache_replication_group') {
+        continue;
+      }
+      if (findings.length === MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      findings.push({
+        ...positionAt(ctx.text, offset),
+        message:
+          'ElastiCache replication group explicitly disables at-rest encryption. Set at_rest_encryption_enabled to true.',
+      });
+    }
+    return findings;
+  },
+});
+
 /**
  * The resource that owns a metadata_options block, for a plain block and for
  * `dynamic "metadata_options"` whose settings stand in its `content` block.
@@ -1112,4 +1146,5 @@ export const terraformRules = Object.freeze([
   s3BucketVersioningDisabled,
   dynamodbPitrDisabled,
   imdsV1Allowed,
+  elasticacheAtRestEncryptionDisabled,
 ]);

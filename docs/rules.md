@@ -3297,6 +3297,37 @@ off either way. Variables and the results of functions are not resolved.
 Comments, strings and heredocs are skipped, and findings are capped at 100 per
 file.
 
+## terraform/elasticache-at-rest-encryption-disabled
+
+Severity: `warning` | CWE: CWE-311 | Applies to: `**/*.tf`
+
+Flags an `aws_elasticache_replication_group` resource that explicitly sets
+`at_rest_encryption_enabled = false`. Cached data and backups are then stored
+unencrypted on disk, which can expose sensitive data if the storage or a backup
+is accessed without authorization.
+
+```hcl
+# finding
+resource "aws_elasticache_replication_group" "cache" {
+  replication_group_id       = "cache"
+  at_rest_encryption_enabled = false
+}
+
+# clean
+resource "aws_elasticache_replication_group" "cache" {
+  replication_group_id       = "cache"
+  at_rest_encryption_enabled = true
+}
+```
+
+Set `at_rest_encryption_enabled = true`. The default of a left out setting
+depends on the engine: the AWS provider uses `false` for `redis` and `true` for
+`valkey`. This rule only reads a written `false`, and it does not report a left
+out setting. The string `"false"` counts too, because Terraform reads it as
+`false`. Comments, strings and heredoc text are skipped. Other resource types,
+`data` and `module` blocks do not match. Variables and expressions are not
+resolved. Findings are capped at 100 per file.
+
 ## Adding a rule
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for the contract and

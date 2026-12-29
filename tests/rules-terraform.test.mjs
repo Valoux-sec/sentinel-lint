@@ -527,6 +527,79 @@ test('caps DynamoDB point-in-time recovery findings at 100 per file', async (t) 
   assert.ok(result.diagnostics.some((d) => d.code === 'finding-limit'));
 });
 
+const ELASTICACHE_AT_REST_RULE_ID = 'terraform/elasticache-at-rest-encryption-disabled';
+
+test('flags ElastiCache replication groups that disable at-rest encryption', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_elasticache_replication_group" "cache" {
+  replication_group_id = "cache"
+
+  at_rest_encryption_enabled = false
+}
+resource "aws_elasticache_replication_group" "quoted" { at_rest_encryption_enabled = "false" }
+`,
+  });
+  const findings = byRule(result, ELASTICACHE_AT_REST_RULE_ID);
+  assert.equal(findings.length, 2);
+  assert.deepEqual(findings.map((f) => [f.line, f.column]), [[4, 3], [6, 57]]);
+  assert.equal(findings[0].severity, 'warning');
+  assert.equal(findings[0].cwe, 'CWE-311');
+  assert.match(findings[0].message, /at_rest_encryption_enabled/);
+});
+
+test('keeps enabled, defaulted and unresolved ElastiCache at-rest settings clean', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_elasticache_replication_group" "safe" {
+  at_rest_encryption_enabled = true
+}
+resource "aws_elasticache_replication_group" "defaulted" {
+  replication_group_id = "defaulted"
+}
+resource "aws_elasticache_replication_group" "variable" {
+  at_rest_encryption_enabled = var.encrypted
+}
+`,
+  });
+  assert.deepEqual(byRule(result, ELASTICACHE_AT_REST_RULE_ID), []);
+});
+
+test('ignores ElastiCache at-rest settings in comments, strings, heredocs and other resources', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `# resource "aws_elasticache_replication_group" "comment" { at_rest_encryption_enabled = false }
+/* resource "aws_elasticache_replication_group" "comment" { at_rest_encryption_enabled = false } */
+locals { note = "at_rest_encryption_enabled = false" }
+resource "aws_elasticache_replication_group" "cache" {
+  replication_group_id = "cache"
+
+  # at_rest_encryption_enabled = false
+  /* at_rest_encryption_enabled = false */
+  description = "at_rest_encryption_enabled = false"
+  note = <<-EOT
+    at_rest_encryption_enabled = false
+  EOT
+  at_rest_encryption_enabled = true
+}
+resource "aws_elasticache_cluster" "other" { at_rest_encryption_enabled = false }
+resource "aws_elasticache_serverless_cache" "serverless" { at_rest_encryption_enabled = false }
+resource "aws_instance" "instance" { at_rest_encryption_enabled = false }
+module "cache" { at_rest_encryption_enabled = false }
+data "aws_elasticache_replication_group" "read" { at_rest_encryption_enabled = false }
+`,
+    'example.txt': 'resource "aws_elasticache_replication_group" "ignored" { at_rest_encryption_enabled = false }',
+  });
+  assert.deepEqual(byRule(result, ELASTICACHE_AT_REST_RULE_ID), []);
+});
+
+test('caps ElastiCache at-rest encryption findings at 100 per file', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': Array.from({ length: 105 }, (_, i) =>
+      `resource "aws_elasticache_replication_group" "cache_${i}" { at_rest_encryption_enabled = false }`).join('\n'),
+  });
+  const findings = byRule(result, ELASTICACHE_AT_REST_RULE_ID);
+  assert.equal(findings.length, 100);
+  assert.ok(result.diagnostics.some((d) => d.code === 'finding-limit'));
+});
+
 const RDS_RULE_ID = 'terraform/unencrypted-rds-instance';
 
 test('detects explicit unencrypted storage on RDS instances and clusters', async (t) => {
