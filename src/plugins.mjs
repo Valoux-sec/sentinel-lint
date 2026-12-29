@@ -88,7 +88,7 @@ export async function loadPluginRules(pluginPaths, configDir, options = {}) {
       namespace = await import(url.href);
     } catch (error) {
       // A plugin is resolved from its own folder, where npx and a global install put nothing.
-      const hint = error?.code === 'ERR_MODULE_NOT_FOUND' && error.message.includes("package 'sentinel-lint'")
+      const hint = /^(?:ERR_)?MODULE_NOT_FOUND$/.test(error?.code) && /(?:package|module) 'sentinel-lint'/.test(error.message)
         ? '. Run "npm install --save-dev sentinel-lint" in the project of the plugin, or leave the import out and export the rule as a plain object'
         : '';
       throw new PluginError(`could not import plugin ${pluginPath}: ${error.message}${hint}`);

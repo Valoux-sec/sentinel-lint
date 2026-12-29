@@ -442,4 +442,11 @@ test('the log says where the findings are when it does not list them', async (t)
   assert.doesNotMatch((await runAction(t, { ...vulnerable, SENTINEL_INPUT_FORMAT: 'text' })).stdout, pointer);
   assert.doesNotMatch((await runAction(t, { ...vulnerable, GITHUB_STEP_SUMMARY: '' })).stdout, pointer);
   assert.doesNotMatch((await runAction(t)).stdout, pointer);
+
+  // The summary has a row for 20 of them.
+  const many = await runAction(t, (temp) => ({ GITHUB_WORKSPACE: temp, SENTINEL_INPUT_PATH: 'many' }), async (temp) => {
+    await mkdir(path.join(temp, 'many'));
+    await writeFile(path.join(temp, 'many', 'a.js'), 'eval(input);\n'.repeat(21));
+  });
+  assert.match(many.stdout, /^sentinel-lint: the worst 20 findings are listed in the summary of this workflow run$/m);
 });
