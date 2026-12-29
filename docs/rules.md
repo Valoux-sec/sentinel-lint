@@ -210,7 +210,7 @@ it unsafely in the shell script, turning data back into code. Use the variable
 only as a double-quoted data argument, never as a command or inside eval,
 source, or shell -c.
 
-- Severity: error, or warning for [inputs that only the project sets](#who-can-write-an-input)
+- Severity: error, or warning for [inputs that only the project sets](#who-can-write-an-input) or a here-string passed to an unknown program or a named script
 - CWE: CWE-94
 - Files: workflow files and composite action metadata
 
@@ -256,15 +256,32 @@ is accepted for `python3` and `deno`, and `awk` takes the value with
 A program behind `sudo` or `env` is followed too, but not one that another tool
 starts, such as `uv run python -c`.
 
-The input of a command counts as well. A here-string such as `<<< "$NAME"` and
-text in a pipe are followed into shells, interpreters such as `python3`, `read`,
-loops, functions, files and the script of `bash -c`. A here-string is accepted
-only where it is certain to be data: for `read` and `mapfile`, whose variables are
-followed, and for programs such as `jq`, `grep` or `git commit -F -` when their
-output goes to the log, to `$GITHUB_OUTPUT`, to the job summary, into a variable
-or into a comparison in `[[ ]]`. Every other here-string is reported. Behind a
-plain pipe, as in `echo "$NAME" | tool`, a program that sentinel-lint does not
-know is not reported.
+A here-string such as `<<< "$NAME"` supplies text to a command. Bash 4.4 and
+later and zsh also keep `<<< $NAME` in one piece. Quote the value to preserve
+spaces in older Bash. Support in `sh` depends on the shell. Dash rejects this
+syntax.
+
+The rule follows here-strings and pipes into shells, interpreters, `read`,
+loops, functions, files and the script of `bash -c`. A bare `python3`, `node` or
+`bash` runs its standard input as code. Quoting the here-string cannot prevent
+that. `parallel` can build commands from the input and `xargs` builds command
+arguments from it.
+
+The rule accepts data read by `read` and `mapfile` and follows the variables
+they set. It also accepts programs such as `jq`, `jaq`, `gojq`, `grep` and
+`git commit -F -` when their output goes to the log, to `$GITHUB_OUTPUT`, to
+the job summary, into a variable or into a comparison in `[[ ]]`. This includes
+`docker login`, `podman login` and `helm registry login` with `--password-stdin`.
+
+A here-string passed to an unknown program, to a named script such as
+`node check.js` or to fixed inline code such as `python3 -c 'print(input())'`
+gets a warning to check how it uses the text. The rule does not read the script.
+It keeps the error when it sees a way to run text in the inline code. Shells,
+consoles and commands that start one, such as `python3 manage.py shell` or
+`uv run python -`, keep the error. A use that runs the text takes precedence.
+Other here-strings are still reported when the rule cannot follow the output,
+for example into a file. An unknown program behind a plain pipe, as in
+`echo "$NAME" | tool`, is not reported.
 
 Within the same script, the rule tracks text that echo or printf writes to a
 file, the expansions of an unquoted here-document such as `cat > file <<EOF`,
@@ -455,7 +472,7 @@ has `^` and `$` around all of it and only lets such letters, digits and signs th
 branch leaves with `exit` or, in a function, `return`. `grep -E '^...$'` is no such test, because one
 good line is enough for it.
 
-Not followed: values in `$GITHUB_ENV`, artifacts and caches, outputs of actions and
+Not followed for outputs: artifacts and caches, outputs of actions and
 reusable workflows, `core.setOutput`, the old `::set-output`, writes from PowerShell,
 cmd, Python and other languages and from text run by `eval`, `bash -c` or `trap`, keys that are
 not known, and `BASH_REMATCH`. The
@@ -464,16 +481,54 @@ output of a program that is not known to print its text, such as
 outputs have more than 50,000 characters in one file, the rest is not followed and
 the scan says so.
 
+### Values that pass through GITHUB_ENV
+
+An untrusted value that a step writes to `$GITHUB_ENV` is followed into later
+steps of the same job or composite action. The step that writes it does not see
+the new value, a step `env:` overrides it for that step, and another job does
+not see it. A shell use such as `eval "$NAME"`, an unquoted `$NAME` and a
+`${{ env.NAME }}` in `run:` are reported when the variable can hold untrusted
+text. The interpolation finding is reported even inside quotes because the
+expression is expanded before the shell reads them.
+
+The POSIX reader uses the same file model as for outputs: `KEY=VALUE`,
+`KEY<<END`, redirections, pipes, blocks, functions, copies, conditional writes
+and truncation. A later fixed write clears an earlier value only when it stands
+plainly in the script. One in an `if`, a loop, a `try` or a PowerShell function,
+behind a step `if:` other than `always()`, `success()` or `!cancelled()`, or after
+an explicit `exit`, `return` or `throw` does not, also when every branch writes a
+fixed value. Write the fixed value once behind the branches, or give it a name of
+its own. `continue-on-error` decides
+whether the job continues after the step, not whether the write ran. Whether
+an ordinary command fails is not modeled, so a fixed write after such a
+command is treated as running. PowerShell redirections and simple writes
+through `Out-File`, `Add-Content` or `Set-Content` are read as well, including
+pipeline input, positional arguments, `-Path` and `-LiteralPath`, shortened
+options and the `ac` alias. A path that is not the env file is not read. Only
+variables whose key is known are followed into later uses. Multiline text
+that can add other entries is reported once at the write by
+`actions/env-file-injection`; it does not make every later variable use a
+dataflow finding.
+
+Entries named for the runner's default variables, every `RUNNER_*` name and
+`NODE_OPTIONS` are not followed, because those values do not survive as
+written. A custom name such as `GITHUB_BRANCH_NAME` is followed.
+
+Not followed here: writes from cmd, Python and other languages, writes inside
+text run by `eval`, `bash -c` or `trap`, keys that are not known, artifacts and
+caches, and exact control flow. A conditional write is treated as able to have
+happened, and a conditional fixed write is never trusted as the only overwrite.
+
 The rule is deterministic. It does not model job or workflow env propagation,
-matrix, artifact or cache handoff, the full shell grammar or control flow, or
+matrix, artifact or cache handoff beyond the env file values above, the full shell grammar or control flow, or
 cross-step file dataflow. Direct
 untrusted `${{ ... }}` interpolation in `run:` remains owned by
 `actions/script-injection` and is not double-counted here. If a here-document
 ending is shell dependent, the scan is marked incomplete instead of choosing one
 reading silently.
 
-Related evidence identifies the env assignment, the writes to `GITHUB_OUTPUT` and job
-`outputs:` on the way, the first copy assignment when one is present, and up to four
+Related evidence identifies the env assignment, the writes to `GITHUB_OUTPUT` or
+`GITHUB_ENV` and job `outputs:` on the way, the first copy assignment when one is present, and up to four
 unsafe shell uses. Additional uses are omitted by the evidence cap and counted in the
 finding message.
 
@@ -573,6 +628,41 @@ jobs:
 Use a trusted registry's full SHA-256 digest for both references and update pins
 through a reviewed dependency update.
 
+## actions/unpinned-docker-action
+
+This workflow runs a Docker image as an action without pinning it to a SHA-256
+digest. A tag can move to different code without a workflow change. Pin the image
+to `repository@sha256:` followed by 64 hexadecimal characters.
+
+- Severity: warning
+- CWE: CWE-829
+- OWASP: A08:2021-Software and Data Integrity Failures
+- Files: workflow files and composite action metadata
+
+GitHub's guide to [using pre-written building blocks](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/find-and-customize-actions)
+section "Referencing a container on Docker Hub" describes the
+`docker://{image}:{tag}` syntax and strongly recommends verifying the image's
+integrity before use. [Docker image digests](https://docs.docker.com/dhi/core-concepts/digests/)
+are immutable, unlike tags, which can be reused or changed.
+
+```yaml
+# finding
+- uses: docker://alpine:3.8
+
+# safe
+- uses: docker://alpine:3.20@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+```
+
+Every `uses:` value beginning with `docker://` needs a full SHA-256 digest,
+including images with full version tags. Missing, partial, malformed and
+wrong-algorithm digests are reported. A tag may precede the digest, and registry
+ports and quoted references are supported. GitHub does not read expressions
+in `uses:`, so an expression does not count as a pin.
+
+Comments, scripts, arbitrary `image` inputs and `uses:` values in ordinary YAML
+files outside the workflow and action metadata globs stay clean. Shared aliases
+produce one finding per reference. Findings are capped at 100 per file.
+
 ## actions/write-all-permissions
 
 - Severity: error
@@ -644,7 +734,9 @@ finding still matters because those defaults can change without a code review.
 Flags attacker controlled GitHub expressions written to `GITHUB_ENV` or
 `GITHUB_PATH`. Those files are runner command files, not ordinary output. A
 pull request title, issue body, branch name or dispatch input written there can
-poison later steps or alter executable resolution.
+poison later steps or alter executable resolution. The rule also reports one
+write in which such text reaches `GITHUB_ENV` through a shell or PowerShell
+variable and can contain line breaks.
 
 ```yaml
 # finding
@@ -661,6 +753,16 @@ write to `GITHUB_ENV` does not become dangerous merely because a later command
 prints untrusted text to stdout. `${{ github.env }}`, `$env:GITHUB_ENV`,
 `%GITHUB_ENV%` and a `{ ... } >> file` group count as the file. Continuation lines, heredocs, CRLF input and
 multiline GitHub expressions are followed.
+
+In a simple `KEY=VALUE` write, line breaks in attacker controlled text can add
+any other variable. The rule reports that write once, at the value in the
+writing script. A `KEY<<END` block is reported when `END` is fixed text, since
+the same line in the value can end the block. Use a random delimiter or remove
+the line breaks before writing. The write is quiet when the value is one line
+by nature, when something such as `tr -d '\n'` surely removes the line breaks,
+and when the delimiter is random or not known. A write whose untrusted
+expression stands in the command directly already has the finding above and is
+not reported twice.
 
 An expression that can only be fixed text, true or false, such as
 `${{ inputs.beta && 'beta' || 'latest' }}`, is not reported. A matrix key can
@@ -937,6 +1039,111 @@ earlier `AS <alias>` stages and values containing build variables such as
 `ARG` (for example `ARG TAG=latest` with `FROM node:${TAG}`) are not resolved.
 Leading `FROM` flags such as `--platform=` are ignored when reading the image
 reference, and findings are capped at 100 per file.
+
+## container/mutable-copy-image
+
+This Dockerfile copies files from an external image with no tag or with a
+floating tag. The pulled files can change without any change to the repository.
+Pin a full version tag or, better, an immutable digest.
+
+- Severity: warning
+- CWE: CWE-1357
+- OWASP: A08:2021-Software and Data Integrity Failures
+- Files: `Dockerfile`, `Dockerfile.*` and `*.dockerfile`
+
+Docker's [multi-stage build guide](https://docs.docker.com/build/building/multi-stage/)
+section "Use an external image as a stage" says `COPY --from` can copy from a
+separate image and that the client pulls the image if necessary. Its example is
+`COPY --from=nginx:latest`. [Docker Hub tag mutability](https://docs.docker.com/docker-hub/repos/manage/hub-images/immutable-tags/)
+says tags can be changed to reference a different image by default, while
+[Docker image digests](https://docs.docker.com/dhi/core-concepts/digests/) are
+immutable.
+
+```dockerfile
+# finding
+FROM alpine:3.20
+COPY --from=nginx:latest /etc/nginx.conf /nginx.conf
+COPY --from=example/tools /tool /tool
+
+# safe
+FROM alpine:3.20
+COPY --from=nginx:1.27.4 /etc/nginx.conf /nginx.conf
+COPY --from=example/tools@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef /tool /tool
+```
+
+Untagged external images, `latest` in any case, and the floating channel tags
+`stable`, `edge`, `nightly` and `canary` are reported. Full version tags and dated
+snapshot tags are accepted as reviewed version pins, and a valid digest is
+accepted even when a `latest` tag precedes it. Earlier stage aliases and numeric
+stage references stay clean because they do not pull an external image. Values
+containing build variables are not resolved.
+
+`--from` can also name a [build context](https://docs.docker.com/reference/cli/docker/buildx/build/#build-context)
+that the build command or a Compose file defines. One bare word, such as
+`--from=resources`, is therefore reported only when it is the name of a [Docker
+Official Image](https://hub.docker.com/u/library), because only those have a
+one-word name on Docker Hub. A build context that is named like an image
+or replaces one is not seen.
+
+The rule reads the real leading `--from=` flag, including backslash continuations
+and the active parser escape character. Malformed or repeated flags, a `--from`
+written after the source path, comments, `RUN --mount=...from=...` and `ONBUILD
+COPY` are not covered. Findings are capped at 100 per file.
+
+## container/compose-mutable-image
+
+This Compose service pulls an image with no tag or with a floating tag. A later
+pull can run different code without any change to the repository. Pin a full
+version tag or, better, an immutable digest.
+
+- Severity: warning
+- CWE: CWE-1357
+- OWASP: A08:2021-Software and Data Integrity Failures
+- Files: Compose YAML files
+
+The [Compose service reference](https://docs.docker.com/reference/compose-file/services/)
+describes services as containers backed by a Docker image. [Docker Hub tag
+mutability](https://docs.docker.com/docker-hub/repos/manage/hub-images/immutable-tags/)
+says tags are mutable by default and can be changed to reference a different
+image. [Docker image digests](https://docs.docker.com/dhi/core-concepts/digests/)
+are immutable and ensure the same image is pulled every time.
+
+```yaml
+# finding
+services:
+  web:
+    image: nginx:latest
+  worker:
+    image: example/worker
+
+# safe
+services:
+  web:
+    image: nginx:1.27.4
+  worker:
+    image: example/worker@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+```
+
+Untagged images, `latest` in any case, and the floating channel tags `stable`,
+`edge`, `nightly` and `canary` are reported. Full version tags and dated snapshot
+tags are accepted as reviewed version pins, although a digest is stronger because
+tags remain mutable unless the registry makes them immutable. A tag pinned by a
+valid digest is accepted.
+
+In a service with `build:`, the image is mostly the name of the project's own
+build. It is reported only when `pull_policy` is `always`, `refresh`, `daily`,
+`weekly` or `every_<duration>`. Without `pull_policy`, Compose [tries to pull the
+image first and builds it when that
+fails](https://docs.docker.com/reference/compose-file/build/#using-build-and-image).
+That case, `missing` and `if_not_present` are not reported.
+
+Each file is judged alone, so `extends`, override files and a `.env` file are not
+read. Variables without a default are not resolved. A default such as
+`${TAG:-latest}` is read, so it is reported when it resolves to a floating tag.
+Comments, unused extension blocks, nested keys such as a label named `image`, and
+ordinary YAML files whose names do not contain `compose` stay clean. Aliases and
+`<<` merge keys are followed, a service's own `image` or `build` overrides a merged
+one, and shared anchors produce one finding. Findings are capped at 100 per file.
 
 ## container/remote-add
 
@@ -1788,16 +1995,22 @@ A token is also skipped when its own shape shows that nobody was given it:
 The folder and the name of a file never matter here. A key in a test is reported as
 critical like any other, because many of them work.
 
-A PEM private key header without its end is skipped only when nothing in the file
-looks like its key. All of this has to be true:
+A PEM private key header that no key follows, as in code that checks how a text
+starts, is skipped only when nothing in the file looks like its key. All of this has to be true:
 
 - a closing quote, a backtick, a slash that ends a regular expression or `...`
   comes right after the header
 - no key-like text comes after it, which is 16 or more base64 characters with a
   digit or a plus sign among them, also when they are split over several
   strings or lines
-- the file has no `-----END` marker and no run of 40 or more such characters,
-  before or after the header
+- the file has no run of 40 or more such characters, before or after the header
+- when the file also has an `-----END` marker, no such text of 16 or more
+  characters stands before the header either, and the header is the only text in a
+  call that looks at a prefix, such as `value.startswith("...")`,
+  `value.startsWith('...')` or `strings.HasPrefix(value, "...")`
+
+A key that is cut into short pieces, of about a dozen characters each, and stored away from
+every header does not look like one. When the only header of the file is in such a check, it is missed.
 
 The patterns match synthetic formats only. No real credential is embedded in
 this repository or its tests.
@@ -2043,6 +2256,10 @@ Pass the command and its arguments as a list and omit `shell=True` (or set
 Flags Python calls to `yaml.load()` that do not specify a safe loader, as well
 as calls to `yaml.unsafe_load()`. Safe loaders include `yaml.SafeLoader` and
 `yaml.CSafeLoader`. `yaml.FullLoader` is also accepted.
+
+Other loader names stay quiet, because the file does not say whether they are safe. So does a call with `**options`, a
+`Loader` that the file defines itself or imports under that name (`from yaml import CSafeLoader as Loader`), and a file
+that gives `yaml` another value, such as `yaml = YAML()` of ruamel.yaml.
 
 Comments, string literals and docstrings are masked so examples or documentation
 mentioning unsafe YAML loading do not trigger findings.
@@ -2359,6 +2576,34 @@ Not covered: `options=dict(verify_signature=False)`, options passed by position
 or in parentheses, a key that is joined, escaped or an f-string, calls inside an
 f-string, values passed through a variable such as `options=opts` or
 `verify=flag`, `**kwargs`, `jwt.decode_complete` and `jwt.PyJWT().decode`.
+
+## repo/python-jinja-autoescape-false
+
+- Severity: warning
+- CWE: CWE-79
+- Files: `**/*.py`
+
+Flags a Jinja2 `Environment` created with `autoescape=False`. In a web
+page, a value that a user controls can then run as a script. The
+[Jinja2 documentation](https://jinja.palletsprojects.com/en/stable/api/#jinja2.Environment)
+recommends `select_autoescape` for HTML templates.
+
+```python
+from jinja2 import Environment, select_autoescape
+
+Environment(autoescape=False)                            # finding
+Environment(loader=..., autoescape=False)                # finding
+Environment(autoescape=True)                             # clean
+Environment(autoescape=select_autoescape(["html"]))      # clean
+```
+
+Imported names such as `import jinja2 as j2`, `from jinja2 import Environment`
+and `from jinja2 import Environment as Env` are followed. Comments, string
+literals and `Environment` classes imported from other modules are ignored.
+Only the explicit `autoescape=False` is flagged. A bare `Environment()` does not
+escape either, but it is not reported, because Jinja2 is also used for text that
+is not HTML. For such a template you can
+[suppress the finding](configuration.md#inline-suppression) on its line.
 
 ## supply-chain/lifecycle-script
 

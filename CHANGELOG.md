@@ -4,6 +4,30 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+### Added
+
+- Added `repo/python-insecure-yaml-load` (CWE-502), which reports `yaml.load()` without a loader or with `Loader`, `CLoader`, `UnsafeLoader` or `CUnsafeLoader`, and `yaml.unsafe_load()`. Thanks to @avantikaab1507.
+
+## [0.20.0] - 2026-12-29
+
+### Added
+
+- `actions/expression-dataflow` follows untrusted text that a step writes to `$GITHUB_ENV` into the later steps of the same job or composite action, in POSIX shells and PowerShell. A use is reported only when it is unsafe, such as `eval "$NAME"`, an unquoted `$NAME` or `${{ env.NAME }}` in `run:`. A later fixed write clears the value when it stands plainly in the script, not in a branch, a loop or a step whose `if:` can skip it. PowerShell redirection and simple `Out-File`, `Add-Content` and `Set-Content` forms are covered. `actions/env-file-injection` now also reports a write in which such text can contain line breaks, once, at the value.
+- Added `container/compose-mutable-image` (CWE-1357), which reports a Compose service whose image has no tag, or `latest`, `stable`, `edge`, `nightly` or `canary`. A service with `build:` is reported only when its `pull_policy` is `always`, `refresh`, `daily`, `weekly` or `every_<duration>`.
+- Added `container/mutable-copy-image` (CWE-1357), which reports a Dockerfile `COPY --from` that takes files out of an external image with such a tag or none. A one-word name that is not a Docker Official Image is taken as a named build context.
+- Added `actions/unpinned-docker-action` (CWE-829), which reports `uses: docker://...` without a full SHA-256 digest.
+- Added `repo/python-jinja-autoescape-false` (CWE-79), which reports a Jinja2 `Environment` that is created with `autoescape=False`.
+
+### Fixed
+
+- The log of the GitHub Action says that the findings, or the worst 20 of them, are listed in the summary of the run. Before, a red step showed only their number.
+- A mistyped command such as `sentinel-lint scna .` is named in the error. Before, the error only spoke of the path behind it.
+- The plugin example in the documentation works with `npx` and in the GitHub Action, where the package is not installed next to the plugin. A plugin that imports `sentinel-lint` and does not find it now gets an error that says what to do.
+- The commands that a report names start with `npx sentinel-lint` when the scan was started with npx. Before, they began with `sentinel-lint`, which is not found when it is not installed. The README says how to install it.
+- `actions/expression-dataflow` now describes `<<<` as input. It accepts more data readers, including `jaq`, `gojq` and registry logins with `--password-stdin`, and warns for an unknown program, a named script or fixed inline code on its own. It still reports text that a shell, an interpreter or a console it knows reads from a here-string as an error. The new messages change baseline fingerprints for affected findings. Review those entries when updating a baseline.
+- `repo/hardcoded-token` no longer reports code that only checks how a private key starts and ends, as Home Assistant does with `startswith` and `endswith`. A header that stands anywhere else in a file with an end line is still reported.
+- `repo/python-subprocess-shell-true` and `repo/python-verify-false` no longer read a function definition as a call when a backslash at the end of a line splits `def` from the name, and they read a call that is split that way.
+
 ## [0.19.0] - 2026-12-29
 
 ### Added

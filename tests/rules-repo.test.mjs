@@ -113,6 +113,7 @@ test('repo/hardcoded-token leaves a private key header that no key can follow cl
   const result = await scanTree(t, {
     'docs/keys.md': `The file must start with \`${PEM_HEADER}\`.\n`,
     'src/check.js': `export const isPem = (text) => /^${PEM_HEADER}/.test(text);\n`,
+    'src/flow.py': `def valid(value):\n    return value.startswith("${PEM_HEADER}") and value.endswith(\n        "-----END PRIVATE KEY-----"\n    )\n`,
   });
   assert.deepEqual(byRule(result, 'repo/hardcoded-token'), []);
 });
@@ -129,6 +130,9 @@ test('repo/hardcoded-token still reports a private key header that a key can fol
     'pieces.js': `const parts = ["${PEM_HEADER}", "MI", "IE", "vQ", "IB", "AD", "AN", "Bg", "kq", "hk", "iG", "9w", "0B"];\n`,
     'later.js': `const doc = "${PEM_HEADER}";\nconst body = "${PEM_BODY}";\n`,
     'end.js': `const pem = '${PEM_HEADER}';\nconst end = '-----END PRIVATE KEY-----';\n`,
+    'short-pieces.js': `const a = '${PEM_BODY.slice(0, 12)}';\nconst b = '${PEM_BODY.slice(12, 24)}';\nconst c = '${PEM_BODY.slice(24, 36)}';\nconst ok = (text) => text.startsWith('-----BEGIN CERTIFICATE-----');\nconst pem = '${PEM_HEADER}' + a + b + c + '-----END PRIVATE KEY-----';\n`,
+    'pieces-above.js': `const a = '${PEM_BODY.slice(0, 24)}';\nconst b = '${PEM_BODY.slice(24, 48)}';\nconst pem = '${PEM_HEADER}' + a + b + '-----END PRIVATE KEY-----';\n`,
+    'pieces-below.js': `const end = '-----END PRIVATE KEY-----';\nconst pem = '${PEM_HEADER}';\nconst a = '${PEM_BODY.slice(0, 24)}';\n`,
     'above.js': `const end = '-----END PRIVATE KEY-----';\nconst body = '${PEM_BODY}';\nconst pem = '${PEM_HEADER}' + body + end;\n`,
     'above-without-end.js': `const body = '${PEM_BODY.slice(0, 52)}';\nconst pem = '${PEM_HEADER}' + '\\n' + body;\n`,
     'ellipsis.md': `${PEM_HEADER}...${PEM_BODY}\n`,
@@ -2097,7 +2101,6 @@ test('repo/python-jwt-decode-verify-false caps findings and stays fast on open c
   assert.ok(cpuNow() - start < 5000);
 });
 
-
 const PYTHON_SPLIT_DEFINITION_CASES = [
   ['repo/python-tempfile-mktemp', 'from tempfile import mktemp', 'mktemp', 'mktemp()'],
   ['repo/python-hashlib-weak-hash', 'from hashlib import md5', 'md5', 'md5(data)'],
@@ -2106,6 +2109,8 @@ const PYTHON_SPLIT_DEFINITION_CASES = [
   ['repo/python-shelve-open', 'from shelve import open', 'open', 'open(path)'],
   ['repo/python-ssl-unverified-context', 'from ssl import _create_unverified_context', '_create_unverified_context', '_create_unverified_context()'],
   ['repo/python-jwt-decode-verify-false', 'from jwt import decode', 'decode', 'decode(token, verify=False)', 'cmd, verify=False'],
+  ['repo/python-subprocess-shell-true', 'from subprocess import run', 'run', 'run(cmd, shell=True)', 'cmd, shell=True'],
+  ['repo/python-verify-false', 'from requests import get', 'get', 'get(url, verify=False)', 'url, verify=False'],
 ];
 
 for (const [rule, importLine, name, call, parameters = 'cmd'] of PYTHON_SPLIT_DEFINITION_CASES) {
@@ -2118,10 +2123,87 @@ for (const [rule, importLine, name, call, parameters = 'cmd'] of PYTHON_SPLIT_DE
       '        pass',
       call,
     ].join('\n');
-    const result = await scanTree(t, { 'definition.py': source });
-    assert.deepEqual(byRule(result, rule).map(({ line }) => line), [6], rule);
+    const nameAtBracket = [importLine, 'def \\', `    ${name}(${parameters}):`, '        pass', call].join('\n');
+    const result = await scanTree(t, { 'definition.py': source, 'name.py': nameAtBracket });
+    assert.deepEqual(byRule(result, rule).map(({ file, line }) => `${file}:${line}`).sort(), ['definition.py:6', 'name.py:5'], rule);
   });
 }
+
+// --- repo/python-jinja-autoescape-false ---
+
+test('repo/python-jinja-autoescape-false flags Environment with autoescape=False', async (t) => {
+  const result = await scanTree(t, {
+    'app.py': [
+      'from jinja2 import Environment',
+      'env = Environment(autoescape=False)',
+    ].join('\n'),
+  });
+  const findings = byRule(result, 'repo/python-jinja-autoescape-false');
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].line, 2);
+  assert.equal(findings[0].severity, 'warning');
+  assert.equal(findings[0].cwe, 'CWE-79');
+});
+
+test('repo/python-jinja-autoescape-false flags module-qualified and aliased imports', async (t) => {
+  const result = await scanTree(t, {
+    'a.py': ['import jinja2', 'env = jinja2.Environment(autoescape=False)'].join('\n'),
+    'b.py': ['from jinja2 import Environment as Env', 'env = Env(autoescape=False)'].join('\n'),
+    'c.py': ['import jinja2 as j2', 'env = j2.Environment(autoescape=False)'].join('\n'),
+  });
+  assert.equal(byRule(result, 'repo/python-jinja-autoescape-false').length, 3);
+});
+
+test('repo/python-jinja-autoescape-false flags autoescape=False among other arguments', async (t) => {
+  const result = await scanTree(t, {
+    'app.py': [
+      'from jinja2 import Environment, FileSystemLoader',
+      'env = Environment(loader=FileSystemLoader("templates"), autoescape=False)',
+    ].join('\n'),
+  });
+  assert.equal(byRule(result, 'repo/python-jinja-autoescape-false').length, 1);
+});
+
+test('repo/python-jinja-autoescape-false stays clean for safe autoescape values', async (t) => {
+  const result = await scanTree(t, {
+    'app.py': [
+      'from jinja2 import Environment, select_autoescape',
+      'env1 = Environment(autoescape=True)',
+      'env2 = Environment(autoescape=select_autoescape(["html", "xml"]))',
+      'env3 = Environment()',
+    ].join('\n'),
+  });
+  assert.deepEqual(byRule(result, 'repo/python-jinja-autoescape-false'), []);
+});
+
+test('repo/python-jinja-autoescape-false ignores comments and strings', async (t) => {
+  const result = await scanTree(t, {
+    'app.py': [
+      'from jinja2 import Environment',
+      '# env = Environment(autoescape=False)',
+      'DOC = """Environment(autoescape=False)"""',
+      "MSG = 'Environment(autoescape=False)'",
+    ].join('\n'),
+  });
+  assert.deepEqual(byRule(result, 'repo/python-jinja-autoescape-false'), []);
+});
+
+test('repo/python-jinja-autoescape-false ignores other modules with autoescape', async (t) => {
+  const result = await scanTree(t, {
+    'app.py': [
+      'from other import Environment',
+      'env = Environment(autoescape=False)',
+    ].join('\n'),
+  });
+  assert.deepEqual(byRule(result, 'repo/python-jinja-autoescape-false'), []);
+});
+
+test('repo/python-jinja-autoescape-false caps findings per file', async (t) => {
+  const result = await scanTree(t, {
+    'many.py': 'from jinja2 import Environment\n' + 'env = Environment(autoescape=False)\n'.repeat(60),
+  });
+  assert.equal(byRule(result, 'repo/python-jinja-autoescape-false').length, 50);
+});
 
 test('repo/python-insecure-yaml-load flags unsafe YAML loading calls', async (t) => {
   const result = await scanTree(t, {
@@ -2253,5 +2335,49 @@ test('repo/python-insecure-yaml-load accepts parenthesized safe loaders and unpa
   assert.equal(
     byRule(result, 'repo/python-insecure-yaml-load').length,
     0,
+  );
+});
+
+test('repo/python-insecure-yaml-load still reads a file with an import fallback', async (t) => {
+  const result = await scanTree(t, {
+    'fallback.py': [
+      'try:',
+      '    import yaml',
+      'except ImportError:',
+      '    yaml = None',
+      '',
+      'data = yaml.load(content)',
+    ].join('\n') + '\n',
+  });
+
+  assert.deepEqual(byRule(result, 'repo/python-insecure-yaml-load').map(({ line }) => line), [6]);
+});
+
+test('repo/python-insecure-yaml-load knows what the name Loader stands for', async (t) => {
+  const result = await scanTree(t, {
+    'fast.py': [
+      'import yaml',
+      'try:',
+      '    from yaml import CSafeLoader as Loader',
+      'except ImportError:',
+      '    from yaml import SafeLoader as Loader',
+      'data = yaml.load(content, Loader=Loader)',
+    ].join('\n') + '\n',
+    'own.py': [
+      'import yaml',
+      'class Loader(yaml.SafeLoader):',
+      '    pass',
+      'data = yaml.load(content, Loader)',
+    ].join('\n') + '\n',
+    'alias.py': [
+      'import yaml as y',
+      'data = y.load(content, Loader=y.Loader)',
+      'data = y.load(content, Loader=y.SafeLoader)',
+    ].join('\n') + '\n',
+  });
+
+  assert.deepEqual(
+    byRule(result, 'repo/python-insecure-yaml-load').map(({ file, line }) => `${file}:${line}`),
+    ['alias.py:2'],
   );
 });

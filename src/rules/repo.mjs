@@ -1317,9 +1317,11 @@ const tlsRejectUnauthorizedFalse = defineRule({
 // does not count, and a bracketed import may run over several lines. An import
 // from another module is consumed whole so its names are never read as a plain
 // `import`, and `def run(cmd, shell=True)` declares a function and calls
-// nothing.
+// nothing. A backslash at the line end continues the line in Python, so the gaps
+// of a definition and a call take it like a space.
+const PYTHON_GAP = String.raw`(?:\s|\\\r?\n)`;
 const pythonCallPartRe = (modules, argument) => new RegExp(
-  String.raw`(?<![\w.])(?:from\s+(?<fromModule>${modules.join('|')})\s+import\s+(?:\((?<fromBracket>[^()]*)\)|(?<fromLine>(?:[^\n;\\]|\\(?:\r?\n|.))*))|from\s+(?:[A-Za-z_][\w.]*|\.+[A-Za-z_][\w.]*|\.+)\s+import\s+(?:\([^()]*\)|(?:[^\n;\\]|\\(?:\r?\n|.))*)|import\s+(?<imports>(?:[^\n;\\]|\\(?:\r?\n|.))*)|def\s+[A-Za-z_]\w*\s*\(|(?<lambda>lambda)\b|(?<name>[A-Za-z_]\w*)\s*(?:\.\s*(?<attribute>[A-Za-z_]\w*)\s*)?\()|[()[\]{},]|:(?!=)|(?<![\w.])(?<argument>${argument})\b`, 'g');
+  String.raw`(?<![\w.])(?:from\s+(?<fromModule>${modules.join('|')})\s+import\s+(?:\((?<fromBracket>[^()]*)\)|(?<fromLine>(?:[^\n;\\]|\\(?:\r?\n|.))*))|from\s+(?:[A-Za-z_][\w.]*|\.+[A-Za-z_][\w.]*|\.+)\s+import\s+(?:\([^()]*\)|(?:[^\n;\\]|\\(?:\r?\n|.))*)|import\s+(?<imports>(?:[^\n;\\]|\\(?:\r?\n|.))*)|def${PYTHON_GAP}+[A-Za-z_]\w*${PYTHON_GAP}*\(|(?<lambda>lambda)\b|(?<name>[A-Za-z_]\w*)${PYTHON_GAP}*(?:\.${PYTHON_GAP}*(?<attribute>[A-Za-z_]\w*)${PYTHON_GAP}*)?\()|[()[\]{},]|:(?!=)|(?<![\w.])(?<argument>${argument})\b`, 'g');
 
 const PYTHON_IMPORT_NAME_RE = /^([A-Za-z_]\w*|\*)(?:\s+as\s+([A-Za-z_]\w*))?$/;
 const PYTHON_MODULE_NAME_RE = /^([A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*)(?:\s+as\s+([A-Za-z_]\w*))?$/;
@@ -1487,12 +1489,15 @@ function pythonInsecureYamlCalls(text, onLimit = () => {}) {
   const masked = maskPythonSource(text);
   const findings = [];
 
-  // Do not trust yaml after it has been rebound.
-  const reassignsYaml =
-    /(?:^|[;\n])\s*(?:global\s+|nonlocal\s+)?yaml\s*(?::\s*[^=\n]+)?(?:=(?!=)|:=|\+=|-=|\*=|\/=|\/\/=|%=|&=|\|=|\^=|>>=|<<=)/m.test(masked);
+  // Do not trust yaml after it has been rebound. `yaml = None` is the usual
+  // fallback of an optional import and leaves the calls as they are.
+  const reassignsYaml = /(?:^|;)[ \t]*yaml[ \t]*(?::[^=;\n]+)?=(?!=|[ \t]*None\b)/m.test(masked);
 
   if (reassignsYaml) return findings;
 
+  const ownNames = new Set(
+    [...masked.matchAll(/\b(?:class|as)[ \t]+(C?(?:Unsafe)?Loader)\b/g)].map((match) => match[1]),
+  );
   let scanned = 0;
 
   for (const start of importedCalls(masked, 'yaml', ['load', 'unsafe_load'])) {
@@ -1559,11 +1564,15 @@ function pythonInsecureYamlCalls(text, onLimit = () => {}) {
       }
     }
 
+    const [, module, name] =
+      /^(?:(\w+)\s*\.\s*)?(Loader|CLoader|UnsafeLoader|CUnsafeLoader)$/.exec(loaderValue ?? '') ?? [];
+    // `y.Loader` counts when the call is `y.load`. A bare `Loader` can be the file's own
+    // class or another name for the safe one: `from yaml import CSafeLoader as Loader`.
     const unsafeLoader =
-      loaderValue !== null &&
-      /^(?:yaml\s*\.\s*)?(?:Loader|CLoader|UnsafeLoader|CUnsafeLoader)$/.test(
-        loaderValue,
-      );
+      name !== undefined &&
+      (module === undefined
+        ? !ownNames.has(name)
+        : module === 'yaml' || module === /^\w+/.exec(masked.slice(start, openParen))[0]);
 
     // Missing loader or a known unsafe loader is reportable.
     // Safe and custom/unknown loaders are intentionally ignored.
@@ -2481,6 +2490,43 @@ const pythonJwtDecodeVerifyFalse = defineRule({
   },
 });
 
+const jinjaAutoescapeFalseCalls = pythonCallFinder(
+  new Map([['jinja2', new Set(['Environment'])]]),
+  String.raw`autoescape\s*=\s*False\b(?=(?:\s|\\\r?\n)*(?:[,)]|$))`,
+  true,
+);
+
+const pythonJinjaAutoescapeFalse = defineRule({
+  id: 'repo/python-jinja-autoescape-false',
+  title: 'Jinja2 Environment created with autoescape disabled',
+  category: 'repo',
+  severity: 'warning',
+  cwe: 'CWE-79',
+  docsUrl: DOCS + 'repopython-jinja-autoescape-false',
+  rationale:
+    'A Jinja2 Environment with autoescape=False renders template variables without HTML escaping. In a web page, a value that a user controls can then run as a script. Templates for other text, such as code or mail without HTML, do not need it.',
+  fix: 'Pass autoescape=select_autoescape(["html", "xml"]) to the Environment, or set autoescape=True for HTML templates.',
+  appliesTo: ['**/*.py'],
+  check(ctx) {
+    if (!hasWords(ctx.text, 'jinja2', 'autoescape', 'False')) return [];
+    const findings = [];
+    for (const { index } of jinjaAutoescapeFalseCalls(maskPythonSource(ctx.text))) {
+      if (findings.length >= MAX_TOKENS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
+        break;
+      }
+      const { line, column } = positionAt(ctx.text, index);
+      findings.push({
+        line,
+        column,
+        message:
+          'Jinja2 Environment is created with autoescape=False, so template variables are not HTML escaped. Use autoescape=select_autoescape(...) for HTML templates.',
+      });
+    }
+    return findings;
+  },
+});
+
 export const repoRules = Object.freeze([
   hardcodedToken,
   dangerousEval,
@@ -2501,4 +2547,5 @@ export const repoRules = Object.freeze([
   pythonHashlibWeakHash,
   pythonVerifyFalse,
   pythonJwtDecodeVerifyFalse,
+  pythonJinjaAutoescapeFalse,
 ]);

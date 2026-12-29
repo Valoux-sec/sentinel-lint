@@ -48,6 +48,8 @@ const INPUTS = {
     `import yaml\n${fill('yaml.load(')}`,
     true,
   ],
+  'empty lines beside a YAML import in Python': ['a.py', `import yaml\n${fill('\n')}`],
+  'annotations beside a YAML import in Python': ['a.py', `import yaml\n${fill(';yaml:')}`],
   'nested exec calls': ['a.js', `child_process ${fill('exec(')}`],
   'tests that never close': ['.github/workflows/a.yml', shellStep(fill('[[ $T && '))],
   'copies of one descriptor on a nested block': [
