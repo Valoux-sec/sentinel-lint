@@ -1509,10 +1509,12 @@ const PYTHON_NAME_RE = new RegExp([
   String.raw`[()[\]{};]`,
 ].join('|'), 'g');
 
+const PYTHON_CONDITION_END_RE = /\b(?:if|elif|while|and|or|not|in|is)\s+$/;
+
 /**
  * Reads what the names of a Python file stand for, in masked text, and gives each call to
  * `onCall`. A name has one value in each scope: a name with two different values is unknown, and
- * None counts as no value. A call sees what its own scope has set so far and all that the scopes
+ * None or False counts as no value. A call sees what its own scope has set so far and all that the scopes
  * around it set, which only `known`, the result of an earlier reading, can tell.
  */
 function readPythonNames(masked, budget, known = [], onCall = () => {}) {
@@ -1547,7 +1549,8 @@ function readPythonNames(masked, budget, known = [], onCall = () => {}) {
   };
   const valueOf = (expression) => {
     const path = /^[\s(]*(\w+(?:\s*\.\s*\w+)*)[\s)]*$/.exec(expression)?.[1];
-    if (path === undefined || path === 'None') return path ?? 'unknown';
+    if (path === undefined) return 'unknown';
+    if (path === 'None' || path === 'False') return 'None';
     const [first, ...members] = path.split(/\s*\.\s*/);
     return members.reduce((value, member) => YAML_NAMES.get(`${value}.${member}`) ?? 'unknown', lookup(first));
   };
@@ -1603,7 +1606,11 @@ function readPythonNames(masked, budget, known = [], onCall = () => {}) {
     } else if (assigned !== undefined) {
       if (depth > 0) continue;
       const [statement] = masked.slice(end, end + 300).split(/[\n;]/, 1);
-      const value = valueOf(statement.slice(statement.indexOf('=') + 1));
+      // In `if yaml: options = {}` the colon belongs to the condition.
+      if (/^\s*:/.test(statement) && PYTHON_CONDITION_END_RE.test(masked.slice(Math.max(0, match.index - 12), match.index))) continue;
+      const right = statement.slice(statement.indexOf('=') + 1);
+      // With a bracket left open, the value goes on in the next line.
+      const value = right.split('(').length > right.split(')').length ? 'unknown' : valueOf(right);
       // A function under another name, as in `load = yaml.load`, is not followed.
       for (const name of assigned.split(',')) assignments.push([name.trim(), value.endsWith('load') ? 'unknown' : value]);
     } else if (call !== undefined) {

@@ -2473,6 +2473,23 @@ yaml.load(content, Loader=unknown)
 if safe: loader = yaml.SafeLoader
 yaml.load(content, Loader=loader)
 `,
+  'a value that goes on in the next line': `
+import yaml
+def read(text, trusted=False):
+    loader = (yaml.Loader
+              if trusted else yaml.SafeLoader)
+    return yaml.load(text, Loader=loader)
+yaml.load(content)  # unsafe
+`,
+  'a missing or tested yaml is still PyYAML': `
+try:
+    import yaml
+except ImportError:
+    yaml = False
+if yaml: options = {}
+def read(text):
+    return yaml.load(text) if yaml else None  # unsafe
+`,
   'a safe loader in a variable called Loader': `
 import yaml
 try:
