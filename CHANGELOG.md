@@ -4,6 +4,18 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+### Added
+
+- Added `container/compose-mutable-image` (CWE-1357), which reports a Compose service whose image has no tag, or `latest`, `stable`, `edge`, `nightly` or `canary`. A service with `build:` is reported only when its `pull_policy` is `always`, `refresh`, `daily`, `weekly` or `every_<duration>`.
+- Added `container/mutable-copy-image` (CWE-1357), which reports a Dockerfile `COPY --from` that takes files out of an external image with such a tag or none. A one-word name that is not a Docker Official Image is taken as a named build context.
+- Added `actions/unpinned-docker-action` (CWE-829), which reports `uses: docker://...` without a full SHA-256 digest.
+- Added `repo/python-jinja-autoescape-false` (CWE-79), which reports a Jinja2 `Environment` that is created with `autoescape=False`.
+
+### Fixed
+
+- `repo/hardcoded-token` no longer reports code that only checks how a private key starts and ends, as Home Assistant does with `startswith` and `endswith`. A header that stands anywhere else in a file with an end line is still reported.
+- `repo/python-subprocess-shell-true` and `repo/python-verify-false` no longer read a function definition as a call when a backslash at the end of a line splits `def` from the name, and they read a call that is split that way.
+
 ## [0.19.0] - 2026-12-29
 
 ### Added

@@ -11,6 +11,7 @@ import { defineRule } from '../rule-api.mjs';
 import { analyzeShellTaint } from './expression-taint.mjs';
 import { analyzeCmdTaint, startsWithDelayedExpansion } from './cmd-taint.mjs';
 import { describeExpression, findExpressions, isFixedPath, joinSources, isUntrustedObject, isUntrustedPath } from './expressions.mjs';
+import { reportFindingLimit } from './helpers.mjs';
 import { judgeScript } from './input-sources.mjs';
 import { analyzePowerShellTaint } from './powershell-taint.mjs';
 import { collectShellUnits, scriptLines } from './run-script.mjs';
@@ -1460,6 +1461,41 @@ const unpinnedContainerImage = defineRule({
   },
 });
 
+const MAX_DOCKER_ACTION_FINDINGS = 100;
+
+const unpinnedDockerAction = defineRule({
+  id: 'actions/unpinned-docker-action',
+  title: 'Docker action image is not pinned to a SHA-256 digest',
+  category: 'actions',
+  severity: 'warning',
+  cwe: 'CWE-829',
+  owasp: ['A08:2021-Software and Data Integrity Failures'],
+  docsUrl: `${DOCS}actionsunpinned-docker-action`,
+  rationale: 'GitHub runs a uses: docker:// reference as an action. Image tags can move to different code without a workflow change, so a SHA-256 digest is needed to freeze the reviewed image.',
+  fix: 'Pin the Docker action image to repository@sha256: followed by its full 64 hexadecimal character digest.',
+  appliesTo: WORKFLOW_GLOBS,
+  check(ctx) {
+    const model = readWorkflow(ctx.text);
+    reportWorkflowDiagnostics(ctx, model);
+    const findings = [];
+    for (const { spec, line, column } of model.uses) {
+      if (spec === null || !spec.startsWith('docker://')) continue;
+      const reference = spec.slice('docker://'.length).trim();
+      if (/^[^@\s]+@sha256:[a-fA-F0-9]{64}$/.test(reference)) continue;
+      if (findings.length >= MAX_DOCKER_ACTION_FINDINGS) {
+        reportFindingLimit(ctx, MAX_DOCKER_ACTION_FINDINGS);
+        return findings;
+      }
+      findings.push({
+        line,
+        column,
+        message: 'Docker action image is not pinned to a full SHA-256 digest. Use docker://image@sha256: followed by 64 hexadecimal characters.',
+      });
+    }
+    return findings;
+  },
+});
+
 const PULL_REQUEST_TRIGGERS = new Set(['pull_request', 'pull_request_target']);
 
 /** The pull request events that start a workflow. */
@@ -1587,4 +1623,5 @@ export const actionRules = Object.freeze([
   missingPermissions,
   envFileInjection,
   selfHostedRunnerOnPr,
+  unpinnedDockerAction,
 ]);
