@@ -2247,6 +2247,52 @@ subprocess.run(["echo", user_input])
 Pass the command and its arguments as a list and omit `shell=True` (or set
 `shell=False`).
 
+## repo/python-insecure-yaml-load
+
+- Severity: error
+- CWE: CWE-502
+- Files: `**/*.py`
+
+Flags Python calls to `yaml.load()` and `yaml.load_all()` that do not specify a
+safe loader, as well as calls to `yaml.unsafe_load()` and
+`yaml.unsafe_load_all()`. Safe loaders include `yaml.SafeLoader` and
+`yaml.CSafeLoader`. `yaml.FullLoader` is also accepted.
+
+The rule reads what `yaml`, `Loader` and other names stand for from the imports,
+assignments, classes and parameter defaults of the function and the file. It
+reports a call when each value that the name can have there is an unsafe loader,
+as in `from yaml import CLoader as Loader` with `from yaml import Loader` as its
+fallback. It stays quiet when one of the values is safe or unknown, when
+`*args` or `**options` may hold the loader, and where `yaml` is something else,
+such as `yaml = YAML()` of ruamel.yaml.
+
+It does not follow a function under another name (`load = yaml.load`),
+`functools.partial` or reflection such as `getattr(yaml, 'load')`.
+
+Comments, string literals and docstrings are masked so examples or documentation
+mentioning unsafe YAML loading do not trigger findings.
+
+Loading untrusted YAML with an unsafe loader can construct arbitrary Python
+objects, potentially resulting in code execution.
+
+```python
+# finding
+yaml.load(content)
+yaml.load(content, Loader=yaml.Loader)
+yaml.unsafe_load(content)
+yaml.load(content, yaml.Loader)
+yaml.load_all(content, Loader=yaml.Loader)
+
+# safe
+yaml.safe_load(content)
+yaml.load(content, Loader=yaml.SafeLoader)
+yaml.load(content, Loader=yaml.CSafeLoader)
+yaml.load(content, Loader=yaml.FullLoader)
+yaml.load(content, yaml.SafeLoader)
+```
+
+Use `yaml.safe_load()` or explicitly pass `yaml.SafeLoader` to `yaml.load()`.
+
 ## repo/python-tempfile-mktemp
 
 - Severity: warning

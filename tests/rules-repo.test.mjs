@@ -2204,3 +2204,391 @@ test('repo/python-jinja-autoescape-false caps findings per file', async (t) => {
   });
   assert.equal(byRule(result, 'repo/python-jinja-autoescape-false').length, 50);
 });
+
+test('repo/python-insecure-yaml-load flags unsafe YAML loading calls', async (t) => {
+  const result = await scanTree(t, {
+    'app.py': [
+      'import yaml',
+      'data = yaml.load(content)',
+      'data = yaml.load(content, Loader=yaml.Loader)',
+      'data = yaml.load(content, Loader=yaml.UnsafeLoader)',
+      'data = yaml.unsafe_load(content)',
+      'data = yaml.load(content, yaml.Loader)',
+      'data = yaml.load(',
+      '    content,',
+      '    Loader=yaml.Loader,',
+      ')',
+    ].join('\n') + '\n',
+  });
+
+  const findings = byRule(result, 'repo/python-insecure-yaml-load');
+  assert.equal(findings.length, 6);
+  assert.deepEqual(
+    findings.map((finding) => finding.line),
+    [2, 3, 4, 5, 6, 7],
+  );
+});
+
+test('repo/python-insecure-yaml-load accepts safe and FullLoader calls', async (t) => {
+  const result = await scanTree(t, {
+    'safe.py': [
+      'import yaml',
+      'data = yaml.safe_load(content)',
+      'data = yaml.load(content, Loader=yaml.SafeLoader)',
+      'data = yaml.load(content, Loader=yaml.CSafeLoader)',
+      'data = yaml.load(content, yaml.SafeLoader)',
+      'data = yaml.load(content, Loader=yaml.FullLoader)',
+      'data = yaml.load(',
+      '    content,',
+      '    Loader=yaml.SafeLoader,',
+      ')',
+    ].join('\n') + '\n',
+  });
+
+  assert.equal(
+    byRule(result, 'repo/python-insecure-yaml-load').length,
+    0,
+  );
+});
+
+test('repo/python-insecure-yaml-load ignores comments, strings and near-misses', async (t) => {
+  const result = await scanTree(t, {
+    'clean.py': [
+      'import yaml',
+      '# yaml.load(content)',
+      'DOC = """yaml.unsafe_load(content)"""',
+      "MSG = 'Never use yaml.load(content)'",
+      'other.yaml.load(content)',
+      'notyaml.load(content)',
+      'yaml.loadsomething(content)',
+      'text = "yaml.load(content)"',
+      'yaml.load',
+    ].join('\n') + '\n',
+  });
+
+  assert.equal(
+    byRule(result, 'repo/python-insecure-yaml-load').length,
+    0,
+  );
+});
+
+test('repo/python-insecure-yaml-load ignores ruamel and reassigned yaml', async (t) => {
+  const result = await scanTree(t, {
+    'ruamel.py': [
+      'from ruamel.yaml import YAML',
+      'yaml = YAML()',
+      'data = yaml.load(content)',
+    ].join('\n') + '\n',
+    'reassigned.py': [
+      'import yaml',
+      'yaml = get_custom_yaml()',
+      'data = yaml.load(content)',
+    ].join('\n') + '\n',
+  });
+
+  assert.equal(
+    byRule(result, 'repo/python-insecure-yaml-load').length,
+    0,
+  );
+});
+
+test('repo/python-insecure-yaml-load flags only explicitly unsafe loaders', async (t) => {
+  const result = await scanTree(t, {
+    'loaders.py': [
+      'import yaml; from yaml import *',
+      'yaml.load(content, Loader)',
+      'yaml.load(content, Loader=yaml.Loader)',
+      'yaml.load(content, Loader=CLoader)',
+      'yaml.load(content, Loader=yaml.CLoader)',
+      'yaml.load(content, Loader=UnsafeLoader)',
+      'yaml.load(content, Loader=yaml.UnsafeLoader)',
+      'yaml.load(content, Loader=CUnsafeLoader)',
+      'yaml.load(content, Loader=yaml.CUnsafeLoader)',
+      'yaml.load(content, Loader=yaml.SafeLoader)',
+      'yaml.load(content, Loader=yaml.CSafeLoader)',
+      'yaml.load(content, Loader=yaml.BaseLoader)',
+      'yaml.load(content, Loader=yaml.CBaseLoader)',
+      'yaml.load(content, Loader=yaml.FullLoader)',
+      'yaml.load(content, Loader=ConfigLoader)',
+    ].join('\n') + '\n',
+  });
+
+  const findings = byRule(result, 'repo/python-insecure-yaml-load');
+
+  assert.equal(findings.length, 8);
+  assert.deepEqual(
+    findings.map((finding) => finding.line),
+    [2, 3, 4, 5, 6, 7, 8, 9],
+  );
+});
+
+test('repo/python-insecure-yaml-load accepts parenthesized safe loaders and unpacked options', async (t) => {
+  const result = await scanTree(t, {
+    'options.py': [
+      'import yaml',
+      'yaml.load(content, Loader=(yaml.SafeLoader))',
+      'yaml.load(content, Loader=(yaml.CSafeLoader))',
+      'yaml.load(content, **options)',
+    ].join('\n') + '\n',
+  });
+
+  assert.equal(
+    byRule(result, 'repo/python-insecure-yaml-load').length,
+    0,
+  );
+});
+
+test('repo/python-insecure-yaml-load still reads a file with an import fallback', async (t) => {
+  const result = await scanTree(t, {
+    'fallback.py': [
+      'try:',
+      '    import yaml',
+      'except ImportError:',
+      '    yaml = None',
+      '',
+      'data = yaml.load(content)',
+    ].join('\n') + '\n',
+  });
+
+  assert.deepEqual(byRule(result, 'repo/python-insecure-yaml-load').map(({ line }) => line), [6]);
+});
+
+test('repo/python-insecure-yaml-load knows what the name Loader stands for', async (t) => {
+  const result = await scanTree(t, {
+    'fast.py': [
+      'import yaml',
+      'try:',
+      '    from yaml import CSafeLoader as Loader',
+      'except ImportError:',
+      '    from yaml import SafeLoader as Loader',
+      'data = yaml.load(content, Loader=Loader)',
+    ].join('\n') + '\n',
+    'own.py': [
+      'import yaml',
+      'class Loader(yaml.SafeLoader):',
+      '    pass',
+      'data = yaml.load(content, Loader)',
+    ].join('\n') + '\n',
+    'alias.py': [
+      'import yaml as y',
+      'data = y.load(content, Loader=y.Loader)',
+      'data = y.load(content, Loader=y.SafeLoader)',
+    ].join('\n') + '\n',
+  });
+
+  assert.deepEqual(
+    byRule(result, 'repo/python-insecure-yaml-load').map(({ file, line }) => `${file}:${line}`),
+    ['alias.py:2'],
+  );
+});
+
+// Python files in which each line that has to be reported ends in `# unsafe`.
+const YAML_NAME_CASES = {
+  'a local yaml of ruamel.yaml leaves the other calls alone': `
+import yaml
+from ruamel.yaml import YAML
+before = yaml.load(content)  # unsafe
+def load_roundtrip(text):
+    yaml = YAML(typ='safe')
+    return yaml.load(text)
+class Settings:
+    yaml = YAML()
+    def read(self, text):
+        return self.yaml.load(text), yaml.load(text)  # unsafe
+after = yaml.load(content)  # unsafe
+`,
+  'a later yaml of ruamel.yaml counts from there on, and in functions, which run later': `import yaml; first = yaml.load(content)  # unsafe
+def load(text):
+    return yaml.load(text)
+second = yaml.load(content)  # unsafe
+yaml = YAML(); third = yaml.load(content)
+`,
+  'a parameter, a loop or a with statement can hold another yaml': `
+import yaml
+def given(yaml, text):
+    return yaml.load(text)
+def opened(text):
+    with reader() as yaml:
+        return yaml.load(text)
+def each(text):
+    for yaml in readers:
+        yaml.load(text)
+def plain(
+    text,
+):
+    return yaml.load(text)  # unsafe
+`,
+  'an import in a function counts there, or everywhere with global': `
+def local(text):
+    import yaml
+    return yaml.load(text)  # unsafe
+def prepare():
+    global loader_module
+    import yaml as loader_module
+def use(text):
+    yaml.load(text)
+    return loader_module.load(text)  # unsafe
+`,
+  'other packages under the name yaml': `
+try:
+    import ruamel.yaml as yaml
+except ImportError:
+    import yaml
+yaml.load(content)
+def load(text):
+    from ruamel import yaml
+    return yaml.load(text)
+`,
+  'Loader is unsafe in both branches of an import': `
+import yaml
+try:
+    from yaml import CLoader as Loader
+except ImportError:
+    from yaml import Loader
+def load(text):
+    return yaml.load(text, Loader=Loader)  # unsafe
+`,
+  'Loader is safe in one or both branches of an import': `
+import yaml
+try:
+    from yaml import CSafeLoader as Loader, CSafeLoader as Mixed
+except ImportError:
+    from yaml import SafeLoader as Loader, Loader as Mixed
+yaml.load(content, Loader=Loader)
+yaml.load(content, Loader=Mixed)
+`,
+  'a loader in a variable': `
+import yaml
+loader = yaml.Loader
+yaml.load(content, Loader=loader)  # unsafe
+yaml.load(content, loader)  # unsafe
+typed: type = (yaml.CLoader)
+yaml.load(content, Loader=typed)  # unsafe
+chosen = None
+if fast:
+    chosen = yaml.CLoader
+yaml.load(content, Loader=chosen)  # unsafe
+unknown = yaml.Loader if trusted else yaml.SafeLoader
+yaml.load(content, Loader=unknown)
+if safe: loader = yaml.SafeLoader
+yaml.load(content, Loader=loader)
+`,
+  'a value that goes on in the next line': `
+import yaml
+def read(text, trusted=False):
+    loader = (yaml.Loader
+              if trusted else yaml.SafeLoader)
+    return yaml.load(text, Loader=loader)
+yaml.load(content)  # unsafe
+`,
+  'a missing or tested yaml is still PyYAML': `
+try:
+    import yaml
+except ImportError:
+    yaml = False
+if yaml: options = {}
+def read(text):
+    return yaml.load(text) if yaml else None  # unsafe
+`,
+  'a safe loader in a variable called Loader': `
+import yaml
+try:
+    Loader = yaml.CSafeLoader
+except AttributeError:
+    Loader = yaml.SafeLoader
+yaml.load(content, Loader=Loader)
+Found = getattr(yaml, 'CSafeLoader', yaml.SafeLoader)
+yaml.load(content, Loader=Found)
+`,
+  'the default of a parameter': `
+import yaml
+from yaml import Loader
+def safe(text, Loader=yaml.SafeLoader):
+    return yaml.load(text, Loader=Loader)
+def unsafe(text, *, Loader: type = yaml.Loader):
+    return yaml.load(text, Loader=Loader)  # unsafe
+def asked(text, Loader):
+    return yaml.load(text, Loader=Loader)
+def optional(text, Loader=None):
+    return yaml.load(text, Loader=Loader)
+def filled(text, Loader=None):
+    if Loader is None:
+        Loader = yaml.Loader
+    return yaml.load(text, Loader=Loader)  # unsafe
+`,
+  'a class called Loader is only known in its own scope': `
+import yaml
+from yaml import Loader
+def own(text):
+    class Loader(yaml.SafeLoader):
+        pass
+    return yaml.load(text, Loader)
+yaml.load(content, Loader)  # unsafe
+`,
+  'calls that load all documents': `
+import yaml
+from yaml import load_all, unsafe_load_all as every
+yaml.load_all(stream)  # unsafe
+yaml.load_all(stream, Loader=yaml.Loader)  # unsafe
+yaml.unsafe_load_all(stream)  # unsafe
+load_all(stream)  # unsafe
+every(stream)  # unsafe
+yaml.load_all(stream, Loader=yaml.SafeLoader)
+yaml.load_all(stream, Loader=yaml.FullLoader)
+yaml.load_all(stream, Loader=yaml.BaseLoader)
+yaml.safe_load_all(stream)
+yaml.full_load_all(stream)
+`,
+  'loaders by the path of their module': `
+import yaml.cyaml
+from yaml import loader as loaders
+from yaml.loader import UnsafeLoader, SafeLoader
+yaml.load(content, Loader=yaml.loader.Loader)  # unsafe
+yaml.load(content, Loader=yaml.loader.UnsafeLoader)  # unsafe
+yaml.load(content, Loader=yaml.cyaml.CLoader)  # unsafe
+yaml.load(content, Loader=loaders.Loader)  # unsafe
+yaml.load(content, Loader=UnsafeLoader)  # unsafe
+yaml.load(content, Loader=yaml.loader.SafeLoader)
+yaml.load(content, Loader=yaml.cyaml.CSafeLoader)
+yaml.load(content, Loader=loaders.FullLoader)
+yaml.load(content, Loader=SafeLoader)
+`,
+  'an unsafe loader beside unpacked arguments': `
+import yaml
+yaml.load(content, Loader=yaml.Loader, **options)  # unsafe
+yaml.load(content, yaml.Loader, **options)  # unsafe
+yaml.load(content, Loader=yaml.SafeLoader, **options)
+yaml.load(content, **options)
+yaml.load(*arguments)
+yaml.load(content, *arguments)
+`,
+  'commas and joined lines': `
+import yaml
+yaml.load(  # unsafe
+    content,
+)
+yaml.load(content, \\  # unsafe
+    Loader=yaml.Loader)
+yaml.load(content, \\
+    Loader=yaml.SafeLoader)
+`,
+  'a loop over the documents and a name for the result': `
+import yaml
+for document in yaml.load_all(stream, yaml.Loader):  # unsafe
+    print(document)
+for document in yaml.load_all(stream, yaml.SafeLoader):
+    print(document)
+yaml = yaml.load(content)  # unsafe
+`,
+};
+
+for (const [name, source] of Object.entries(YAML_NAME_CASES)) {
+  test(`repo/python-insecure-yaml-load: ${name}`, async (t) => {
+    const lines = source.split('\n');
+    const result = await scanTree(t, { 'app.py': lines.map((line) => line.replace(/\s*# unsafe$/, '')).join('\n') });
+    assert.deepEqual(
+      byRule(result, 'repo/python-insecure-yaml-load').map(({ line }) => line),
+      lines.flatMap((line, index) => (line.endsWith('# unsafe') ? [index + 1] : [])),
+    );
+  });
+}
