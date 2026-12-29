@@ -256,7 +256,7 @@ const isConstrained = (value, constrained, scope) => printsConstrainedInputs(val
 /** Where the text of an output or env write comes from, for a message. */
 const originNote = (origin) => {
   const { label, root, way } = origin;
-  if (origin.envWrite === true) return `The environment variable "${label.replace(/^env\./, '')}" holds "\${{ ${root} }}", which ${way}.`;
+  if (origin.envWrite === true) return `The environment variable "${label.replace(/^env\./, '')}" can hold "\${{ ${root} }}", which ${way}.`;
   return `The output "${label}" holds "\${{ ${root} }}", which ${way}.`;
 };
 

@@ -476,9 +476,12 @@ expression is expanded before the shell reads them.
 
 The POSIX reader uses the same file model as for outputs: `KEY=VALUE`,
 `KEY<<END`, redirections, pipes, blocks, functions, copies, conditional writes
-and truncation. A fixed write that surely runs later clears an earlier value;
-one behind a step `if:`, in a conditional part of its script, or after an
-explicit `exit`, `return` or `throw` does not. `continue-on-error` decides
+and truncation. A later fixed write clears an earlier value only when it stands
+plainly in the script. One in an `if`, a loop, a `try` or a PowerShell function,
+behind a step `if:` other than `always()`, `success()` or `!cancelled()`, or after
+an explicit `exit`, `return` or `throw` does not, also when every branch writes a
+fixed value. Write the fixed value once behind the branches, or give it a name of
+its own. `continue-on-error` decides
 whether the job continues after the step, not whether the write ran. Whether
 an ordinary command fails is not modeled, so a fixed write after such a
 command is treated as running. PowerShell redirections and simple writes

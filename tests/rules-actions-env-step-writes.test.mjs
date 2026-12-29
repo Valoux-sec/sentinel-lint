@@ -222,3 +222,18 @@ test('a conditional fixed PowerShell write in a later step does not clear an unt
   const found = byRule(await scanWorkflow(t, yaml), DATAFLOW);
   assert.equal(found.length, 1);
 });
+
+test('a step condition that never skips the step lets its fixed write clear the value', async (t) => {
+  const middle = (condition) => ['      - if: ' + condition, '        run: echo "TITLE=fixed" >> "$GITHUB_ENV"'];
+  for (const condition of ['always()', '${{ always() }}', 'success()', '"!cancelled()"']) {
+    assert.equal(byRule(await scanWorkflow(t, writeAndUseSteps(middle(condition))), DATAFLOW).length, 0, condition);
+  }
+  for (const condition of ['failure()', "always() && github.event_name == 'push'", '${{ !always() }}']) {
+    assert.equal(byRule(await scanWorkflow(t, writeAndUseSteps(middle(condition))), DATAFLOW).length, 1, condition);
+  }
+});
+
+test('fixed writes in every branch do not clear the value', async (t) => {
+  const middle = ['      - run: if [ -n "$X" ]; then echo "TITLE=a" >> "$GITHUB_ENV"; else echo "TITLE=b" >> "$GITHUB_ENV"; fi'];
+  assert.equal(byRule(await scanWorkflow(t, writeAndUseSteps(middle)), DATAFLOW).length, 1);
+});
