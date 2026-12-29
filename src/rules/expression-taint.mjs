@@ -4307,6 +4307,20 @@ function sshInputRole(texts) {
   return null;
 }
 
+// Options of the jq family with words behind them that are neither an option nor the filter.
+const JQ_VALUES = new Map([['--arg', 2], ['--argjson', 2], ['--slurpfile', 2], ['--rawfile', 2], ['--indent', 1], ['-L', 1], ['--library-path', 1]]);
+
+/** The words that can name the filter file of jq, jaq, gojq or yq: the one glued to or behind -f, and the first operand. */
+function filterFiles(texts) {
+  const option = texts.findIndex((text) => /^(?:-[A-Za-z]*f|--from-file)/.test(text));
+  if (option === -1) return [];
+  const files = [texts[option].replace(/^(?:-[A-Za-z]*?f|--from-file=?)/, '') || texts[option + 1]];
+  let first = 0;
+  while (first < texts.length && texts[first] !== '-' && texts[first]?.startsWith('-')) first += 1 + (JQ_VALUES.get(texts[first]) ?? 0);
+  files.push(texts[first]);
+  return files.filter((file) => typeof file === 'string');
+}
+
 /** A data or code reader, an unknown program, or null for an uncertain invocation of a known one. */
 function inputRole(words, { commandName, baseName, effectiveIndex }) {
   if (commandName === null) return null;
@@ -4358,11 +4372,7 @@ function inputRole(words, { commandName, baseName, effectiveIndex }) {
       }
     }
   }
-  // Other options can stand between -f and its file, so any name of the input beside it counts.
-  if (/^(?:[jy]q|jaq|gojq)$/.test(baseName) && texts.some((text) => /^(?:-[A-Za-z]*f|--from-file)/.test(text))) {
-    const files = texts.map((text) => text?.replace(/^(?:-[A-Za-z]*?f|--from-file=)/, ''));
-    if (files.some((file) => INPUT_FILES.has(file) || fdFileNumber(file ?? '') !== null || (file === '-' && /^(?:jaq|gojq)$/.test(baseName)))) return null;
-  }
+  if (/^(?:[jy]q|jaq|gojq)$/.test(baseName) && filterFiles(texts).some((file) => INPUT_FILES.has(file) || fdFileNumber(file) !== null || (file === '-' && /^(?:jaq|gojq)$/.test(baseName)))) return null;
   // A program for awk or sed can come from the input, and it can start commands.
   if (/^(?:[gm]?awk|sed)$/.test(baseName) && texts.some((text) => text === null || /^(?:-[A-Za-z]*f|--file)/.test(text) || (baseName !== 'sed' && /system|[|]|getline|>\s*"/.test(text)))) return null;
   if (baseName === 'sed' && sedProgramActs(texts)) return null;
