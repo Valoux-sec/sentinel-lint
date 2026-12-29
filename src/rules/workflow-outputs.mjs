@@ -85,7 +85,8 @@ const withoutEnd = (pieces) => {
 };
 
 function isSameText(left, right) {
-  return left.length === right.length && left.every((piece, index) => piece === right[index] || (piece.name !== undefined && piece.name !== null && piece.name === right[index].name));
+  const same = (piece) => (typeof piece === 'object' && piece !== null ? piece.same ?? piece : piece);
+  return left.length === right.length && left.every((piece, index) => same(piece) === same(right[index]) || (piece.name !== undefined && piece.name !== null && piece.name === right[index].name));
 }
 
 /** Join neighbouring fixed text. Very long text only keeps what is untrusted in it. */
@@ -258,7 +259,7 @@ export class OutputReader {
         const { found } = part.digits === true ? { found: null } : strongestUse([part], view, context, 0);
         result.push(textOfUse(found, isWhole ? part.name : null));
       } else if (chargeAnalysisWork(context, known.length)) {
-        const atUse = (piece) => (typeof piece === 'string' ? piece : { ...piece, start: part.start, end: part.end });
+        const atUse = (piece) => (typeof piece === 'string' ? piece : { ...piece, start: part.start, end: part.end, same: piece.same ?? piece });
         // Without quotes a line break becomes a blank.
         result.push(...(isSplit && part.quoted === 'unquoted' ? known.map((piece) => (typeof piece === 'string' ? piece.replaceAll('\n', ' ') : piece)) : known).map(atUse));
       }
