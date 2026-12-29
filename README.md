@@ -213,6 +213,8 @@ Every rule is documented with examples and fixes in [docs/rules.md](docs/rules.m
 
 ## Commands
 
+Put `npx` in front of each command, or run `npm install --global sentinel-lint` once.
+
 ```bash
 sentinel-lint scan . --sarif --output sentinel.sarif   # GitHub code scanning
 sentinel-lint scan . --json                            # machine readable

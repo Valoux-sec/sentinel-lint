@@ -516,6 +516,8 @@ export declare function formatJson(result: ScanResult, options?: JsonOptions): s
 export declare function formatSarif(result: ScanResult, options?: SarifOptions): string;
 
 export interface RecheckSpec {
+  /** The scanner was started with npx, so the commands start with it too. */
+  npx?: boolean;
   target?: string;
   changed?: string;
   failOn?: string;
