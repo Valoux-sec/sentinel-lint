@@ -460,6 +460,13 @@ const expressionDataflow = defineRule({
         } else if (first.kind === 'array-splitting') {
           message = `Bash can split text from step env variable "${sourceEnv}" into extra arguments and expand filename patterns when building "${copiedName}". Quoting the array here is too late. Quote the value in the assignment for one argument.`;
           if (first.canUseMapfile) message += ` For one argument per line in Bash 4 or later, use mapfile -t ${copiedName} <<< "$${sourceEnv}".`;
+        } else if (first.kind === 'here-string') {
+          const where = first.consumer === null ? 'the command' : first.consumer;
+          message = `Text from step env variable "${sourceEnv}" is supplied to ${where} in a here-string. Check that the command and anything that reads its output treat the text as data.`;
+        } else if (first.hereString) {
+          message = /(?:^|\/)xargs$/.test(first.consumer)
+            ? `xargs builds command arguments from the here-string containing step env variable "${sourceEnv}". Check which arguments the command accepts and keep untrusted text out of code.`
+            : `${first.consumer} can run the here-string as code. Keep text from step env variable "${sourceEnv}" out of the script and pass it as an argument or in the environment.`;
         } else if (first.scriptFile !== undefined) {
           message = `Text from step env variable "${sourceEnv}" is written to ${first.scriptFile === null ? 'a script file' : `"${first.scriptFile}"`}, which the shell runs as code. Keep the script fixed and pass the value as an argument or in its environment.`;
         } else if (first.copied) {
@@ -545,7 +552,9 @@ const expressionDataflow = defineRule({
           related: [...related, ...(judged.related ?? [])],
         };
         findings.push(finding);
-        reported.push({ finding, sourceEnv, related });
+        // Another use of this anchored script cannot tell us what an unknown program does.
+        if (first.kind === 'here-string' && first.consumer !== null) finding.lesser = true;
+        else reported.push({ finding, sourceEnv, related });
       }
     }
 

@@ -946,7 +946,8 @@ function inputUsesForRedirections(inputs, state, context) {
   const uses = new Map();
   for (const redirection of inputs) {
     if (redirection.hereString) {
-      uses.set(redirection.fd, inputUseFromItems([redirection.item], state, context).found);
+      const { found } = inputUseFromItems([redirection.item], state, context);
+      uses.set(redirection.fd, found === null ? null : { ...found, hereString: redirection.item });
       continue;
     }
     uses.set(redirection.fd, state.getFile?.(fileKey(redirection.item.word)) ?? null);
@@ -2261,7 +2262,7 @@ function splitSimpleCommands(tokens, bashArrays = false) {
             pushFrame(frame);
             openedGroups.push(frame);
           } else {
-            pushFrame({ type: 'C', kind: operation.kind, pipelineStart: start, ownShell: pipeline });
+            pushFrame({ type: 'C', kind: operation.kind, openedAt: commands.length - 1, pipelineStart: start, ownShell: pipeline });
           }
           continue;
         }
@@ -4209,14 +4210,19 @@ function fdFileNumber(text) {
 // Programs that read their input as data. Input of any other program is reported.
 const DATA_READERS = new Set([
   ':', '[', 'awk', 'base32', 'base64', 'cat', 'cksum', 'cmp', 'column', 'comm', 'cut', 'diff', 'echo', 'egrep', 'expand', 'false', 'fgrep', 'fmt', 'fold',
-  'gawk', 'grep', 'gzip', 'head', 'hexdump', 'iconv', 'jq', 'mapfile', 'mawk', 'md5sum', 'nl', 'od', 'paste', 'printf', 'read', 'readarray', 'rev', 'sed',
+  'gawk', 'gojq', 'grep', 'gzip', 'head', 'hexdump', 'iconv', 'jaq', 'jq', 'mapfile', 'mawk', 'md5sum', 'nl', 'od', 'paste', 'printf', 'read', 'readarray', 'rev', 'sed',
   'sha1sum', 'sha256sum', 'sha512sum', 'shasum', 'sort', 'tac', 'tail', 'tee', 'test', 'tr', 'true', 'unexpand', 'uniq', 'wc', 'xxd', 'yq',
 ]);
 const INTERPRETER_RE = /^(?:python[\d.]*|pypy[\d.]*|perl|ruby|node|nodejs|php|deno|bun|rscript|lua|osascript|tclsh)$/;
 const READS_INPUT = new Set(['read', 'mapfile', 'readarray', 'tee']);
 const INPUT_RUNNERS = new Set(['at', 'batch', 'crontab', 'ssh']);
 // Programs that can start a shell from the text they read.
-const INPUT_PROGRAMS = new Set(['ed', 'ex', 'gdb', 'mariadb', 'mysql', 'psql', 'sqlite3']);
+const INPUT_PROGRAMS = new Set(['ed', 'ex', 'gdb', 'mariadb', 'mysql', 'mysqlsh', 'psql', 'sqlite3']);
+// Shells, consoles and tools that run their input or start a program that does. What they do depends on their options.
+const CONSOLES = new Set(['bpython', 'clickhouse-client', 'cqlsh', 'csh', 'duckdb', 'fish', 'ghci', 'iex', 'ipython', 'irb', 'jshell', 'julia', 'mongo', 'mongosh', 'nix-shell', 'nu', 'nvim', 'octave', 'powershell', 'pry', 'ptpython', 'pwsh', 'r', 'rails', 'redis-cli', 'scala', 'sqlcmd', 'sqlplus', 'tcsh', 'ts-node', 'ts-node-cwd', 'ts-node-esm', 'ts-node-transpile-only', 'tsx', 'uv', 'vi', 'vim']);
+// Tools that start the program named behind them.
+const NAMED_LAUNCHERS = new Set(['bundle', 'bunx', 'conda', 'fly', 'flyctl', 'hatch', 'heroku', 'mamba', 'npm', 'npx', 'pdm', 'pipenv', 'pipx', 'pnpm', 'poetry', 'railway', 'rye', 'uvx', 'yarn']);
+const CONSOLE_WORD_RE = /^(?:console|repl|ssh|(?:db)?shell(?:_plus)?)$/;
 const SHELL_CARRIERS = new Set(['xargs', 'parallel', 'docker', 'podman', 'kubectl', 'chroot', 'nsenter', 'su']);
 
 /** True when a sed program can write a file or start a command, with `w`, `W` or `e`. */
@@ -4301,7 +4307,7 @@ function sshInputRole(texts) {
   return null;
 }
 
-/** What a program does with its input: 'data', 'code', or null when that is not known. */
+/** A data or code reader, an unknown program, or null for an uncertain invocation of a known one. */
 function inputRole(words, { commandName, baseName, effectiveIndex }) {
   if (commandName === null) return null;
   // A shell and `source` are followed on their own.
@@ -4327,11 +4333,34 @@ function inputRole(words, { commandName, baseName, effectiveIndex }) {
   if (INPUT_RUNNERS.has(baseName)) return 'code';
   if (INPUT_PROGRAMS.has(baseName)) return inputProgramRole(baseName, texts);
   if (/^g?make$/.test(baseName)) return readsStdinFile(texts, baseName) ? 'code' : null;
+  if ((baseName === 'docker' || baseName === 'podman') && texts[0] === 'login' && texts.includes('--password-stdin')) return 'data';
+  if (baseName === 'helm') return texts[0] === 'registry' && texts[1] === 'login' && texts.includes('--password-stdin') ? 'data' : null;
   if (SHELL_CARRIERS.has(baseName)) return baseName === 'su' || texts.some((text) => POSIX_SHELLS.has(commandBaseName(text)) || INTERPRETER_RE.test(commandBaseName(text) ?? '')) ? 'code' : null;
   if (baseName === 'git') return /^(?:commit|tag|notes|hash-object|interpret-trailers|stripspace|check-ignore)$/.test(texts[0] ?? '') ? 'data' : null;
   if (baseName === 'gh') return /^(?:api|issue|pr|release|gist)$/.test(texts[0] ?? '') ? 'data' : null;
   if (baseName === 'curl') return texts.some((text) => text === null || /^(?:-[A-Za-z]*K|--config)/.test(text)) ? null : 'data';
-  if (!DATA_READERS.has(baseName)) return null;
+  if (!DATA_READERS.has(baseName)) return (NAMED_LAUNCHERS.has(baseName) && texts.includes(null)) || [baseName, ...texts.map((text) => commandBaseName(text).replace(/@[^@]*$/, ''))].some((name) => CONSOLES.has(name) || POSIX_SHELLS.has(name) || INTERPRETER_RE.test(name) || CONSOLE_WORD_RE.test(name)) ? null : 'unknown';
+  // With -f the filter itself can come from the input.
+  if (baseName === 'jaq' || baseName === 'gojq') {
+    for (let index = 0; index < texts.length; index += 1) {
+      const text = texts[index];
+      if (/^--(?:arg|argjson|slurpfile|rawfile)$/.test(text)) {
+        // The name and the value behind it are no options, but an unquoted value can become more words.
+        if (operands.slice(index + 1, index + 3).some((word) => staticWordText(word) === null && word.hadQuote !== true)) return null;
+        index += 2;
+        continue;
+      }
+      if (text === null) {
+        // A variable can hold the option, its file or both. Text in front of it rules that out, but not a dash or a slash.
+        const [first] = operands[index].parts;
+        if (operands[index].hadQuote !== true || first?.kind !== 'literal' || /^(?:$|[-/])/.test(first.text)) return null;
+        continue;
+      }
+    }
+    // Which word is the filter depends on every option in front of it, so any name of the input beside -f counts.
+    const files = texts.map((text) => text?.replace(/^(?:-[A-Za-z]*?f|--from-file=)/, ''));
+    if (texts.some((text) => /^(?:-[A-Za-z]*f|--from-file)/.test(text)) && files.some((file) => file === '-' || INPUT_FILES.has(file) || fdFileNumber(file ?? null) !== null)) return null;
+  }
   if (/^[jy]q$/.test(baseName) && texts.some((text) => text === '-f' || text === '--from-file') && texts.some((text) => INPUT_FILES.has(text))) return null;
   // A program for awk or sed can come from the input, and it can start commands.
   if (/^(?:[gm]?awk|sed)$/.test(baseName) && texts.some((text) => text === null || /^(?:-[A-Za-z]*f|--file)/.test(text) || (baseName !== 'sed' && /system|[|]|getline|>\s*"/.test(text)))) return null;
@@ -4342,7 +4371,23 @@ function inputRole(words, { commandName, baseName, effectiveIndex }) {
 
 // Files of the runner that no shell runs.
 const PLAIN_TARGETS = new Set(['/dev/null', '/dev/stderr', '/dev/stdout', '\u0000GITHUB_STEP_SUMMARY\u0000', '\u0000GITHUB_OUTPUT\u0000']);
-const LISTED_PROGRAMS = new Set(['git', 'gh', 'curl']);
+const LISTED_PROGRAMS = new Set(['git', 'gh', 'curl', 'docker', 'podman', 'helm']);
+
+/** The word that names a script. An option value can look like one, so only the first word counts. */
+function namedScript(words, { baseName, effectiveIndex }) {
+  const name = /^python[\d.]*$/.test(baseName) ? /^[^-].*\.py$/ : /^node(?:js)?$/.test(baseName) ? /^[^-].*\.[cm]?js$/ : null;
+  const first = words[effectiveIndex + 1];
+  return name?.test(staticWordText(first) ?? '') ? first : null;
+}
+
+/** True for a program written out behind `-c` or `-e` in which nothing names a way to run its input. */
+function fixedProgram(words, { baseName, effectiveIndex }) {
+  const python = /^python[\d.]*$/.test(baseName);
+  if (!python && baseName !== 'node' && baseName !== 'nodejs') return false;
+  if (!(python ? /^-c$/ : /^(?:-e|--eval|-p|--print)$/).test(staticWordText(words[effectiveIndex + 1]) ?? '')) return false;
+  const code = staticWordText(words[effectiveIndex + 2]);
+  return code !== null && !/Function|runIn(?:New|This)?Context|compile|interact|\brepl\b|eval|exec|spawn|system|popen|subprocess|child_process|__import__|runpy|import\s*\(|require\s*\(\s*["'`][./]/i.test(code);
+}
 
 /** True for one plain program that reads its input as data and writes no file. */
 function onlyReads(command, functions, context) {
@@ -4350,9 +4395,9 @@ function onlyReads(command, functions, context) {
   if (candidates.length !== 1 || identityCertain !== true || frameOps.some(({ op }) => op === 'close')) return false;
   const [candidate] = candidates;
   const { baseName, commandName } = candidate;
-  if (!DATA_READERS.has(baseName) && !LISTED_PROGRAMS.has(baseName)) return false;
   if (functions.has(commandName) || context.functionNames.has(commandName)) return false;
   const words = command.filter((item) => item.type === 'word').map((item) => item.word);
+  if (!DATA_READERS.has(baseName) && !LISTED_PROGRAMS.has(baseName)) return false;
   if (inputRole(words, candidate) !== 'data') return false;
   return writesPlainly(command, baseName === 'tee' ? teeTargets(words, candidate.effectiveIndex) : []);
 }
@@ -4372,23 +4417,45 @@ function blocksKeepOutput(command) {
 
 /** True when this command and every one behind it in the pipe only read data. */
 function pipeOnlyReads(commands, index, context) {
-  for (let next = index; ; next += 1) {
-    if (commands[next] === undefined || !onlyReads(commands[next], context.functions, context)) return false;
-    if (commands[next].pipesToNext !== true) return true;
+  // Several commands in the same pipe may each have a here-string.
+  let next = index;
+  while (commands[next] !== undefined && commands[next].pipeOnlyReads === undefined) {
+    const command = commands[next];
+    const reads = onlyReads(command, context.functions, context);
+    if (!reads || command.pipesToNext !== true) {
+      command.pipeOnlyReads = reads;
+      break;
+    }
+    next += 1;
   }
+  const result = commands[next]?.pipeOnlyReads ?? false;
+  while (next > index) commands[--next].pipeOnlyReads = result;
+  return result;
 }
 
-/**
- * True when it is certain that a here-string of this command is only data: a
- * plain program or a followed `read` gets it, and nothing behind a pipe can
- * run it. The caller reports every other here-string.
- */
-function hereStringIsData(commands, index, context) {
+/** A single filter in < <(filter) can feed a read whose variables we already follow. */
+function feedsRead(commands, index, context) {
   const command = commands[index];
-  if (command.inFunctionBody || context.functionsRunInput || context.hidesNames || context.streamIsData !== true || !blocksKeepOutput(command)) return false;
+  const previous = commands[index - 1];
+  if (previous === undefined || previous.readsFrom === -1 || command.frame?.type !== 'S' ||
+      command.frame.closedAt !== index + 1 || command.operatorsBehind.includes('|') ||
+      commands[index + 1]?.closedSubshell === command.frame || !blocksKeepOutput(previous)) return false;
+  const loop = previous.frame?.kind === 'while' && previous.frame.closedAt === index;
+  const reader = loop ? commands[previous.frame.openedAt] : previous;
+  const name = reader.classification.candidates[0]?.commandName;
+  return /^(?:read|mapfile|readarray)$/.test(name) && onlyReads(reader, context.functions, context);
+}
+
+/** Keep an unknown program separate from a known reader whose output could be run later. */
+function hereStringRole(commands, index, context, reader) {
+  const command = commands[index];
+  if (reader?.role === 'code' || /^(?:xargs|parallel)$/.test(commandBaseName(reader?.name ?? null))) return 'code';
+  if (command.inFunctionBody || context.functionsRunInput || context.hidesNames || context.streamIsData !== true) return null;
+  if (!blocksKeepOutput(command) && !feedsRead(commands, index, context)) return null;
+  if (reader?.role === 'unknown' && command.classification.identityCertain && command.pipesToNext !== true && writesPlainly(command)) return 'unknown';
   const closes = command.classification.frameOps.some(({ op, kind }) => op === 'close' && kind === 'done');
-  if (closes) return command.pipesToNext !== true && command.frame?.kind !== 'for' && command.frame?.kind !== 'select' && LOOPS.has(command.frame?.kind);
-  return pipeOnlyReads(commands, index, context);
+  if (closes) return command.pipesToNext !== true && /^(?:while|until)$/.test(command.frame?.kind) ? 'data' : null;
+  return pipeOnlyReads(commands, index, context) ? 'data' : null;
 }
 
 /** True when a function of this script runs text, so that input of the function can reach it. */
@@ -5938,27 +6005,56 @@ function analyzeTokens(tokens, state, events, outerContext) {
       return part.quoted !== 'unquoted' && pipeOnlyReads(commands, current, context);
     };
 
+    let hereRole;
+    let hereReader;
+    let scriptInput;
     for (const [commandIndex, item] of command.entries()) {
       if (item.type === 'redirection-operator') continue;
       const word = item.word;
       const wordIndex = item.type === 'word' ? wordIndexes.get(word) ?? -1 : -1;
 
       if (item.type === 'redirection-target') {
+        const hereString = isHereStringTarget(command, commandIndex, item);
         for (const part of word.parts) {
           analyzeOperation(part, stateWithLiveAssignments(preCommandState, visible), events, context);
+          let input = part;
+          let provenance;
           if (part.kind === 'substitution') {
             analyzeSubstitution(part, stateWithLiveAssignments(preCommandState, visible), events, { ...context, streamIsData: false });
-            const use = printedHeredocUse(part, preCommandState, context);
-            if (use !== null) addEvent(events, { ...part, name: use.part.name }, use.provenance, 'redirection-target', item.operator);
+            if (!hereString) {
+              const use = printedHeredocUse(part, preCommandState, context);
+              if (use !== null) addEvent(events, { ...part, name: use.part.name }, use.provenance, 'redirection-target', item.operator);
+              continue;
+            }
+            // The input analysis already followed what this substitution prints.
+            const use = directInputUses.get(redirectionFdBefore(command, commandIndex - 2));
+            if (useRank(use) !== 3 || use.part.start < part.start || use.part.start >= part.end) continue;
+            input = use.part;
+            provenance = use.provenance;
+          } else {
+            if (part.name === undefined || item.operator === '<<' || item.operator === '<<-') continue;
+            provenance = preCommandState.get(part.name);
+            if (provenance === undefined) continue;
+          }
+          if (!hereString) {
+            addEvent(events, part, provenance, 'redirection-target', item.operator);
             continue;
           }
-          if (part.name === undefined || item.operator === '<<' || item.operator === '<<-') continue;
-          const provenance = preCommandState.get(part.name);
-          if (provenance === undefined) continue;
-          if (isHereStringTarget(command, commandIndex, item)) {
-            if (unsafeReader?.role === 'code') addEvent(events, part, provenance, 'shell-input', unsafeReader.name);
-            else if (!hereStringIsData(commands, current, context)) context.unproven.push({ part, provenance });
-          } else addEvent(events, part, provenance, 'redirection-target', item.operator);
+          if (hereRole === undefined) {
+            // What a script or an inline program does with its input is not known, unless it has this text itself or opens a console.
+            const script = candidates.length === 1 ? namedScript(words, candidates[0]) : null;
+            const starts = script !== null && (preCommandState.getFile?.(fileKey(script)) || words.some((word) => CONSOLE_WORD_RE.test(staticWordText(word) ?? '')));
+            const inline = script === null && candidates.length === 1 && fixedProgram(words, candidates[0]);
+            hereReader = unsafeReader?.role === 'code' || (script === null && !inline) ? unsafeReader : { role: starts ? null : 'unknown', name: candidates[0].commandName };
+            hereRole = hereStringRole(commands, current, context, hereReader);
+            if (hereRole === 'code') scriptInput = operandFdUse(words, inputAtFd)?.hereString ?? stdinInputUse?.hereString;
+          }
+          if (item === scriptInput) {
+            addEvent(events, input, provenance, 'shell-input', unsafeReader.name);
+            events.at(-1).hereString = true;
+          } else if (hereRole !== 'data') {
+            context.unproven.push({ part: input, provenance, consumer: hereRole === 'unknown' ? hereReader.name : null });
+          }
         }
         continue;
       }
@@ -6142,7 +6238,11 @@ function analyzeTokens(tokens, state, events, outerContext) {
       const source = shellInputSource(words, candidate);
       if (source === null || (source.file === undefined && started.includes(candidate))) continue;
       const use = source.file !== undefined ? preCommandState.getFile?.(source.file) : source.stdin === true ? stdinInputUse : inputAtFd(source.fd, source.fdUnknown);
-      if (useRank(use) === 3) addEvent(events, use.part, use.provenance, 'shell-input', candidate.commandName);
+      if (useRank(use) === 3) {
+        addEvent(events, use.part, use.provenance, 'shell-input', candidate.commandName);
+        // A later shell may get the same text from a file instead.
+        if (use.hereString && command.includes(use.hereString)) events.at(-1).hereString = true;
+      }
       if (source.file !== undefined) analyzeWrittenScript(words, candidate.effectiveIndex, { name: source.file, index: source.index, direct: false }, preCommandState, events, context);
     }
 
@@ -6451,8 +6551,15 @@ export function analyzeShellTaint(script, initialTaint, { shell = 'bash', noclob
   const writtenScripts = { budget: { remaining: 50000 }, seen: new Set(), functionExports: new Map() };
   const analyzed = analyzeShellText(text, state, events, { baseOffset: 0, depth: 0, diagnostics, unproven, writtenScripts, noclobber, outputs, bashArrays: shell === 'bash', doubleBrackets: DOUBLE_BRACKET_SHELLS.has(shell) });
   // A here-string that is not certain to be data is reported, unless a use of the same text is.
-  for (const { part, provenance } of unproven) {
-    if (!events.some((event) => event.sourceEnv === provenance.sourceEnv)) addEvent(events, part, provenance, 'redirection-target', '<<<');
+  if (unproven.length > 0) {
+    const reported = new Set(events.map((event) => event.sourceEnv));
+    const pending = new Map();
+    for (const entry of unproven) {
+      const name = entry.provenance.sourceEnv;
+      // A known risk takes precedence over an unknown reader of the same value.
+      if (!reported.has(name) && (!pending.has(name) || (entry.consumer === null && pending.get(name).consumer !== null))) pending.set(name, entry);
+    }
+    for (const { part, provenance, consumer } of pending.values()) addEvent(events, part, provenance, 'here-string', consumer);
   }
   // Text behind something that never closes is read twice. Each use counts once.
   const inHeredoc = new Set(events.filter((event) => event.kind === 'shell-fed-heredoc').map((event) => event.start));
