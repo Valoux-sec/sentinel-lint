@@ -3750,6 +3750,39 @@ out setting. The string `"false"` counts too, because Terraform reads it as
 `data` and `module` blocks do not match. Variables and expressions are not
 resolved. Findings are capped at 100 per file.
 
+## terraform/memorydb-tls-disabled
+
+Severity: `warning` | CWE: CWE-319 | Applies to: `**/*.tf`
+
+Flags an `aws_memorydb_cluster` resource that sets `tls_enabled = false` or
+`tls_enabled = "false"`. Without TLS, traffic travels in plain text. MemoryDB
+also requires the `open-access` access control list, which lets clients connect
+without authentication.
+
+File `main.tf`:
+
+```hcl
+# finding
+resource "aws_memorydb_cluster" "cache" {
+  acl_name    = "open-access"
+  tls_enabled = false
+}
+
+# safe
+resource "aws_memorydb_cluster" "cache" {
+  acl_name    = "app-users"
+  tls_enabled = true
+}
+```
+
+Set `tls_enabled = true` or omit it to use the default of `true`. Enabling TLS
+on an existing cluster requires replacing it. Review the Terraform plan before
+applying the change.
+
+The rule checks only direct assignments on MemoryDB cluster resources. It
+skips variables, comments, string contents and heredocs. Findings are capped
+at 100 per file.
+
 ## Adding a rule
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for the contract and
