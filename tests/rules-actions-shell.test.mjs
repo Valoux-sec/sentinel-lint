@@ -133,6 +133,7 @@ test('actions/expression-dataflow keeps known risks behind here-strings at error
     'jaq --from-file -n /dev/stdin <<< "$T"',
     'gojq -f -r - <<< "$T"',
     'jaq -f -n --to yaml /dev/stdin <<< "$T"',
+    'rest=dev/stdin; jaq -f -n "/$rest" <<< "$T"',
     'mongosh <<< "$T"',
     'cmd=bash; heroku run "$cmd" <<< "$T"',
     // Programs that run their input, and commands that start one.

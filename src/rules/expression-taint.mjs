@@ -4351,9 +4351,9 @@ function inputRole(words, { commandName, baseName, effectiveIndex }) {
         continue;
       }
       if (text === null) {
-        // A variable can hold the option, its file or both. Text in front of it that is no dash rules that out.
+        // A variable can hold the option, its file or both. Text in front of it rules that out, but not a dash or a slash.
         const [first] = operands[index].parts;
-        if (operands[index].hadQuote !== true || first?.kind !== 'literal' || first.text === '' || first.text.startsWith('-')) return null;
+        if (operands[index].hadQuote !== true || first?.kind !== 'literal' || /^(?:$|[-/])/.test(first.text)) return null;
         continue;
       }
     }
