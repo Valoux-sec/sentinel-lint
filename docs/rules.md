@@ -455,7 +455,7 @@ has `^` and `$` around all of it and only lets such letters, digits and signs th
 branch leaves with `exit` or, in a function, `return`. `grep -E '^...$'` is no such test, because one
 good line is enough for it.
 
-Not followed: values in `$GITHUB_ENV`, artifacts and caches, outputs of actions and
+Not followed for outputs: artifacts and caches, outputs of actions and
 reusable workflows, `core.setOutput`, the old `::set-output`, writes from PowerShell,
 cmd, Python and other languages and from text run by `eval`, `bash -c` or `trap`, keys that are
 not known, and `BASH_REMATCH`. The
@@ -464,16 +464,41 @@ output of a program that is not known to print its text, such as
 outputs have more than 50,000 characters in one file, the rest is not followed and
 the scan says so.
 
+### Values that pass through GITHUB_ENV
+
+An untrusted value that a step writes to `$GITHUB_ENV` is followed into later
+steps of the same job or composite action. The step that writes it does not see
+the new value, a step `env:` overrides it for that step, and another job does
+not see it. A shell use such as `eval "$NAME"`, an unquoted `$NAME` and a
+`${{ env.NAME }}` in `run:` are reported when the variable can hold untrusted
+text. The interpolation finding is reported even inside quotes because the
+expression is expanded before the shell reads them.
+
+The POSIX reader uses the same file model as for outputs: `KEY=VALUE`,
+`KEY<<END`, redirections, pipes, blocks, functions, copies, conditional writes
+and truncation. A fixed write that surely runs later clears an earlier value;
+one that can be skipped does not. Simple PowerShell redirections and pipeline
+writes through `Out-File` or `Add-Content` are read as well. When untrusted
+text can contain a line break, it can add further entries to the env file, so
+variables whose own key was not written are treated as writable too. The
+runner-owned `GITHUB_*` and `RUNNER_*` names and `NODE_OPTIONS` are the
+exception, because the runner refuses those writes.
+
+Not followed here: writes from cmd, Python and other languages, writes inside
+text run by `eval`, `bash -c` or `trap`, keys that are not known, artifacts and
+caches, and exact control flow. A conditional write is treated as able to have
+happened.
+
 The rule is deterministic. It does not model job or workflow env propagation,
-matrix, artifact or cache handoff, the full shell grammar or control flow, or
+matrix, artifact or cache handoff beyond the env file values above, the full shell grammar or control flow, or
 cross-step file dataflow. Direct
 untrusted `${{ ... }}` interpolation in `run:` remains owned by
 `actions/script-injection` and is not double-counted here. If a here-document
 ending is shell dependent, the scan is marked incomplete instead of choosing one
 reading silently.
 
-Related evidence identifies the env assignment, the writes to `GITHUB_OUTPUT` and job
-`outputs:` on the way, the first copy assignment when one is present, and up to four
+Related evidence identifies the env assignment, the writes to `GITHUB_OUTPUT` or
+`GITHUB_ENV` and job `outputs:` on the way, the first copy assignment when one is present, and up to four
 unsafe shell uses. Additional uses are omitted by the evidence cap and counted in the
 finding message.
 

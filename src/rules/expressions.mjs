@@ -150,10 +150,21 @@ class EnvScope {
     // Names of matrix keys with a value that is not followed, or true for all.
     this.unknownMatrix = parent === null ? true : parent.unknownMatrix;
     this.runnerRewritten = parent?.runnerRewritten ?? false;
+    // A multiline value written to GITHUB_ENV can add variables whose names
+    // are not known here. `envOverride` stands for those.
+    this.envOverride = parent?.envOverride;
+    this.writtenEnv = parent?.writtenEnv;
   }
 
   get(name) {
-    return this.values.get(name) ?? this.parent?.get(name);
+    const exact = this.values.get(name);
+    if (exact !== undefined) return exact;
+    if (this.envOverride !== undefined && !/^(?:github_|runner_)/.test(name) && name !== 'node_options') {
+      const label = `env.${name}`;
+      const origin = this.envOverride.origin === undefined ? undefined : { ...this.envOverride.origin, label };
+      return { ...this.envOverride, label, ...(origin === undefined ? {} : { origin }) };
+    }
+    return this.parent?.get(name);
   }
 
   /** True when an earlier step may have written this name again. The env of the step itself comes last. */
@@ -173,7 +184,7 @@ class EnvScope {
     const key = name.toLowerCase();
     const before = this.get(key);
     let value = { ...given, spellings: [name] };
-    if (before !== undefined && before.spellings.some((spelling) => spelling !== name)) {
+    if (before !== undefined && before.spellings?.some((spelling) => spelling !== name) === true) {
       value = {
         ...value,
         spellings: [...new Set([...before.spellings, name])],
@@ -612,6 +623,18 @@ export function withMatrixScope(parent, keys, unknown) {
 export function withOutputs(parent, find) {
   const scope = new EnvScope(parent);
   scope.outputs = find;
+  return scope;
+}
+
+/**
+ * Scope in which earlier steps wrote these env values through GITHUB_ENV.
+ * `values` maps lowercase names to values; `override` is the value an
+ * arbitrary extra name can have when multiline text can add one.
+ */
+export function withEnvValues(parent, values, override = undefined) {
+  const scope = new EnvScope(parent);
+  for (const [name, value] of values) scope.set(value.envName ?? name, value);
+  scope.envOverride = override ?? scope.envOverride;
   return scope;
 }
 

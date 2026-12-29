@@ -15,7 +15,7 @@ import { judgeScript } from './input-sources.mjs';
 import { analyzePowerShellTaint } from './powershell-taint.mjs';
 import { collectShellUnits, scriptLines } from './run-script.mjs';
 import { mapEntries, resolveNode, scalarNode as yamlScalarNode, scalarOffset } from './yaml-reader.mjs';
-import { followOutputs } from './workflow-outputs.mjs';
+import { envCandidates, followOutputs } from './workflow-outputs.mjs';
 import { describeScript, readWorkflow, reportWorkflowDiagnostics, shellScope, sourcePositionAt, startsWithNoclobber } from './workflow-steps.mjs';
 
 const WORKFLOW_GLOBS = [
@@ -252,8 +252,12 @@ function envOnlyReadsConstrainedInputs(entry, constrained, scope) {
 /** True when no value behind this one can hold text that a shell reads as more than a word. */
 const isConstrained = (value, constrained, scope) => printsConstrainedInputs(value, constrained) || envOnlyReadsConstrainedInputs(value, constrained, scope);
 
-/** Where the text of an output comes from, for a message. */
-const originNote = ({ label, root, way }) => `The output "${label}" holds "\${{ ${root} }}", which ${way}.`;
+/** Where the text of an output or env write comes from, for a message. */
+const originNote = (origin) => {
+  const { label, root, way } = origin;
+  if (origin.envWrite === true) return `The environment variable "${label.replace(/^env\./, '')}" holds "\${{ ${root} }}", which ${way}.`;
+  return `The output "${label}" holds "\${{ ${root} }}", which ${way}.`;
+};
 
 /** What goes wrong at one use in a PowerShell script. */
 function powerShellMessage({ kind, consumer, sourceEnv, copied, copyName }) {
@@ -315,8 +319,11 @@ function reportOutputs(ctx, model, step, scope, constrained, findings, seen) {
       if (direct.has(start) || described.origin === undefined || isConstrained(described, constrained, scope)) continue;
       const { origin } = described;
       const offset = scalarOffset(node, start);
+      const directMessage = origin.envWrite === true
+        ? `Untrusted environment variable "${origin.label}" is interpolated directly into a shell script. ${originNote(origin)} This substitution happens before the shell runs, so quoting cannot make it safe. Use the quoted shell variable instead.`
+        : `Untrusted output "${origin.label}" is interpolated directly into a shell script. ${originNote(origin)} Assign it to env: and use the quoted shell variable instead.`;
       addInjection(ctx, model, findings, seen, offset,
-        `Untrusted output "${origin.label}" is interpolated directly into a shell script. ${originNote(origin)} Assign it to env: and use the quoted shell variable instead.`,
+        directMessage,
         () => {
           const judged = judgeScript(ctx, described, { node, script: node.value, scope, reader: readerOf(step) });
           return { ...judged, related: [...origin.related, { file: ctx.path, ...model.yaml.position(offset), message: `unsafe use of "${origin.label}" evidence`, kind: 'actions/unsafe-use' }, ...(judged.related ?? [])] };
@@ -361,13 +368,38 @@ const expressionDataflow = defineRule({
 
       const tainted = [];
       const seenNames = new Set();
-      for (const entry of step.env) {
-        if (seenNames.has(entry.name)) continue;
-        const scoped = scope.get(entry.name.toLowerCase());
-        if (!scoped?.untrusted) continue;
-        if (envOnlyReadsConstrainedInputs(scoped, constrainedInputs, scope)) continue;
+      const declared = new Set(step.env.map((entry) => entry.name.toLowerCase()));
+      const addTainted = (entry, scoped) => {
+        if (seenNames.has(entry.name) || scoped?.untrusted !== true) return;
+        if (envOnlyReadsConstrainedInputs(scoped, constrainedInputs, scope)) return;
         seenNames.add(entry.name);
         tainted.push(entry);
+      };
+      for (const entry of step.env) addTainted(entry, scope.get(entry.name.toLowerCase()));
+      const writtenNames = new Set();
+      for (const [name, value] of scope.writtenEnv ?? []) {
+        if (declared.has(name)) continue;
+        for (const spelling of value.spellings ?? [value.envName ?? name]) {
+          writtenNames.add(spelling.toLowerCase());
+          addTainted({
+            name: spelling,
+            line: value.writeLine ?? step.startLine,
+            column: value.writeColumn ?? 1,
+            dynamic: true,
+          }, value);
+        }
+      }
+      if (scope.envOverride?.untrusted === true && !envOnlyReadsConstrainedInputs(scope.envOverride, constrainedInputs, scope)) {
+        for (const name of envCandidates(step.run.text, reader)) {
+          const key = name.toLowerCase();
+          if (declared.has(key) || writtenNames.has(key)) continue;
+          addTainted({
+            name,
+            line: scope.envOverride.writeLine ?? step.startLine,
+            column: scope.envOverride.writeColumn ?? 1,
+            dynamic: true,
+          }, scope.envOverride);
+        }
       }
       if (tainted.length === 0) continue;
       const shellName = shellNameOf(step);
@@ -375,10 +407,12 @@ const expressionDataflow = defineRule({
       const noclobber = startsWithNoclobber(step);
       const key = `${step.run.node.start}|${shellName}|${noclobber}|${isDelayed(step)}|${tainted.map((entry) => `${entry.name}@${entry.line}:${entry.column}`).join('|')}`;
       // The output behind a value that is only untrusted because of it.
-      const originOf = (sourceEnv) => (step.scope.get(sourceEnv.toLowerCase())?.untrusted ? undefined : scope.get(sourceEnv.toLowerCase()).origin);
+      const originOf = (sourceEnv) => (step.scope.get(sourceEnv.toLowerCase())?.untrusted ? undefined : scope.get(sourceEnv.toLowerCase())?.origin);
       const judge = (sourceEnv) => {
         const known = originOf(sourceEnv) === undefined ? step.scope : scope;
-        return judgeScript(ctx, known.get(sourceEnv.toLowerCase()), { node: step.run.node, script: step.run.text, scope: known, reader: readerOf(step) });
+        const source = known.get(sourceEnv.toLowerCase());
+        if (source === undefined) return {};
+        return judgeScript(ctx, source, { node: step.run.node, script: step.run.text, scope: known, reader: readerOf(step) });
       };
       if (analyzed.has(key)) {
         // The values can still come from somewhere else in this job.
@@ -460,22 +494,33 @@ const expressionDataflow = defineRule({
         } else if (first.kind === 'dangerous-consumer' || first.kind === 'shell-fed-heredoc') {
           message = `Tainted step env variable "${sourceEnv}" is passed to eval, source or a shell -c command. Quoting does not make that safe because the consumer interprets the value as code.`;
         } else {
-          message = `Tainted step env variable "${sourceEnv}" assigned from ${origin === undefined ? 'an untrusted GitHub event expression' : 'an untrusted output'} is expanded without double quotes in this shell script. Word splitting and globbing can alter command arguments or paths, so use "$${sourceEnv}" as data or pass it to a non-shell API.`;
+          const assignedFrom = origin === undefined ? 'an untrusted GitHub event expression' : origin.envWrite === true ? 'an untrusted GITHUB_ENV write' : 'an untrusted output';
+          message = `Tainted step env variable "${sourceEnv}" assigned from ${assignedFrom} is expanded without double quotes in this shell script. Word splitting and globbing can alter command arguments or paths, so use "$${sourceEnv}" as data or pass it to a non-shell API.`;
         }
 
         if (origin !== undefined) message += ` ${originNote(origin)}`;
 
         const judged = judge(sourceEnv);
-        const related = [
-          ...(origin?.related ?? []),
-          {
+        const related = [...(origin?.related ?? [])];
+        if (env.dynamic === true) {
+          if (!related.some((entry) => entry.kind === 'actions/env-write')) {
+            related.push({
+              file: ctx.path,
+              line: env.line,
+              column: env.column,
+              message: `environment variable "${sourceEnv}" written to GITHUB_ENV`,
+              kind: 'actions/env-write',
+            });
+          }
+        } else {
+          related.push({
             file: ctx.path,
             line: env.line,
             column: env.column,
             message: 'step env assignment evidence',
             kind: 'actions/env-assignment',
-          },
-        ];
+          });
+        }
         const copyEvent = events.find((event) => event.copied && event.copyStart !== null);
         if (copyEvent !== undefined) {
           const copyPosition = sourcePositionAt(source, copyEvent.copyStart);

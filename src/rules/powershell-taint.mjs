@@ -893,9 +893,12 @@ class Walk {
     return {
       ...found.value,
       head: '',
-      uses: found.value.uses.map(({ sourceEnv }) => (target.source === true
-        ? { sourceEnv, variableName: sourceEnv, start: node.start, end: node.end, copied: false, copyName: null, copyStart: null, copyEnd: null }
-        : { sourceEnv, variableName: target.name, start: node.start, end: node.end, copied: true, copyName: target.name, copyStart: target.start, copyEnd: target.end })),
+      uses: found.value.uses.map((use) => {
+        const { sourceEnv } = use;
+        return target.source === true
+          ? { ...use, variableName: sourceEnv, start: node.start, end: node.end, copied: false, copyName: null, copyStart: null, copyEnd: null }
+          : { ...use, variableName: target.name, start: node.start, end: node.end, copied: true, copyName: target.name, copyStart: target.start, copyEnd: target.end };
+      }),
     };
   }
 
@@ -1318,7 +1321,10 @@ class Walk {
       else {
         input = this.value(element.value, scope, input);
         for (const target of element.redirections) this.value(target, scope);
-        if (element.redirections.length > 0) input = NOTHING;
+        if (element.redirections.length > 0) {
+          this.redirected?.(input, element.redirections, element);
+          input = NOTHING;
+        }
       }
     }
     return input ?? NOTHING;
@@ -1555,7 +1561,11 @@ class Walk {
       rest = rest.slice(index + 1);
     }
     const result = this.call(name, rest, scope, input, node);
-    return node.redirections.length > 0 ? NOTHING : result;
+    if (node.redirections.length > 0) {
+      this.redirected?.(result, node.redirections, node);
+      return NOTHING;
+    }
+    return result;
   }
 
   /** The block of a job or of Invoke-Command and the arguments for it, wherever their options stand. */
@@ -1658,6 +1668,7 @@ class Walk {
       if (named !== undefined) this.assign(scope, { type: 'variable', name: named, start: null, end: null }, join(args), true);
       return NOTHING;
     }
+    this.fileWrite?.(name, args, input, node);
     if (PRINTS_NOTHING.test(name.replace(/^.*\\/, ''))) return NOTHING;
     // Echo hands its one argument on as it is.
     if (/^(?:write-output|echo|write)$/.test(name) && args.length === 1 && input === null) return args[0];
@@ -1722,6 +1733,110 @@ export function hideExpressions(text) {
     from = end;
   }
   return parts.join('') + text.slice(from);
+}
+
+const GITHUB_ENV_VARIABLE = 'env:github_env';
+
+/** True for the variable that names the env file of the step. */
+function isEnvFileVariable(node) {
+  if (node?.type === 'variable') return variableKey(node.name) === GITHUB_ENV_VARIABLE;
+  return node?.type === 'word' && node.parts.length === 1 && isEnvFileVariable(node.parts[0]);
+}
+
+/** True when an argument is the env file variable, also behind `-Path:`. */
+function hasEnvFileVariable(node) {
+  if (isEnvFileVariable(node)) return true;
+  return node?.type === 'word' && node.parts.length <= 2 && node.parts.some((part) => isEnvFileVariable(part));
+}
+
+/** Fixed text at the start of an argument, for recognizing its option. */
+function argumentHead(node) {
+  if (node?.type === 'word') {
+    const [first] = node.parts;
+    return first?.type === 'text' ? first.text.value : '';
+  }
+  return node?.type === 'text' ? node.text.value : '';
+}
+
+/** Walks a script and keeps the strings written to GITHUB_ENV. */
+class EnvWriteWalk extends Walk {
+  constructor(budget, note, expressions) {
+    super(budget, note);
+    this.expressions = expressions;
+    this.writes = new Map();
+  }
+
+  capture(value) {
+    if (value === null || value === undefined || value.literal === null || value.list === true) return;
+    const { literal } = value;
+    const expressionAt = new Map();
+    const useAt = new Map();
+    for (let index = 0; index < literal.value.length; index += 1) {
+      const at = literal.at(index);
+      for (const [expressionIndex, expression] of this.expressions.entries()) {
+        if (at >= expression.start && at < expression.end) expressionAt.set(index, expressionIndex);
+      }
+      for (const [useIndex, use] of value.uses.entries()) {
+        if (use.copied !== false) continue;
+        if (at >= use.start && at < use.end) useAt.set(index, useIndex);
+      }
+    }
+    const start = literal.value.length === 0 ? literal.at(0) : literal.at(0);
+    const key = `${start}|${literal.value}`;
+    this.writes.set(key, {
+      text: literal.value,
+      start,
+      uses: value.uses,
+      expressions: [...new Set(expressionAt.values())],
+      expressionAt,
+      useAt,
+      at: (index) => literal.at(index),
+    });
+  }
+
+  redirected(value, targets) {
+    if (targets.some((target) => isEnvFileVariable(target))) this.capture(value);
+  }
+
+  fileWrite(name, args, input, node) {
+    if (!/^(?:out-file|add-content|ac)$/.test(name)) return;
+    if (!node.args.some((target) => hasEnvFileVariable(target))) return;
+    if (input !== null) this.capture(input);
+    for (const [index, target] of node.args.entries()) {
+      const head = withoutDash(argumentHead(target)).toLowerCase();
+      if (head !== '' && ('inputobject'.startsWith(head) || (name !== 'out-file' && 'value'.startsWith(head)))) {
+        const next = args[index + 1];
+        if (next !== undefined) this.capture(next);
+      }
+    }
+  }
+}
+
+/**
+ * Collect the literal writes a PowerShell script makes to `$env:GITHUB_ENV`.
+ * Expressions in the script keep their places but do not run as PowerShell.
+ *
+ * @param {string} script PowerShell source, already decoded out of workflow YAML.
+ * @param {Array<{name: string, sourceEnv: string, oneLine?: boolean}>} initialTaint Untrusted names in the environment.
+ */
+export function collectPowerShellEnvWrites(script, initialTaint) {
+  const diagnostics = [];
+  const note = (code, message) => {
+    if (!diagnostics.some((entry) => entry.code === code)) diagnostics.push({ code, message });
+  };
+  const text = String(script);
+  const statements = new Reader(new Text(hideExpressions(text), null), note).statements('');
+  const walk = new EnvWriteWalk({ remaining: WORK_LIMIT }, note, findExpressions(text));
+  for (let pass = 0; pass < MAX_PASSES; pass += 1) {
+    walk.changed = false;
+    const scope = new Scope(null, { onlyEnv: true });
+    for (const { name, sourceEnv, oneLine } of initialTaint) {
+      walk.bind(scope, `env:${name.toLowerCase()}`, { ...NOTHING, uses: [{ sourceEnv, oneLine }] }, { source: true });
+    }
+    walk.body(statements, new Scope(scope));
+    if (!walk.changed) break;
+  }
+  return { writes: [...walk.writes.values()].sort((left, right) => left.start - right.start), diagnostics };
 }
 
 /**

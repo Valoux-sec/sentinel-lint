@@ -31,7 +31,7 @@ test('actions/expression-dataflow follows a POSIX GITHUB_ENV write into a later 
   const yaml = posixWorkflow('echo "TITLE=$B" >> "$GITHUB_ENV"', 'eval "$TITLE"');
   const found = await findingsFor(t, yaml);
   assert.equal(found.length, 1);
-  assert.equal(found[0].line, 11);
+  assert.equal(found[0].line, 12);
   assert.match(found[0].message, /TITLE/);
   const kinds = found[0].related.map((entry) => entry.kind);
   assert.ok(kinds.includes('actions/env-assignment'));
@@ -216,4 +216,184 @@ test('actions/expression-dataflow follows a PowerShell multiline GITHUB_ENV bloc
   const found = await findingsFor(t, yaml);
   assert.equal(found.length, 1);
   assert.match(found[0].message, /TITLE/);
+});
+
+test('actions/expression-dataflow lets a later fixed write replace an untrusted one', async (t) => {
+  const yaml = [
+    'on: issue_comment',
+    'permissions: {}',
+    'jobs:',
+    '  a:',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      - env:',
+    '          B: ${{ github.event.comment.body }}',
+    '        run: |',
+    '          echo "TITLE=$B" >> "$GITHUB_ENV"',
+    '          echo "TITLE=fixed" >> "$GITHUB_ENV"',
+    '      - run: eval "$TITLE"',
+    '',
+  ].join('\n');
+  const { findings, diagnostics } = await scanTree(t, { [WORKFLOW]: yaml });
+  const found = findings.filter((finding) => finding.ruleId === 'actions/expression-dataflow');
+  assert.equal(found.length, 0);
+  assert.equal(diagnostics.some((entry) => entry.code === 'rule-error'), false);
+});
+
+test('actions/expression-dataflow follows an untrusted write over an earlier fixed one', async (t) => {
+  const yaml = [
+    'on: issue_comment',
+    'permissions: {}',
+    'jobs:',
+    '  a:',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      - env:',
+    '          B: ${{ github.event.comment.body }}',
+    '        run: |',
+    '          echo "TITLE=fixed" >> "$GITHUB_ENV"',
+    '          echo "TITLE=$B" >> "$GITHUB_ENV"',
+    '      - run: eval "$TITLE"',
+    '',
+  ].join('\n');
+  const found = await findingsFor(t, yaml);
+  assert.equal(found.length, 1);
+  assert.match(found[0].message, /TITLE/);
+});
+
+test('actions/expression-dataflow keeps an untrusted write behind a conditional fixed one', async (t) => {
+  const yaml = [
+    'on: issue_comment',
+    'permissions: {}',
+    'jobs:',
+    '  a:',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      - env:',
+    '          B: ${{ github.event.comment.body }}',
+    '        run: |',
+    '          echo "TITLE=$B" >> "$GITHUB_ENV"',
+    '          if [ -n "$FIXED" ]; then echo "TITLE=fixed" >> "$GITHUB_ENV"; fi',
+    '      - run: eval "$TITLE"',
+    '',
+  ].join('\n');
+  const found = await findingsFor(t, yaml);
+  assert.equal(found.length, 1);
+  assert.match(found[0].message, /TITLE/);
+});
+
+test('actions/expression-dataflow does not invent another variable from single-line text', async (t) => {
+  const yaml = [
+    'on: issues',
+    'permissions: {}',
+    'jobs:',
+    '  a:',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      - env:',
+    '          T: ${{ github.event.issue.title }}',
+    '        run: echo "TITLE=$T" >> "$GITHUB_ENV"',
+    '      - run: eval "$INJECTED"',
+    '',
+  ].join('\n');
+  const { findings, diagnostics } = await scanTree(t, { [WORKFLOW]: yaml });
+  const found = findings.filter((finding) => finding.ruleId === 'actions/expression-dataflow');
+  assert.equal(found.length, 0);
+  assert.equal(diagnostics.some((entry) => entry.code === 'rule-error'), false);
+});
+
+test('actions/expression-dataflow does not follow a write inside the same step', async (t) => {
+  const yaml = [
+    'on: issue_comment',
+    'permissions: {}',
+    'jobs:',
+    '  a:',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      - env:',
+    '          B: ${{ github.event.comment.body }}',
+    '        run: |',
+    '          echo "TITLE=$B" >> "$GITHUB_ENV"',
+    '          eval "$TITLE"',
+    '',
+  ].join('\n');
+  const { findings, diagnostics } = await scanTree(t, { [WORKFLOW]: yaml });
+  const found = findings.filter((finding) => finding.ruleId === 'actions/expression-dataflow');
+  assert.equal(found.length, 0);
+  assert.equal(diagnostics.some((entry) => entry.code === 'rule-error'), false);
+});
+
+test('actions/expression-dataflow follows GITHUB_ENV inside a composite action', async (t) => {
+  const yaml = [
+    'name: x',
+    'runs:',
+    '  using: composite',
+    '  steps:',
+    '    - shell: bash',
+    '      env:',
+    '        B: ${{ github.event.comment.body }}',
+    '      run: echo "TITLE=$B" >> "$GITHUB_ENV"',
+    '    - shell: bash',
+    '      run: eval "$TITLE"',
+    '',
+  ].join('\n');
+  const found = byRule(await scanTree(t, { 'action.yml': yaml }), RULE);
+  assert.equal(found.length, 1);
+  assert.match(found[0].message, /TITLE/);
+});
+
+test('actions/expression-dataflow keeps possible extra variables after the written key is replaced', async (t) => {
+  const yaml = posixWorkflow('echo "TITLE=$B" >> "$GITHUB_ENV"\necho "TITLE=fixed" >> "$GITHUB_ENV"', 'eval "$INJECTED"');
+  const found = await findingsFor(t, yaml);
+  assert.equal(found.length, 1);
+  assert.match(found[0].message, /INJECTED/);
+});
+
+test('actions/expression-dataflow does not keep extra variables after the env file is emptied', async (t) => {
+  const yaml = posixWorkflow('echo "TITLE=$B" >> "$GITHUB_ENV"\n: > "$GITHUB_ENV"', 'eval "$INJECTED"');
+  assert.equal((await findingsFor(t, yaml)).length, 0);
+});
+
+function powerShellWorkflow(producer, consumer, source = 'github.event.comment.body') {
+  return [
+    'on: issue_comment',
+    'permissions: {}',
+    'jobs:',
+    '  a:',
+    '    runs-on: windows-latest',
+    '    steps:',
+    '      - shell: pwsh',
+    '        env:',
+    `          B: \${{ ${source} }}`,
+    '        run: |',
+    ...producer.split('\n').map((line) => `          ${line}`),
+    '      - shell: pwsh',
+    '        run: |',
+    ...consumer.split('\n').map((line) => `          ${line}`),
+    '',
+  ].join('\n');
+}
+
+test('actions/expression-dataflow treats PowerShell multiline env text as able to write another variable', async (t) => {
+  const found = await findingsFor(t, powerShellWorkflow('"TITLE=$env:B" >> $env:GITHUB_ENV', 'Invoke-Expression $env:INJECTED'));
+  assert.equal(found.length, 1);
+  assert.match(found[0].message, /INJECTED/);
+});
+
+test('actions/expression-dataflow does not invent another PowerShell variable from single-line text', async (t) => {
+  const yaml = powerShellWorkflow('"TITLE=$env:B" >> $env:GITHUB_ENV', 'Invoke-Expression $env:INJECTED', 'github.event.issue.title')
+    .replace('on: issue_comment', 'on: issues');
+  assert.equal((await findingsFor(t, yaml)).length, 0);
+});
+
+test('actions/expression-dataflow lets a later fixed PowerShell write replace an untrusted one', async (t) => {
+  const yaml = powerShellWorkflow('"TITLE=$env:B" >> $env:GITHUB_ENV\n"TITLE=fixed" >> $env:GITHUB_ENV', 'Invoke-Expression $env:TITLE');
+  assert.equal((await findingsFor(t, yaml)).length, 0);
+});
+
+test('actions/expression-dataflow keeps possible extra PowerShell variables after the written key is replaced', async (t) => {
+  const yaml = powerShellWorkflow('"TITLE=$env:B" >> $env:GITHUB_ENV\n"TITLE=fixed" >> $env:GITHUB_ENV', 'Invoke-Expression $env:INJECTED');
+  const found = await findingsFor(t, yaml);
+  assert.equal(found.length, 1);
+  assert.match(found[0].message, /INJECTED/);
 });
