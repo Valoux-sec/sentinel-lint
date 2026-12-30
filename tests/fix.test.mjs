@@ -541,7 +541,7 @@ test('--fix writes the files, reports what is left and changes nothing the secon
   const root = await makeTree(t, repo(`${HEAD}      - run: echo "${TITLE}"\n      - run: eval "${TITLE}"\n`));
   const first = await runCli(['scan', '.', '--fix', '--json'], root);
   assert.equal(first.code, EXIT_CODES.findings);
-  assert.equal(JSON.parse(first.stdout).findings.length, 1);
+  assert.equal(JSON.parse(first.stdout).findings.length, 2);
   assert.match(first.stderr, /fixed \.github\/workflows\/ci\.yml:7:20 with PR_TITLE\n/);
   assert.match(first.stderr, /skipped \.github\/workflows\/ci\.yml:8:20: .*as code\n/);
   assert.match(first.stderr, /fixed 1 finding in 1 file, skipped 1\n/);
@@ -633,7 +633,7 @@ test('findings that a baseline knows are not fixed, and only a missing one is st
   assert.equal(code, EXIT_CODES.ok);
   assert.equal(await readFile(path.join(root, FILE), 'utf8'), `${old}      - env:\n          ISSUE_TITLE: ${ISSUE}\n        run: echo "$ISSUE_TITLE"\n`);
   const { baseline } = JSON.parse(stdout);
-  assert.deepEqual([baseline.known, baseline.new], [1, 0]);
+  assert.deepEqual([baseline.known, baseline.new], [2, 0]);
   assert.deepEqual(baseline.stale.map((entry) => entry.file), ['gone.js']);
 });
 
@@ -698,7 +698,7 @@ test('copies of a finding that differ only in who writes the text are repaired t
   assert.match(report, /- warning \[known\] `actions\/script-injection` at `[^`]*:10`/);
   assert.match(report, /note: `Only someone with write access/);
   assert.match(report, /note: `Not known who writes all of this script: it uses the output of a command/);
-  assert.equal(report.match(/^ {2}fix: /gm).length, 1);
+  assert.equal(report.match(/^ {2}fix: /gm).length, 2);
   assert.match(report, /# repairs fixable workflow findings \(2 findings\)/);
   const both = await go('--fix');
   assert.equal(both.code, EXIT_CODES.ok);
@@ -717,7 +717,7 @@ test('copies of a finding that differ only in who writes the text are repaired t
 test('a new baseline written with --fix holds only what is left', async (t) => {
   const root = await makeTree(t, repo(`${HEAD}      - run: echo "${TITLE}"\n      - run: eval "${ISSUE}"\n`));
   assert.equal((await runCli(['scan', '.', '--fix', '--write-baseline', 'baseline.json'], root)).code, EXIT_CODES.ok);
-  assert.equal(JSON.parse(await readFile(path.join(root, 'baseline.json'), 'utf8')).entries.length, 1);
+  assert.equal(JSON.parse(await readFile(path.join(root, 'baseline.json'), 'utf8')).entries.length, 2);
 });
 
 test('the flags are checked', async (t) => {

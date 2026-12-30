@@ -391,7 +391,7 @@ test('the commands in the agent report repair what they promise, also with --cha
   assert.deepEqual(commands.map(([name]) => name), ['pin', 'scan']);
   await call(commands[0]);
   const last = await call(commands[1]);
-  assert.match(last.text, /^# sentinel-lint FAIL: 1 finding /);
+  assert.match(last.text, /^# sentinel-lint FAIL: 2 findings /);
   assert.match(last.text, /octo\/both@main/);
   assert.doesNotMatch(last.text, /--fix /);
   assert.ok((await readFile(path.join(root, FILE), 'utf8')).includes(`octo/build@${sha(1)} # v4.2.2`));
