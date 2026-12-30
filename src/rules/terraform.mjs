@@ -433,7 +433,7 @@ const publicBucketAcl = defineRule({
           'S3 bucket ACL "authenticated-read" lets every AWS account read the bucket, not only the users of the owner\'s account. Remove the ACL and keep the bucket private.';
       } else if (name === 'acl' && PUBLIC_ACL_VALUES.includes(text)) {
         message = `S3 bucket ACL "${text}" grants public access. Remove the public ACL and keep the bucket private.`;
-      } else if (name === 'block_public_acls' && word === 'false' && block?.type === 'resource' && block.labels[0] === ACCESS_BLOCK) {
+      } else if (name === 'block_public_acls' && (word ?? text) === 'false' && block?.type === 'resource' && block.labels[0] === ACCESS_BLOCK) {
         message = 'S3 public access block disables blocking public ACLs. Set block_public_acls to true.';
       } else {
         continue;

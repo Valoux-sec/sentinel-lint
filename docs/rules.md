@@ -3226,6 +3226,7 @@ Flags Terraform S3 bucket ACLs set to `public-read`, `public-read-write` or
 `authenticated-read`, which grants read access to every AWS account, not only
 the users of the bucket owner's account. It also flags `aws_s3_bucket_public_access_block` resources that
 set `block_public_acls = false`, disabling the protection against public ACLs.
+Terraform reads the quoted string `"false"` as false for this boolean setting.
 
 ```hcl
 # finding: public bucket ACL
