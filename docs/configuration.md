@@ -173,8 +173,10 @@ sentinel-lint scan . --fix-dry-run
 sentinel-lint scan . --fix
 ```
 
-`--fix` repairs findings of `actions/script-injection`. It moves the expression
-into the `env:` of the step and puts a quoted variable in its place:
+`--fix` repairs findings of `actions/script-injection`, and narrower safe
+shapes of `actions/github-script-injection` and `actions/expression-dataflow`.
+For a shell script it moves the expression into the `env:` of the step and puts
+a quoted variable in its place:
 
 ```yaml
 # before
@@ -188,8 +190,22 @@ into the `env:` of the step and puts a quoted variable in its place:
 
 All other bytes of the file stay as they are. The same expression gets one
 variable per step, an `env:` entry holding exactly that value is reused, and a new
-name is never one that the file already mentions. Then the folder is scanned
-again, and the report and the exit code describe what is left.
+name is never one that the file already mentions.
+
+For `actions/github-script`, only an expression that is the whole contents of
+one JavaScript string is repaired. The string becomes a `process.env` read and
+the expression moves into the step `env:`. JavaScript that cannot be read
+conservatively is left alone.
+
+For `actions/expression-dataflow`, only a variable whose step `env:` value is
+exactly a pull request branch reference, in a workflow that can run only for
+`pull_request` or `pull_request_target`, is repaired. A git ref cannot contain
+shell whitespace or glob characters and cannot be empty there, so every unsafe
+use can be quoted without changing the arguments. Copies, dangerous readers and
+here-document bodies are left alone.
+
+Then the folder is scanned again, and the report and the exit code describe
+what is left.
 
 `--fix-dry-run` prints a diff to stdout and writes nothing. Its exit code is the
 one of a normal scan. Changed lines are printed as they are, so a secret on such a
@@ -200,8 +216,8 @@ with `--quiet`. The list never quotes the script.
 
 ### What is skipped
 
-A finding is left alone, with a reason, when a quoted variable would not be safe
-or could change what the script does:
+A finding is left alone, with a reason, when a quoted variable or a
+`process.env` read would not be safe or could change what the script does:
 
 - the value chooses a command, a file or a variable name, or is in arithmetic, a
   pattern, an array, backticks, `${...}`, `$'...'` or a shell comment
@@ -219,6 +235,11 @@ or could change what the script does:
 - the heredoc has a quoted delimiter, so a variable would not be expanded there
 - the value has no quotes and is not a git branch name such as `github.head_ref`.
   Quoting a title or another free text would change how the shell reads it
+- a `github-script` expression is not the whole contents of one JavaScript
+  string, the JavaScript around it cannot be read conservatively, or the
+  JavaScript can change `process.env`
+- a dataflow value is copied, reaches `eval` or another dangerous reader, is
+  inside a here-document, or is not certainly a nonempty git branch name
 - `cmd`, other shells and jobs whose shell is not known. Set `shell:` to help.
   In PowerShell, only a double quoted string that is printed, or assigned to a
   variable that the script does nothing but print, is changed

@@ -10,6 +10,7 @@ import { readYaml, resolveNode } from '../src/rules/yaml-reader.mjs';
 import { byRule, captureStream, makeTempDir, makeTree, startTimer } from './helpers.mjs';
 
 const RULE = 'actions/script-injection';
+const FIXABLE_RULES = new Set([RULE, 'actions/github-script-injection', 'actions/expression-dataflow']);
 const FILE = '.github/workflows/ci.yml';
 const TITLE = '${{ github.event.pull_request.title }}';
 const ISSUE = '${{ github.event.issue.title }}';
@@ -29,7 +30,11 @@ async function plan(t, text, file = FILE) {
   const root = await makeTree(t, repo(text, file));
   const before = await scan({ root });
   const planned = planFixes(before);
-  assert.equal(planned.fixed.length + planned.skipped.length, byRule(before, RULE).length, 'every finding is fixed or skipped');
+  assert.equal(
+    planned.fixed.length + planned.skipped.length,
+    before.findings.filter((finding) => FIXABLE_RULES.has(finding.ruleId)).length,
+    'every finding is fixed or skipped',
+  );
   const after = planned.files[0]?.after ?? text;
   if (planned.files.length > 0) {
     await writeFile(path.join(root, ...file.split('/')), after);
@@ -304,6 +309,99 @@ test('composite actions are fixed too', async (t) => {
   assert.ok(after.includes('    - env:\n        INPUT_WHO_TO_GREET: ${{ inputs.who-to-greet }}\n      run: echo "$INPUT_WHO_TO_GREET"\n      shell: bash\n'));
 });
 
+test('a github-script expression that is the whole JavaScript string moves to env', async (t) => {
+  const action = 'actions/github-script@0123456789abcdef0123456789abcdef01234567';
+  for (const quote of ["'", '"', '`']) {
+    const text = `${HEAD}      - uses: ${action}\n        with:\n          script: console.log(${quote}${ISSUE}${quote})\n`;
+    const { after, fixed, skipped } = await plan(t, text);
+    assert.deepEqual([fixed.length, skipped.length], [1, 0]);
+    assert.ok(after.includes(`      - env:\n          ISSUE_TITLE: ${ISSUE}\n        uses: ${action}\n`));
+    assert.ok(after.includes('script: console.log(process.env.ISSUE_TITLE)\n'));
+    assert.ok(!after.includes(quote + ISSUE + quote));
+  }
+});
+
+test('github-script uses the shell YAML form and an existing env mapping', async (t) => {
+  const text = `${HEAD}      - name: check\n        env: { A: "1" }\n        uses: actions/github-script@0123456789abcdef0123456789abcdef01234567\n        with:\n          script: |\n            const title = '${ISSUE}'\n            console.log(title)\n`;
+  const { after, fixed } = await plan(t, text);
+  assert.equal(fixed.length, 1);
+  assert.ok(after.includes(`env: { ISSUE_TITLE: "${ISSUE}", A: "1" }`));
+  assert.ok(after.includes('const title = process.env.ISSUE_TITLE'));
+});
+
+test('github-script expressions outside one whole JavaScript string are skipped', async (t) => {
+  const cases = [
+    `const title = 1 + ${ISSUE}`,
+    `console.log('title: ${ISSUE}')`,
+    `console.log(\`title: ${ISSUE}\`)`,
+  ];
+  for (const script of cases) {
+    const text = `${HEAD}      - uses: actions/github-script@0123456789abcdef0123456789abcdef01234567\n        with:\n          script: |\n            ${script}\n`;
+    const { files, skipped } = await plan(t, text);
+    assert.deepEqual(files, [], script);
+    assert.ok(skipped.length > 0, script);
+    for (const entry of skipped) assert.match(entry.reason, /whole contents of a JavaScript string|another expression in the same string/, script);
+  }
+});
+
+
+
+test('github-script stays unchanged when the JavaScript can change process.env', async (t) => {
+  const script = `for (const name of Object.keys(process.env)) process.env[name] = 'x'; console.log('${ISSUE}')`;
+  const text = `${HEAD}      - uses: actions/github-script@0123456789abcdef0123456789abcdef01234567
+        with:
+          script: |
+            ${script}
+`;
+  const { files, skipped } = await plan(t, text);
+  assert.deepEqual(files, []);
+  assert.match(skipped[0].reason, /can change process\.env/);
+});
+
+test('github-script repairs a whole string and reports another expression in the same script', async (t) => {
+  const script = `console.log('${ISSUE}', 1 + ${ISSUE})`;
+  const text = `${HEAD}      - uses: actions/github-script@0123456789abcdef0123456789abcdef01234567
+        with:
+          script: |
+            ${script}
+`;
+  const { after, fixed, skipped } = await plan(t, text);
+  assert.deepEqual([fixed.length, skipped.length], [1, 1]);
+  assert.ok(after.includes('console.log(process.env.ISSUE_TITLE, 1 + ' + ISSUE + ')'));
+});
+
+function dataflowWorkflow(script, trigger = 'pull_request', value = '${{ github.head_ref }}') {
+  return `on: ${trigger}\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - env:\n          REF: ${value}\n        run: |\n${script.split('\n').map((line) => `          ${line}`).join('\n')}\n`;
+}
+
+test('a branch name env variable can be quoted in every unsafe use', async (t) => {
+  const script = 'git checkout $REF\necho --ref=${REF}';
+  const { after, fixed, skipped } = await plan(t, dataflowWorkflow(script));
+  assert.deepEqual([fixed.length, skipped.length], [1, 0]);
+  assert.ok(after.includes('git checkout "$REF"\n          echo --ref="${REF}"'), after);
+});
+
+test('free text, copies and a trigger where a branch name can be empty stay unfixed', async (t) => {
+  const title = dataflowWorkflow('echo $REF', 'pull_request', '${{ github.event.pull_request.title }}');
+  assert.match((await plan(t, title)).skipped[0].reason, /not known to be one shell word/);
+
+  const mixed = dataflowWorkflow('echo $REF', '[pull_request, push]');
+  assert.match((await plan(t, mixed)).skipped[0].reason, /can be empty outside a pull request/);
+
+  const copied = dataflowWorkflow('R=$REF\ngit checkout $R');
+  assert.match((await plan(t, copied)).skipped[0].reason, /copy/);
+
+  const danger = dataflowWorkflow('eval "$REF"\necho $REF');
+  assert.match((await plan(t, danger)).skipped[0].reason, /not only unquoted expansions/);
+});
+
+test('a dataflow repair keeps CRLF and the rest of the workflow bytes', async (t) => {
+  const text = dataflowWorkflow('git checkout $REF').replaceAll('\n', '\r\n');
+  const { after, fixed } = await plan(t, text);
+  assert.equal(fixed.length, 1);
+  assert.equal(after, text.replace('git checkout $REF', 'git checkout "$REF"'));
+});
+
 test('steps in forms that cannot be edited safely are skipped', async (t) => {
   const cases = [
     [`      - run: &s echo "${TITLE}"\n      - run: *s\n`, /anchor/],
@@ -499,7 +597,7 @@ test('copies of a finding that differ only in who writes the text are repaired t
   assert.match(report, /note: `Only someone with write access/);
   assert.match(report, /note: `Not known who writes all of this script: it uses the output of a command/);
   assert.equal(report.match(/^ {2}fix: /gm).length, 1);
-  assert.match(report, /# repairs script injection \(2 findings\)/);
+  assert.match(report, /# repairs fixable workflow findings \(2 findings\)/);
   const both = await go('--fix');
   assert.equal(both.code, EXIT_CODES.ok);
   assert.match(both.stderr, /fixed 2 findings in 1 file, skipped 0/);

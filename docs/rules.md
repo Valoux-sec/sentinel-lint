@@ -203,6 +203,9 @@ of the YAML around it, including `env.NAME` with an untrusted value. An
 expression that can only be fixed text, true or false is not reported here
 either.
 
+[`--fix`](configuration.md#fixing-findings) can repair an expression that is
+the whole contents of one JavaScript string.
+
 ## actions/expression-dataflow
 
 This step stores an untrusted value in an environment variable and then uses
@@ -524,6 +527,11 @@ Not followed here: writes from cmd, Python and other languages, writes inside
 text run by `eval`, `bash -c` or `trap`, keys that are not known, artifacts and
 caches, and exact control flow. A conditional write is treated as able to have
 happened, and a conditional fixed write is never trusted as the only overwrite.
+
+[`--fix`](configuration.md#fixing-findings) can quote the unsafe uses of a
+step env value that is exactly a pull request branch reference, when the
+workflow cannot run outside `pull_request` or `pull_request_target` and no copy
+or dangerous reader is involved.
 
 The rule is deterministic. It does not model job or workflow env propagation,
 matrix, artifact or cache handoff beyond the env file values above, the full shell grammar or control flow, or

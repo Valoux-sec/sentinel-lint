@@ -174,6 +174,8 @@ function readStep(yaml, item, context) {
   return {
     id: lowerWord(lastScalar(mapEntries(step, 'id'))) ?? null,
     jobName: context.jobName ?? null,
+    map: step,
+    usesEntries,
     startLine: yaml.position(item.start).line,
     endLine: yaml.position(step.end).line,
     env,

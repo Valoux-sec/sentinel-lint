@@ -24,6 +24,9 @@ import { compareText, singleLine } from './text.mjs';
 import { writeTarget } from './write-target.mjs';
 
 export const FIXABLE_RULE = 'actions/script-injection';
+export const GITHUB_SCRIPT_RULE = 'actions/github-script-injection';
+export const DATAFLOW_RULE = 'actions/expression-dataflow';
+export const FIXABLE_RULES = Object.freeze([FIXABLE_RULE, GITHUB_SCRIPT_RULE, DATAFLOW_RULE]);
 
 // The dataflow rule stops reading a script at 50,000 characters.
 const MAX_SCRIPT = 50000;
@@ -47,6 +50,15 @@ export const REASONS = Object.freeze({
   dataflow: 'the script would still use the value in an unsafe way',
   verify: 'the edited file did not pass the check that follows the edit',
   size: 'the file would become larger than maxFileSize',
+  javascript: 'the expression is not the whole contents of a JavaScript string',
+  javascriptShared: 'another expression in the same JavaScript string is not repaired',
+  javascriptRead: 'the JavaScript around the expression is too unclear to check',
+  javascriptEnv: 'the JavaScript can change process.env',
+  dataflowValue: 'the env value is not known to be one shell word',
+  dataflowEmpty: 'the branch name can be empty outside a pull request',
+  dataflowCopy: 'the unsafe use is a copy of the step env variable',
+  dataflowKind: 'the unsafe uses are not only unquoted expansions',
+  dataflowHeredoc: 'the expansion is in a here-document, where quotes are text',
 });
 
 export function applyEdits(text, edits) {
@@ -105,8 +117,8 @@ function afterKey(text, entry) {
 }
 
 /** Where a run key stands: its indentation, and whether a "- " is before it. */
-function readLayout(text, map, entry) {
-  if (map.flow || entry.key.value !== 'run' || entry.value.tag !== undefined || afterKey(text, entry) === null) return null;
+function readLayout(text, map, entry, key = 'run') {
+  if (map.flow || entry.key.value !== key || entry.value.tag !== undefined || afterKey(text, entry) === null) return null;
   const lineStart = lineStartOf(text, entry.key.start);
   const before = text.slice(lineStart, entry.key.start);
   if (!/^ *(?:- +)?$/.test(before)) return null;
@@ -191,6 +203,70 @@ function envValue(expression, isFlow) {
   const value = `\${{ ${expression} }}`;
   if (!isFlow && !/:(?:\s|$)|\s#/.test(value)) return value;
   return /["\\]/.test(value) ? `'${value.replace(/'/g, "''")}'` : `"${value}"`;
+}
+
+/**
+ * JavaScript strings in a script, read conservatively. A regular expression or
+ * division slash ends the scan because telling it from a regex needs the tokens
+ * around it. Missing strings are only skipped repairs; a string that is listed
+ * was read with its quotes, escapes and comments in the right state.
+ */
+function scanJavaScriptStrings(script) {
+  const expressionStarts = new Map(findExpressions(script).map((expression) => [expression.start, expression]));
+  const strings = [];
+  const readString = (start, quote) => {
+    const expressions = [];
+    let cursor = start + 1;
+    while (cursor < script.length) {
+      const char = script[cursor];
+      if (char === '\\') {
+        cursor += 2;
+        continue;
+      }
+      const expression = expressionStarts.get(cursor);
+      if (expression !== undefined) {
+        expressions.push(expression);
+        cursor = expression.end;
+        continue;
+      }
+      if (quote === '`' && script.startsWith('${', cursor)) return null;
+      if (quote !== '`' && (char === '\n' || char === '\r')) return null;
+      if (char === quote) return { start, end: cursor + 1, contentStart: start + 1, contentEnd: cursor, expressions };
+      cursor += 1;
+    }
+    return null;
+  };
+
+  let index = 0;
+  while (index < script.length) {
+    const expression = expressionStarts.get(index);
+    if (expression !== undefined) {
+      index = expression.end;
+      continue;
+    }
+    if (script.startsWith('//', index)) {
+      const end = script.indexOf('\n', index + 2);
+      index = end === -1 ? script.length : end + 1;
+      continue;
+    }
+    if (script.startsWith('/*', index)) {
+      const end = script.indexOf('*/', index + 2);
+      if (end === -1) break;
+      index = end + 2;
+      continue;
+    }
+    const char = script[index];
+    if (char === '/') break;
+    if (char === "'" || char === '"' || char === '`') {
+      const value = readString(index, char);
+      if (value === null) break;
+      strings.push(value);
+      index = value.end;
+      continue;
+    }
+    index += 1;
+  }
+  return strings;
 }
 
 // Variable names
@@ -337,6 +413,207 @@ function planStep(file, step, targets) {
   return { edits, fixed: changes.map(({ target, name }) => ({ target, name })), skipped };
 }
 
+
+/** Plan the edits of one actions/github-script script. */
+function planGithubScript(file, step, node, targets) {
+  const { text } = file;
+  const skipped = [];
+  const skipAll = (reason, list = targets) => {
+    for (const target of list) skipped.push({ target, reason });
+    return { edits: [], fixed: [], skipped };
+  };
+
+  if (step.map === undefined || file.githubUses.get(node) !== 1) return skipAll(REASONS.shared);
+  if (file.anchors.some((anchor) => anchor.offset < step.map.end && anchor.node.end > step.map.start)) return skipAll(REASONS.shared);
+  if (step.githubScripts.length !== 1 || step.usesEntries.length !== 1) return skipAll(REASONS.duplicate);
+  const layout = readLayout(text, step.map, step.usesEntries[0], 'uses');
+  if (layout === null) return skipAll(REASONS.form);
+  const env = readEnv(text, layout, file.eol);
+  if (env.reason !== undefined) return skipAll(env.reason);
+  const script = node.value;
+  if (script.length > MAX_SCRIPT) return skipAll(REASONS.longScript);
+  const expressions = findExpressions(script).map((found) => ({ ...found, text: found.text.trim() }));
+  if (expressions.length !== script.split('${{').length - 1) return skipAll(REASONS.expression);
+
+  const strings = scanJavaScriptStrings(script);
+  if (PROCESS_ENV_WRITE_RE.test(script)) return skipAll(REASONS.javascriptEnv);
+  const changes = [];
+  const names = new Map();
+  const taken = new Set();
+  for (const target of targets) {
+    const expression = expressions.find((found) => found.start === target.start);
+    if (expression === undefined) {
+      skipAll(REASONS.noStep, [target]);
+      continue;
+    }
+    if (expression.text.length > MAX_EXPRESSION || /[\r\n]/.test(expression.text)) {
+      skipAll(REASONS.expression, [target]);
+      continue;
+    }
+    if (describeExpression(expression.text).paths.some((parts) => parts[0] === 'env')) {
+      skipAll(REASONS.envContext, [target]);
+      continue;
+    }
+    const literal = strings.find((entry) => entry.contentStart === expression.start && entry.contentEnd === expression.end);
+    if (literal === undefined) {
+      skipAll(REASONS.javascript, [target]);
+      continue;
+    }
+    if (literal.expressions.length !== 1) {
+      skipAll(REASONS.javascriptShared, [target]);
+      continue;
+    }
+    const { from, to } = rangeInFile(node, literal.start, literal.end);
+    const seen = script.slice(literal.start, literal.end);
+    if (text.slice(from, to) !== encodeFor(node, seen) && text.slice(from, to) !== seen) {
+      skipAll(REASONS.yaml, [target]);
+      continue;
+    }
+    if (!names.has(expression.text)) {
+      const base = baseVariableName(expression.text);
+      let name = base;
+      for (let suffix = 2; file.names.has(name) || taken.has(name); suffix += 1) name = `${base}_${suffix}`;
+      taken.add(name);
+      names.set(expression.text, name);
+    }
+    const name = names.get(expression.text);
+    changes.push({ target, from, to, name, text: `process.env.${name}` });
+  }
+  if (changes.length === 0) return { edits: [], fixed: [], skipped };
+
+  const edits = changes.map(({ from, to, text: replacement }) => ({ start: from, end: to, text: encodeFor(node, replacement) }));
+  const used = new Set(changes.map(({ name }) => name));
+  const entries = [...names]
+    .filter(([, name]) => used.has(name))
+    .map(([expression, name]) => `${name}: ${envValue(expression, env.isFlow === true)}`);
+  if (entries.length > 0) edits.push(env.edit(entries));
+  return { edits, fixed: changes.map(({ target, name }) => ({ target, name: `process.env.${name}` })), skipped };
+}
+
+// Writes or broad mutations of process.env can change even a new variable.
+const PROCESS_ENV_WRITE_RE = /(?:process\s*\.\s*env(?:\s*\.\s*[A-Za-z_$][\w$]*|\s*\[[^\]\n]+\])?\s*(?:\+=|-=|\*=|\/=|%=|=(?!=)|\+\+|--)|delete\s+process\s*\.\s*env|Object\s*\.\s*(?:assign|defineProperty|defineProperties)\s*\(\s*process\s*\.\s*env|Reflect\s*\.\s*set\s*\(\s*process\s*\.\s*env)/;
+
+// A git ref cannot contain shell whitespace, glob signs or control characters.
+const SAFE_BRANCH_PATHS = new Set([
+  'github.head_ref',
+  'github.event.pull_request.head.ref',
+]);
+
+/** True when one env value is exactly one expression for a branch name of the pull request. */
+function isBranchNameValue(value) {
+  const [only, ...others] = findExpressions(value);
+  if (only === undefined || others.length !== 0 || only.start !== 0 || only.end !== value.length) return false;
+  const described = describeExpression(only.text);
+  return described.paths.length === 1 && SAFE_BRANCH_PATHS.has(described.paths[0].join('.'));
+}
+
+function onlyPullRequestTriggers(model) {
+  const triggers = [...(model.control?.triggerNames ?? [])];
+  return triggers.length > 0 && triggers.every((name) => name === 'pull_request' || name === 'pull_request_target');
+}
+
+/** Decoded script offsets by their line and column in the file. */
+function scriptPositions(file, node) {
+  let positions = file.positions.get(node);
+  if (positions !== undefined) return positions;
+  positions = new Map();
+  for (let index = 0; index < node.value.length; index += 1) {
+    const place = file.yaml.position(scalarOffset(node, index));
+    const key = `${place.line}:${place.column}`;
+    if (!positions.has(key)) positions.set(key, index);
+  }
+  file.positions.set(node, positions);
+  return positions;
+}
+
+/** Quote every unquoted use of one env variable that can only hold a nonempty git ref. */
+function planDataflowStep(file, model, step, targets) {
+  const { text } = file;
+  const { node } = step.run;
+  const skipped = [];
+  const edits = [];
+  const fixed = [];
+  const skipAll = (reason, list = targets) => {
+    for (const target of list) skipped.push({ target, reason });
+    return { edits: [], fixed: [], skipped };
+  };
+
+  const owner = file.owners.get(node);
+  if (owner === undefined || file.uses.get(node) !== 1 || step.map === undefined) return skipAll(REASONS.shared);
+  if (file.anchors.some((anchor) => anchor.offset < step.map.end && anchor.node.end > step.map.start)) return skipAll(REASONS.shared);
+  if (step.duplicateRun || step.duplicateEnv) return skipAll(REASONS.duplicate);
+  const shell = shellOf(step);
+  if (shell.reason !== undefined) return skipAll(shell.reason);
+  if (shell.kind !== 'posix') return skipAll(REASONS.shell);
+  const script = node.value;
+  if (script.length > MAX_SCRIPT) return skipAll(REASONS.longScript);
+
+  const tainted = [];
+  for (const entry of step.env) {
+    if (step.scope.get(entry.name.toLowerCase())?.untrusted === true) tainted.push({ name: entry.name, sourceEnv: entry.name });
+  }
+  const analysis = analyzeShellTaint(script, tainted, { shell: shell.name, noclobber: startsWithNoclobber(step) });
+  if (analysis.diagnostics.length > 0) return skipAll(REASONS.longScript);
+
+  for (const target of targets) {
+    const event = analysis.events.find((candidate) => candidate.start === target.start);
+    if (event === undefined) {
+      skipped.push({ target, reason: REASONS.noStep });
+      continue;
+    }
+    if (event.copied) {
+      skipped.push({ target, reason: REASONS.dataflowCopy });
+      continue;
+    }
+    const events = analysis.events.filter((candidate) => candidate.sourceEnv === event.sourceEnv);
+    if (events.some((candidate) => candidate.copied)) {
+      skipped.push({ target, reason: REASONS.dataflowCopy });
+      continue;
+    }
+    if (events.some((candidate) => candidate.kind !== 'unquoted')) {
+      skipped.push({ target, reason: REASONS.dataflowKind });
+      continue;
+    }
+    const env = step.env.find((entry) => entry.name === event.sourceEnv);
+    if (env === undefined || !isBranchNameValue(env.value)) {
+      skipped.push({ target, reason: REASONS.dataflowValue });
+      continue;
+    }
+    if (!onlyPullRequestTriggers(model)) {
+      skipped.push({ target, reason: REASONS.dataflowEmpty });
+      continue;
+    }
+    if (events.some((candidate) => analysis.heredocs.some((heredoc) => candidate.start >= heredoc.bodyStart && candidate.start < heredoc.contentEnd))) {
+      skipped.push({ target, reason: REASONS.dataflowHeredoc });
+      continue;
+    }
+
+    const pieces = [];
+    let unclear = false;
+    for (const use of events) {
+      const variable = script.slice(use.start, use.end);
+      if (!/^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})$/.test(variable)) {
+        unclear = true;
+        break;
+      }
+      const { from, to } = rangeInFile(node, use.start, use.end);
+      const seen = script.slice(use.start, use.end);
+      if (text.slice(from, to) !== encodeFor(node, seen) && text.slice(from, to) !== seen) {
+        unclear = true;
+        break;
+      }
+      pieces.push({ start: from, end: to, text: encodeFor(node, `"${variable}"`) });
+    }
+    if (unclear) {
+      skipped.push({ target, reason: REASONS.yaml });
+      continue;
+    }
+    edits.push(...pieces);
+    fixed.push({ target, name: `$${event.sourceEnv}` });
+  }
+  return { edits, fixed, skipped };
+}
+
 // Checking and planning a file
 
 const CHECK_RULES = BUILTIN_RULES.filter((rule) => rule.category === 'actions' && rule.scope === 'file');
@@ -362,10 +639,11 @@ function checkText(filePath, text) {
   return counts;
 }
 
-/** True when the edit took away that many findings of one rule and changed nothing for the others. */
+/** True when the edit took away the given findings of each rule and changed nothing for the others. */
 export function passesCheck(filePath, before, after, fixedCount, ruleId = FIXABLE_RULE) {
+  const fixedCounts = fixedCount instanceof Map ? fixedCount : new Map([[ruleId, fixedCount]]);
   const expected = checkText(filePath, before);
-  expected.set(ruleId, (expected.get(ruleId) ?? 0) - fixedCount);
+  for (const [rule, count] of fixedCounts) expected.set(rule, (expected.get(rule) ?? 0) - count);
   const actual = checkText(filePath, after);
   return expected.size === actual.size && [...expected].every(([key, count]) => actual.get(key) === count);
 }
@@ -385,53 +663,110 @@ function planFile(source, findings, maxFileSize) {
   const { yaml } = model;
   if (yaml.errors.length > 0 || model.limited) return skipAll(REASONS.yaml);
 
-  const file = { text, anchors: yaml.anchors, names: usedNames(text), owners: new Map(), uses: new Map(), eol: '\n' };
+  const file = { text, yaml, anchors: yaml.anchors, names: usedNames(text), owners: new Map(), uses: new Map(), githubUses: new Map(), positions: new WeakMap(), eol: '\n' };
   const firstBreak = text.indexOf('\n');
   if (firstBreak > 0 && text[firstBreak - 1] === '\r') file.eol = '\r\n';
   visitEntries(yaml, (entry, map) => {
     if (entry.value.kind === 'scalar' && lowerText(scalarNode(entry.key)) === 'run') file.owners.set(entry.value, { entry, map });
   });
 
-  // Findings name a line and a column, so find the expression that is there.
+  // Findings name a line and a column, so find the expression or use that is there.
   const byPlace = new Map();
+  const githubByPlace = new Map();
   for (const step of model.steps) {
-    if (step.run === null) continue;
-    const { node } = step.run;
-    file.uses.set(node, (file.uses.get(node) ?? 0) + 1);
-    if (file.uses.get(node) > 1) continue;
-    for (const { start } of findExpressions(node.value)) {
-      const place = yaml.position(scalarOffset(node, start));
-      byPlace.set(`${place.line}:${place.column}`, { step, start });
+    if (step.run !== null) {
+      const { node } = step.run;
+      file.uses.set(node, (file.uses.get(node) ?? 0) + 1);
+      if (file.uses.get(node) === 1) {
+        for (const { start } of findExpressions(node.value)) {
+          const place = yaml.position(scalarOffset(node, start));
+          byPlace.set(`${place.line}:${place.column}`, { step, start });
+        }
+      }
+    }
+    for (const node of step.githubScripts) {
+      file.githubUses.set(node, (file.githubUses.get(node) ?? 0) + 1);
+      if (file.githubUses.get(node) > 1) continue;
+      for (const { start } of findExpressions(node.value)) {
+        const place = yaml.position(scalarOffset(node, start));
+        githubByPlace.set(`${place.line}:${place.column}`, { step, node, start });
+      }
     }
   }
+
   const byStep = new Map();
+  const githubScripts = new Map();
+  const dataflowSteps = new Map();
   const skipped = [];
   for (const target of targets) {
-    const place = byPlace.get(`${target.finding.line}:${target.finding.column}`);
-    if (place === undefined) {
-      skipped.push({ target, reason: REASONS.noStep });
+    const key = `${target.finding.line}:${target.finding.column}`;
+    if (target.finding.ruleId === FIXABLE_RULE) {
+      const place = byPlace.get(key);
+      if (place === undefined) {
+        skipped.push({ target, reason: REASONS.noStep });
+        continue;
+      }
+      target.start = place.start;
+      if (!byStep.has(place.step)) byStep.set(place.step, []);
+      byStep.get(place.step).push(target);
       continue;
     }
-    target.start = place.start;
-    if (!byStep.has(place.step)) byStep.set(place.step, []);
-    byStep.get(place.step).push(target);
+    if (target.finding.ruleId === GITHUB_SCRIPT_RULE) {
+      const place = githubByPlace.get(key);
+      if (place === undefined) {
+        skipped.push({ target, reason: REASONS.noStep });
+        continue;
+      }
+      target.start = place.start;
+      const id = `${place.step.startLine}:${place.node.start}`;
+      if (!githubScripts.has(id)) githubScripts.set(id, { step: place.step, node: place.node, targets: [] });
+      githubScripts.get(id).targets.push(target);
+      continue;
+    }
+    if (target.finding.ruleId === DATAFLOW_RULE) {
+      let found = null;
+      for (const step of model.steps) {
+        if (step.run === null) continue;
+        const start = scriptPositions(file, step.run.node).get(key);
+        if (start !== undefined) {
+          found = { step, start };
+          break;
+        }
+      }
+      if (found === null) {
+        skipped.push({ target, reason: REASONS.noStep });
+        continue;
+      }
+      target.start = found.start;
+      if (!dataflowSteps.has(found.step)) dataflowSteps.set(found.step, []);
+      dataflowSteps.get(found.step).push(target);
+    }
   }
 
   const edits = [];
   const fixed = [];
-  for (const [step, stepTargets] of byStep) {
-    const plan = planStep(file, step, stepTargets);
+  const take = (plan) => {
     edits.push(...plan.edits);
     fixed.push(...plan.fixed);
     skipped.push(...plan.skipped);
-  }
+  };
+  for (const [step, stepTargets] of byStep) take(planStep(file, step, stepTargets));
+  for (const { step, node, targets: scriptTargets } of githubScripts.values()) take(planGithubScript(file, step, node, scriptTargets));
+  for (const [step, stepTargets] of dataflowSteps) take(planDataflowStep(file, model, step, stepTargets));
   if (edits.length === 0) return { edits, after: text, fixed: [], skipped: skipped.map(describe) };
 
   edits.sort((left, right) => left.start - right.start || left.end - right.end);
+  let written = 0;
+  for (const edit of edits) {
+    if (edit.start < written) return skipAll(REASONS.verify);
+    written = Math.max(written, edit.end);
+  }
   const after = applyEdits(text, edits);
   // Three bytes for a byte order mark. A larger file would not be scanned.
   if (Buffer.byteLength(after) + 3 > maxFileSize) return skipAll(REASONS.size);
-  if (!passesCheck(source.path, text, after, fixed.length)) return skipAll(REASONS.verify);
+  const fixedCounts = new Map();
+  for (const entry of fixed) fixedCounts.set(entry.target.finding.ruleId, (fixedCounts.get(entry.target.finding.ruleId) ?? 0) + 1);
+  if (!passesCheck(source.path, text, after, fixedCounts)) return skipAll(REASONS.verify);
   return {
     edits,
     after,
@@ -458,7 +793,7 @@ export function planFixes(result, options = {}) {
   const maxFileSize = options.maxFileSize ?? DEFAULT_CONFIG.maxFileSize;
   const byFile = new Map();
   for (const finding of result.findings) {
-    if (finding.ruleId !== FIXABLE_RULE) continue;
+    if (!FIXABLE_RULES.includes(finding.ruleId)) continue;
     if (!byFile.has(finding.file)) byFile.set(finding.file, []);
     byFile.get(finding.file).push(finding);
   }
