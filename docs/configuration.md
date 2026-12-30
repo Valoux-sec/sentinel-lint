@@ -193,16 +193,20 @@ variable per step, an `env:` entry holding exactly that value is reused, and a n
 name is never one that the file already mentions.
 
 For `actions/github-script`, only an expression that is the whole contents of
-one JavaScript string is repaired. The string becomes a `process.env` read and
-the expression moves into the step `env:`. JavaScript that cannot be read
-conservatively is left alone.
+one JavaScript string in a plain value position is repaired. The string becomes
+a `process.env` read and the expression moves into the step `env:`. Keys, method
+or field names, tags, module specifiers, directive positions and unclear
+neighboring tokens are left alone. The script is compiled with `node:vm` before
+and after the edit, with every workflow expression replaced by a harmless word;
+nothing is run, and a script that does not compile either time is left alone.
+JavaScript that cannot be read conservatively is left alone.
 
 For `actions/expression-dataflow`, only a variable whose step `env:` value is
 exactly a pull request branch reference, in a workflow that can run only for
 `pull_request` or `pull_request_target`, is repaired. A git ref cannot contain
 shell whitespace or glob characters and cannot be empty there, so every unsafe
-use can be quoted without changing the arguments. Copies, dangerous readers and
-here-document bodies are left alone.
+use can be quoted without changing the arguments. Copies, dangerous readers,
+here-document bodies, `IFS` and shell options such as `extglob` are left alone.
 
 Then the folder is scanned again, and the report and the exit code describe
 what is left.
@@ -236,10 +240,13 @@ A finding is left alone, with a reason, when a quoted variable or a
 - the value has no quotes and is not a git branch name such as `github.head_ref`.
   Quoting a title or another free text would change how the shell reads it
 - a `github-script` expression is not the whole contents of one JavaScript
-  string, the JavaScript around it cannot be read conservatively, or the
-  JavaScript can change `process.env`
+  string in a plain value position, the JavaScript around it cannot be read
+  conservatively or does not compile, or the JavaScript can change `process.env`.
+  A script that aliases `process.env` is skipped because a write through that
+  alias cannot be traced cheaply
 - a dataflow value is copied, reaches `eval` or another dangerous reader, is
-  inside a here-document, or is not certainly a nonempty git branch name
+  inside a here-document, is not certainly a nonempty git branch name, or the
+  script or its environment names `IFS` or enables shell options such as `extglob`
 - `cmd`, other shells and jobs whose shell is not known. Set `shell:` to help.
   In PowerShell, only a double quoted string that is printed, or assigned to a
   variable that the script does nothing but print, is changed

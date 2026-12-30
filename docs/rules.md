@@ -204,7 +204,8 @@ expression that can only be fixed text, true or false is not reported here
 either.
 
 [`--fix`](configuration.md#fixing-findings) can repair an expression that is
-the whole contents of one JavaScript string.
+the whole contents of one JavaScript string in a plain value position, when the
+script compiles before and after the edit and cannot change `process.env`.
 
 ## actions/expression-dataflow
 
@@ -530,8 +531,9 @@ happened, and a conditional fixed write is never trusted as the only overwrite.
 
 [`--fix`](configuration.md#fixing-findings) can quote the unsafe uses of a
 step env value that is exactly a pull request branch reference, when the
-workflow cannot run outside `pull_request` or `pull_request_target` and no copy
-or dangerous reader is involved.
+workflow cannot run outside `pull_request` or `pull_request_target`, no copy
+or dangerous reader is involved, and the script and its env do not name `IFS` or
+enable shell options such as `extglob`.
 
 The rule is deterministic. It does not model job or workflow env propagation,
 matrix, artifact or cache handoff beyond the env file values above, the full shell grammar or control flow, or

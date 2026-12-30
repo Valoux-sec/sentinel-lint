@@ -11,6 +11,7 @@
 import { randomBytes } from 'node:crypto';
 import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import { DEFAULT_CONFIG } from './config.mjs';
 import { planPosixScript, planPowerShellScript } from './fix-shell.mjs';
 import { matchesAnyGlob } from './globs.mjs';
@@ -54,11 +55,16 @@ export const REASONS = Object.freeze({
   javascriptShared: 'another expression in the same JavaScript string is not repaired',
   javascriptRead: 'the JavaScript around the expression is too unclear to check',
   javascriptEnv: 'the JavaScript can change process.env',
+  javascriptBoundary: 'the JavaScript string is not in a plain value position',
+  javascriptParse: 'the JavaScript does not parse before or after the repair',
   dataflowValue: 'the env value is not known to be one shell word',
   dataflowEmpty: 'the branch name can be empty outside a pull request',
   dataflowCopy: 'the unsafe use is a copy of the step env variable',
   dataflowKind: 'the unsafe uses are not only unquoted expansions',
   dataflowHeredoc: 'the expansion is in a here-document, where quotes are text',
+  dataflowIfs: 'the script or its env names IFS, so splitting rules are not fixed',
+  dataflowShellOptions: 'the script changes shell options, so quoting can change globbing',
+  dataflowAssigned: 'the script assigns the variable before this use',
 });
 
 export function applyEdits(text, edits) {
@@ -206,14 +212,16 @@ function envValue(expression, isFlow) {
 }
 
 /**
- * JavaScript strings in a script, read conservatively. A regular expression or
- * division slash ends the scan because telling it from a regex needs the tokens
- * around it. Missing strings are only skipped repairs; a string that is listed
- * was read with its quotes, escapes and comments in the right state.
+ * JavaScript strings and the tokens directly around them, read conservatively.
+ * A regular expression or division slash ends the scan because telling it from
+ * a regex needs the tokens around it. Missing strings are only skipped repairs;
+ * a string that is listed was read with its quotes, escapes and comments in the
+ * right state.
  */
-function scanJavaScriptStrings(script) {
+function scanJavaScriptLexicon(script) {
   const expressionStarts = new Map(findExpressions(script).map((expression) => [expression.start, expression]));
   const strings = [];
+  const tokens = [];
   const readString = (start, quote) => {
     const expressions = [];
     let cursor = start + 1;
@@ -238,10 +246,16 @@ function scanJavaScriptStrings(script) {
   };
 
   let index = 0;
+  let stopped = false;
   while (index < script.length) {
     const expression = expressionStarts.get(index);
     if (expression !== undefined) {
+      tokens.push({ type: 'expression', start: expression.start, end: expression.end });
       index = expression.end;
+      continue;
+    }
+    if (/\s/.test(script[index])) {
+      index += 1;
       continue;
     }
     if (script.startsWith('//', index)) {
@@ -251,22 +265,88 @@ function scanJavaScriptStrings(script) {
     }
     if (script.startsWith('/*', index)) {
       const end = script.indexOf('*/', index + 2);
-      if (end === -1) break;
+      if (end === -1) {
+        stopped = true;
+        break;
+      }
       index = end + 2;
       continue;
     }
     const char = script[index];
-    if (char === '/') break;
+    if (char === '/') {
+      stopped = true;
+      break;
+    }
     if (char === "'" || char === '"' || char === '`') {
       const value = readString(index, char);
-      if (value === null) break;
+      if (value === null) {
+        stopped = true;
+        break;
+      }
       strings.push(value);
+      tokens.push({ type: 'string', start: value.start, end: value.end });
+      value.tokenIndex = tokens.length - 1;
       index = value.end;
       continue;
     }
-    index += 1;
+    const word = /^[A-Za-z_$][A-Za-z0-9_$]*/.exec(script.slice(index));
+    if (word !== null) {
+      tokens.push({ type: 'word', value: word[0], start: index, end: index + word[0].length });
+      index += word[0].length;
+      continue;
+    }
+    const number = /^(?:\d[\d._a-zA-Z]*)/.exec(script.slice(index));
+    if (number !== null) {
+      tokens.push({ type: 'number', value: number[0], start: index, end: index + number[0].length });
+      index += number[0].length;
+      continue;
+    }
+    const punctuator = ['>>>=', '===', '!==', '>>>', '<<=', '>>=', '**=', '...', '=>', '==', '!=', '<=', '>=', '&&', '||', '??', '?.', '++', '--', '+=', '-=', '*=', '/=', '%=', '**', '<<', '>>'].find((mark) => script.startsWith(mark, index)) ?? script[index];
+    tokens.push({ type: 'punctuation', value: punctuator, start: index, end: index + punctuator.length });
+    index += punctuator.length;
   }
-  return strings;
+  return { strings, tokens, complete: !stopped };
+}
+
+const JAVASCRIPT_BEFORE_PUNCTUATION = new Set(['(', ',', '=', '[', '+', ':', '?', '===', '!==', '==', '!=', '&&', '||', '??', '=>']);
+const JAVASCRIPT_AFTER_PUNCTUATION = new Set([')', ',', ';', ']', '}', '+', '.', '?', '===', '!==', '==', '!=', '&&', '||', '??']);
+const JAVASCRIPT_LINE_CONTINUATIONS = new Set(['(', '[', '-', '*', '%', '**', '&', '|', '^', '<', '>', '<=', '>=', '<<', '>>', '>>>', '=', '+=', '-=', '*=', '%=', '**=', '&=', '|=', '^=', '<<=', '>>=', '>>>=', '?.']);
+const JAVASCRIPT_BEFORE_WORDS = new Set(['return']);
+
+/** True only when a string is plainly a JavaScript value, not a key, name or tag. */
+function javascriptValueBoundary(script, tokens, stringIndex, complete) {
+  const token = tokens[stringIndex];
+  const before = tokens[stringIndex - 1];
+  const after = tokens[stringIndex + 1];
+  if (before === undefined) return false;
+  const beforeGap = script.slice(before.end, token.start);
+  const beforeWord = before.type === 'word' && JAVASCRIPT_BEFORE_WORDS.has(before.value) && /\s/.test(beforeGap);
+  const beforePunctuation = before.type === 'punctuation' && JAVASCRIPT_BEFORE_PUNCTUATION.has(before.value);
+  if (!beforeWord && !beforePunctuation) return false;
+  if (after === undefined) return complete;
+  if (after.type === 'punctuation' && after.value === ':') return false;
+  if (after.type === 'punctuation' && JAVASCRIPT_AFTER_PUNCTUATION.has(after.value)) return true;
+  const gap = script.slice(token.end, after.start);
+  // A line end after a primary expression ends it except for a short list of
+  // continuations. The continuations in the allow list above are already safe.
+  if (/[\r\n]/.test(gap) && !(after.type === 'word' && (after.value === 'in' || after.value === 'instanceof')) &&
+      !(after.type === 'punctuation' && JAVASCRIPT_LINE_CONTINUATIONS.has(after.value))) return true;
+  return false;
+}
+
+/** Replace every workflow expression with a harmless identifier for parsing. */
+function javaScriptForParse(script) {
+  return applyEdits(script, findExpressions(script).map((expression) => ({ start: expression.start, end: expression.end, text: 'x' })));
+}
+
+/** Compile, never run, the body in the async function form actions/github-script uses. */
+function parsesGithubScript(script) {
+  try {
+    new vm.Script(`(async function () {\n${javaScriptForParse(script)}\n})`);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // Variable names
@@ -435,8 +515,10 @@ function planGithubScript(file, step, node, targets) {
   const expressions = findExpressions(script).map((found) => ({ ...found, text: found.text.trim() }));
   if (expressions.length !== script.split('${{').length - 1) return skipAll(REASONS.expression);
 
-  const strings = scanJavaScriptStrings(script);
-  if (PROCESS_ENV_WRITE_RE.test(script)) return skipAll(REASONS.javascriptEnv);
+  const lexicon = scanJavaScriptLexicon(script);
+  const strings = lexicon.strings;
+  if (PROCESS_ENV_WRITE_RE.test(script) || PROCESS_ENV_ALIAS_RE.test(script)) return skipAll(REASONS.javascriptEnv);
+  if (!parsesGithubScript(script)) return skipAll(REASONS.javascriptParse);
   const changes = [];
   const names = new Map();
   const taken = new Set();
@@ -463,6 +545,10 @@ function planGithubScript(file, step, node, targets) {
       skipAll(REASONS.javascriptShared, [target]);
       continue;
     }
+    if (!javascriptValueBoundary(script, lexicon.tokens, literal.tokenIndex, lexicon.complete)) {
+      skipAll(REASONS.javascriptBoundary, [target]);
+      continue;
+    }
     const { from, to } = rangeInFile(node, literal.start, literal.end);
     const seen = script.slice(literal.start, literal.end);
     if (text.slice(from, to) !== encodeFor(node, seen) && text.slice(from, to) !== seen) {
@@ -477,9 +563,17 @@ function planGithubScript(file, step, node, targets) {
       names.set(expression.text, name);
     }
     const name = names.get(expression.text);
-    changes.push({ target, from, to, name, text: `process.env.${name}` });
+    changes.push({ target, from, to, scriptStart: literal.start, scriptEnd: literal.end, name, text: `process.env.${name}` });
   }
   if (changes.length === 0) return { edits: [], fixed: [], skipped };
+
+  const scriptEdits = changes
+    .map(({ scriptStart, scriptEnd, text: replacement }) => ({ start: scriptStart, end: scriptEnd, text: replacement }))
+    .sort((left, right) => left.start - right.start || left.end - right.end);
+  if (!parsesGithubScript(applyEdits(script, scriptEdits))) {
+    for (const { target } of changes) skipped.push({ target, reason: REASONS.javascriptParse });
+    return { edits: [], fixed: [], skipped };
+  }
 
   const edits = changes.map(({ from, to, text: replacement }) => ({ start: from, end: to, text: encodeFor(node, replacement) }));
   const used = new Set(changes.map(({ name }) => name));
@@ -492,6 +586,7 @@ function planGithubScript(file, step, node, targets) {
 
 // Writes or broad mutations of process.env can change even a new variable.
 const PROCESS_ENV_WRITE_RE = /(?:process\s*\.\s*env(?:\s*\.\s*[A-Za-z_$][\w$]*|\s*\[[^\]\n]+\])?\s*(?:\+=|-=|\*=|\/=|%=|=(?!=)|\+\+|--)|delete\s+process\s*\.\s*env|Object\s*\.\s*(?:assign|defineProperty|defineProperties)\s*\(\s*process\s*\.\s*env|Reflect\s*\.\s*set\s*\(\s*process\s*\.\s*env)/;
+const PROCESS_ENV_ALIAS_RE = /(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=\s*process\s*(?:\.\s*env|\[\s*['"]env['"]\s*\])\b|(?:const|let|var)\s*\{\s*env\s*\}\s*=\s*process\b/;
 
 // A git ref cannot contain shell whitespace, glob signs or control characters.
 const SAFE_BRANCH_PATHS = new Set([
@@ -547,6 +642,11 @@ function planDataflowStep(file, model, step, targets) {
   if (shell.kind !== 'posix') return skipAll(REASONS.shell);
   const script = node.value;
   if (script.length > MAX_SCRIPT) return skipAll(REASONS.longScript);
+  const envNamesIfs = step.scope.get('ifs') !== undefined || step.env.some((entry) => entry.name === 'IFS' || /\bIFS\b/.test(entry.value));
+  if (/\bIFS\b/.test(script) || envNamesIfs) return skipAll(REASONS.dataflowIfs);
+  const shellSetting = [step.shell, step.jobShell, step.workflowShell].filter((value) => value !== null).join('\n');
+  const shellEnvOptions = ['bashopts', 'shellopts'].map((name) => step.scope.get(name)?.value ?? '').join('\n');
+  if (/(?:^|[^\w$])shopt(?![\w$])/.test(script) || /\bextglob\b/.test(shellSetting) || /\bextglob\b/.test(shellEnvOptions)) return skipAll(REASONS.dataflowShellOptions);
 
   const tainted = [];
   for (const entry of step.env) {
@@ -563,6 +663,10 @@ function planDataflowStep(file, model, step, targets) {
     }
     if (event.copied) {
       skipped.push({ target, reason: REASONS.dataflowCopy });
+      continue;
+    }
+    if (new RegExp(`\\b${event.sourceEnv}\\s*=`).test(script.slice(0, event.start))) {
+      skipped.push({ target, reason: REASONS.dataflowAssigned });
       continue;
     }
     const events = analysis.events.filter((candidate) => candidate.sourceEnv === event.sourceEnv);
