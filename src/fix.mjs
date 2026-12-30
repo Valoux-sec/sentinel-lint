@@ -505,7 +505,7 @@ function planGithubScript(file, step, node, targets) {
 
   if (step.map === undefined || file.githubUses.get(node) !== 1) return skipAll(REASONS.shared);
   if (file.anchors.some((anchor) => anchor.offset < step.map.end && anchor.node.end > step.map.start)) return skipAll(REASONS.shared);
-  if (step.githubScripts.length !== 1 || step.usesEntries.length !== 1) return skipAll(REASONS.duplicate);
+  if (step.githubScripts.length !== 1 || step.usesEntries.length !== 1 || step.duplicateEnv) return skipAll(REASONS.duplicate);
   const layout = readLayout(text, step.map, step.usesEntries[0], 'uses');
   if (layout === null) return skipAll(REASONS.form);
   const env = readEnv(text, layout, file.eol);
