@@ -462,11 +462,15 @@ the calling workflow. The `outputs` under `on: workflow_call` of that file count
 when their `value:` surely holds untrusted text: a field of the event such as
 `github.event.pull_request.title`, or `jobs.JOB.outputs.NAME`, also inside
 `format`, `||` or `toJSON`. The message names the called file and the line of
-that output. An output that only reads `inputs` stays quiet, and so does a called
-workflow that was not read, a call to another repository and a call to a file
-that does not exist. Calls are followed up to ten levels: the calling workflow
-and up to nine called ones. Workflows that call each other in a circle, and
-calls deeper than that, are not followed, and the scan says so in a diagnostic.
+that output. An output that reads `inputs` counts when the call passes text that
+is untrusted in the calling file through `with:`. A call that passes a fixed
+string or a fixed context keeps it quiet, and a value that comes from an input
+of the calling workflow stays with that input and follows the calls above it. A
+called workflow that was not read, a call to another repository and a call to a
+file that does not exist stay quiet. Calls are followed up to ten levels: the
+calling workflow and up to nine called ones. Workflows that call each other in a
+circle, and calls deeper than that, are not followed, and the scan says so in a
+diagnostic.
 
 As on GitHub:
 
@@ -492,9 +496,9 @@ has `^` and `$` around all of it and only lets such letters, digits and signs th
 branch leaves with `exit` or, in a function, `return`. `grep -E '^...$'` is no such test, because one
 good line is enough for it.
 
-Not followed for outputs: artifacts and caches, outputs of actions, the value of
-a reusable workflow output that reads an `inputs` value, `core.setOutput`, the old
-`::set-output`, writes from PowerShell,
+Not followed for outputs: artifacts and caches, outputs of actions, a `with:`
+value that comes from an output of another job of the calling workflow,
+`core.setOutput`, the old `::set-output`, writes from PowerShell,
 cmd, Python and other languages and from text run by `eval`, `bash -c` or `trap`, keys that are
 not known, and `BASH_REMATCH`. The
 output of a program that is not known to print its text, such as

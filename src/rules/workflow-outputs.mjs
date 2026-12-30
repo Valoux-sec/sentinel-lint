@@ -12,7 +12,7 @@ import {
   analyzeShellTaint, assignmentInfo, assignmentValueWord, catCopiesStdin, chargeAnalysisWork, commandBlocks, commandOutputKind, fileInputUse, fileKey, filterEffect,
   isHereStringTarget, outputTargets, printsItsText, readEscapes, redirectionFdBefore, staticWordText, strongestUse, teeTargets,
 } from './expression-taint.mjs';
-import { EMPTY_SCOPE, describeExpression, findExpressions, joinSources, nestScope, withEnvValues, withJobOutputs, withOutputs } from './expressions.mjs';
+import { ANY_INPUT, EMPTY_SCOPE, describeExpression, findExpressions, joinSources, nestScope, withEnvValues, withJobOutputs, withOutputs } from './expressions.mjs';
 import { localWorkflowTarget } from './input-sources.mjs';
 import { withLimits } from '../limits.mjs';
 import { collectPowerShellEnvWrites } from './powershell-taint.mjs';
@@ -817,7 +817,7 @@ function localCalls(model) {
     const target = localWorkflowTarget(call.uses);
     if (target === null) continue;
     const key = call.job.toLowerCase();
-    if (!found.has(key)) found.set(key, { job: call.job, target });
+    if (!found.has(key)) found.set(key, { job: call.job, target, with: call.with, scope: call.scope });
   }
   return found;
 }
@@ -870,20 +870,85 @@ function calledOutputs(target, stack, settings) {
   return outputs;
 }
 
-/** The `on: workflow_call` outputs with a value that surely holds untrusted text. */
+/**
+ * The `on: workflow_call` outputs with untrusted text, or with text from
+ * inputs that a call can make untrusted. `outsider` tells that the value is
+ * untrusted by itself, and `inputs` names the inputs it takes the text from.
+ */
 function checkCallOutputs(model, jobOutputs) {
   if (!model.control.triggerNames.has('workflow_call') || model.callOutputs.size === 0) return new Map();
   const scope = withJobOutputs(EMPTY_SCOPE, (path, isWhole) => lookup(jobOutputs, 1, path, isWhole));
   const found = new Map();
   for (const [key, output] of model.callOutputs) {
+    let entry = null;
     for (const { text } of output.value.includes('${{') ? output.expressions : []) {
       const described = describeExpression(text, scope);
-      if (!described.prints || described.outsider !== true) continue;
-      found.set(key, { name: output.name, line: output.line, column: output.column, text, described });
-      break;
+      if (!described.prints || (described.outsider !== true && described.inputs.length === 0)) continue;
+      if (entry === null) {
+        entry = {
+          name: output.name, line: output.line, column: output.column, text,
+          described: { ...described }, outsider: described.outsider === true, inputs: [...described.inputs], unknown: described.unknown === true,
+        };
+        continue;
+      }
+      entry.outsider ||= described.outsider === true;
+      entry.unknown ||= described.unknown === true;
+      for (const input of described.inputs) if (!entry.inputs.includes(input)) entry.inputs.push(input);
+      entry.described = {
+        ...joinSources([entry.described, described]),
+        prints: true, untrusted: true, reaches: true,
+        multiline: entry.described.multiline === true || described.multiline === true,
+        paths: [...entry.described.paths, ...(described.paths ?? [])],
+        origin: entry.described.origin ?? described.origin,
+        outsider: entry.outsider, inputs: entry.inputs, unknown: entry.unknown,
+      };
     }
+    if (entry !== null) found.set(key, entry);
   }
   return found;
+}
+
+/** Who can write each `with:` value of a call, in the scope of the caller's job. */
+function callSources(values, scope) {
+  const sources = new Map();
+  for (const value of values) {
+    const name = value.name.toLowerCase();
+    if (sources.has(name)) continue;
+    let source = null;
+    for (const { text } of value.expressions) {
+      const described = describeExpression(text, scope);
+      if (!described.prints) continue;
+      source ??= { outsider: false, inputs: [], unknown: false };
+      source.outsider ||= described.outsider === true;
+      source.unknown ||= described.unknown === true;
+      for (const input of described.inputs) if (!source.inputs.includes(input)) source.inputs.push(input);
+    }
+    if (source !== null) sources.set(name, source);
+  }
+  return sources;
+}
+
+/**
+ * The text of an output of a called workflow at one call. A fixed `with:`
+ * value leaves a conditional output quiet. Null means the output is safe here.
+ */
+function applyCallOutput(output, sources) {
+  if (output.outsider === true) return output.described;
+  let outsider = false;
+  let unknown = output.unknown === true;
+  const inputs = [];
+  for (const name of output.inputs) {
+    const names = name === ANY_INPUT ? [...sources.keys()] : [name.toLowerCase()];
+    for (const input of names) {
+      const source = sources.get(input);
+      if (source === undefined) continue;
+      if (source.outsider) outsider = true;
+      unknown ||= source.unknown === true;
+      for (const from of source.inputs) if (!inputs.includes(from)) inputs.push(from);
+    }
+  }
+  if (!outsider && inputs.length === 0) return null;
+  return { ...output.described, outsider, inputs, unknown };
 }
 
 /**
@@ -1083,9 +1148,11 @@ function analyzeOutputs(model, { file, isClean, shellOf, report, resolveCalled }
       if (!wanted.has(key) || needed.has(key)) continue;
       const outputs = resolveCalled(call.target);
       if (outputs === null || outputs === undefined || outputs.size === 0) continue;
+      const sources = callSources(call.with, call.scope);
       const records = new Map();
       for (const [name, output] of outputs) {
-        const { described } = output;
+        const described = applyCallOutput(output, sources);
+        if (described === null) continue;
         const record = {
           ...joinSources([described]),
           untrusted: true,
