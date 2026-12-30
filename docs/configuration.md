@@ -201,6 +201,10 @@ and after the edit, with every workflow expression replaced by a harmless word;
 nothing is run, and a script that does not compile either time is left alone.
 JavaScript that cannot be read conservatively is left alone.
 
+One thing does change, and it is the point of the repair: the script gets the
+value as it was written. Before, GitHub pasted it into the source, so a title
+such as `Show \n as text` became a line break and a quote ended the string.
+
 For `actions/expression-dataflow`, only a variable whose step `env:` value is
 exactly a pull request branch reference, in a workflow that can run only for
 `pull_request` or `pull_request_target`, is repaired. A git ref cannot contain
