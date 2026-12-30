@@ -309,7 +309,7 @@ export interface FixPlan {
   skipped: SkippedFinding[];
 }
 
-/** Plan the edits for the actions/script-injection findings of a scan. Writes nothing. */
+/** Plan the edits for the fixable actions injection findings of a scan. Writes nothing. */
 export declare function planFixes(result: ScanResult, options?: { maxFileSize?: number }): FixPlan;
 /** Write a plan. Files that cannot be written safely move to the skipped list. */
 export declare function applyFixes(root: string, plan: FixPlan): Promise<FixPlan>;

@@ -4,6 +4,10 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+### Changed
+
+- `--fix` also repairs two conservative workflow shapes: an `actions/github-script` expression that is the whole contents of one JavaScript string in a plain value position becomes a `process.env` read with the expression in step `env:`, and an unquoted use of a step env variable that is exactly a nonempty pull request branch reference is quoted. Copies, dangerous readers, unclear JavaScript, scripts that can change `process.env`, `IFS`, shell glob options, other shells and any value that can split or disappear are still left alone.
+
 ## [0.21.0] - 2026-12-30
 
 ### Added

@@ -83,7 +83,7 @@ export const TOOLS = Object.freeze([
   {
     name: 'preview_fix',
     description:
-      'Preview the changes sentinel-lint --fix would make to workflow script injection findings, as a diff. Never writes anything.',
+      'Preview the changes sentinel-lint --fix would make to workflow injection findings, as a diff. Never writes anything.',
     inputSchema: {
       type: 'object',
       properties: {

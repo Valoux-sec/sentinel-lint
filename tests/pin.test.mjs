@@ -386,7 +386,7 @@ test('the commands in the agent report repair what they promise, also with --cha
     return { code, text: stdout.text() };
   };
   const first = await call(['scan', '.', '--format', 'agent', '--changed']);
-  assert.match(first.text, /pins actions to commits \(2 findings\)[^]*repairs script injection \(1 finding\)/);
+  assert.match(first.text, /pins actions to commits \(2 findings\)[^]*repairs fixable workflow findings \(1 finding\)/);
   const commands = [...first.text.split('## findings')[0].matchAll(/^sentinel-lint (.+)$/gm)].filter(([, line]) => /^(?:pin|scan) /.test(line)).map(([, line]) => line.split(' '));
   assert.deepEqual(commands.map(([name]) => name), ['pin', 'scan']);
   await call(commands[0]);
@@ -422,7 +422,7 @@ test('what a baseline knows is not pinned, fixed or looked up', async (t) => {
   await writeFile(path.join(root, '.github/workflows/old0.yml'), old['.github/workflows/old0.yml'] + steps('octo/build@v4').slice(HEAD.length));
 
   const report = (await call('scan . --baseline known.json --format agent')).stdout;
-  assert.match(report, /pins actions to commits \(3 findings\)[^]*repairs script injection \(1 finding\)/);
+  assert.match(report, /pins actions to commits \(3 findings\)[^]*repairs fixable workflow findings \(1 finding\)/);
   const [pin, fix] = [...report.split('## findings')[0].matchAll(/^sentinel-lint ((?:pin|scan) .+)$/gm)].map(([, line]) => line);
   const json = JSON.parse((await call(pin.replace('--write', '--json'))).stdout);
   assert.deepEqual([json.summary.pinned, json.summary.known, json.summary.files], [3, 11, 2]);
