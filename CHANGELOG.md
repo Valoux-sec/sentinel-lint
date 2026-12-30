@@ -6,7 +6,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Added
 
-- Added `actions/missing-timeout-minutes` (CWE-770), an informational rule that reports a workflow job with no `timeout-minutes` on the job or on every step. Reusable workflow call jobs are skipped, every explicit value counts as a choice, YAML aliases and merge keys are resolved. Most repositories get new findings from it. They fail a build only where the threshold is `info` (`failOn: "info"`, or `fail-on: low` in the Action); set the rule to `off` there, or give the jobs a limit, and there is no autofix because the right duration depends on the project.
+- Added `actions/missing-timeout-minutes` (CWE-770), an informational rule that reports a workflow job with no `timeout-minutes` on the job or on every step. Reusable workflow call jobs are skipped, every explicit value counts as a choice, YAML aliases and merge keys are resolved, and there is no autofix because the right duration depends on the project. Most repositories get new findings from it. They fail a build only where the threshold is `info` (`failOn: "info"`, or `fail-on: low` in the Action); set the rule to `off` there, or give the jobs a limit.
 
 ### Changed
 
