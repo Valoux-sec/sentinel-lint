@@ -9,7 +9,7 @@ Severity meanings:
 - `critical`: direct path to secret disclosure or code execution, fail the build
 - `error`: a real weakness that needs a human decision, fail the build
 - `warning`: supply chain or disclosure hygiene, fail the build by default
-- `info`: reserved for plugin rules that annotate without blocking
+- `info`: guidance that annotates without blocking the build by default
 
 ## Who can write an input
 
@@ -750,6 +750,58 @@ permissions:
 The rule is a warning rather than a proof of exploitability: repository token
 defaults differ, and some repositories intentionally set them read only. The
 finding still matters because those defaults can change without a code review.
+
+## actions/missing-timeout-minutes
+
+- Severity: info
+- CWE: CWE-770
+- Files: `.github/workflows/*.yml`, `.github/workflows/*.yaml`
+
+Flags a job that has no `timeout-minutes` on itself and does not have one on
+every step. Without such a limit a hung step can keep the job alive for the
+platform default, 360 minutes on GitHub-hosted runners.
+
+File `.github/workflows/ci.yml`:
+
+```yaml
+# finding
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: npm test
+
+# safe
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - run: npm test
+```
+
+A job whose steps all have their own `timeout-minutes` is covered without a
+job level value. If one step lacks one, the job is reported. A job that calls
+a reusable workflow is skipped because it cannot have `timeout-minutes` or
+`steps` here. A job without steps is skipped because the platform rejects it
+before it can run.
+
+The rule checks presence, not the right duration. An expression counts as an
+explicit choice because the scanner does not evaluate it. A number above 360
+counts too: self-hosted runners and other systems that read these files have
+their own execution limits. Choosing the number needs the run time of the
+project, so there is no autofix.
+
+Composite action metadata is not a workflow job and is not scanned. A step
+that uses a composite action can still carry `timeout-minutes` in the workflow.
+YAML aliases and `<<` merge keys are resolved before coverage is judged. A job
+definition repeated through a YAML alias is reported once at its first use,
+because one edit there covers every use.
+
+The severity is `info` because most public workflows have no such limit
+today. It does not fail a build by default. To enforce it, set
+`"actions/missing-timeout-minutes": "warning"` or a higher severity in the
+configuration.
 
 ## actions/env-file-injection
 

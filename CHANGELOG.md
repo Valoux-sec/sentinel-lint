@@ -4,6 +4,10 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+### Added
+
+- Added `actions/missing-timeout-minutes` (CWE-770), an informational rule that reports a workflow job with no `timeout-minutes` on the job or on every step. Reusable workflow call jobs are skipped, expressions and explicit values above 360 count as choices, YAML aliases and merge keys are resolved, and there is no autofix because the right duration depends on the project.
+
 ### Changed
 
 - `--fix` also repairs two conservative workflow shapes: an `actions/github-script` expression that is the whole contents of one JavaScript string in a plain value position becomes a `process.env` read with the expression in step `env:`, and an unquoted use of a step env variable that is exactly a nonempty pull request branch reference is quoted. Copies, dangerous readers, unclear JavaScript, scripts that can change `process.env`, `IFS`, shell glob options, other shells and any value that can split or disappear are still left alone.

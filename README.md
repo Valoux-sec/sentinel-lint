@@ -31,7 +31,7 @@ Dockerfiles, Compose files, Kubernetes manifests, Helm charts and Terraform. It
 also finds committed credentials, such as cloud keys and database passwords. It
 tells you what is wrong, where it is and how to fix it.
 
-It ships **101 security rules**, scans offline and has no runtime dependencies.
+It ships **102 security rules**, scans offline and has no runtime dependencies.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/.github/assets/demo.png" width="820" alt="sentinel-lint scanning the bundled vulnerable example and reporting one critical, two error and one warning finding">
@@ -69,6 +69,7 @@ permissions:
 jobs:
   sentinel-lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - uses: draarivpatel-ui/sentinel-lint@v0.21.0
@@ -92,7 +93,7 @@ or drive the read only MCP server in a repository you do not trust; see
 
 | Area | Rules | Examples |
 | ---- | ----- | -------- |
-| GitHub Actions | 11 | Script injection, unpinned actions, `write-all` tokens, fork code in `pull_request_target`, self-hosted runners on PRs |
+| GitHub Actions | 12 | Script injection, unpinned actions, `write-all` tokens, fork code in `pull_request_target`, self-hosted runners on PRs |
 | AI agent instructions | 5 | Hidden Unicode, remote shell installers, instructions that leak keys |
 | Containers | 15 | Root users, privileged mode, host PID/IPC, dangerous `cap_add` capabilities, mounted Docker sockets, secrets in image layers, `curl` piped to a shell |
 | Kubernetes | 14 | Privileged containers, root users, privilege escalation, unmasked `/proc`, dangerous capabilities, seccomp turned off, host namespaces and `hostPath` volumes in manifests and Helm charts |
@@ -105,7 +106,7 @@ or drive the read only MCP server in a repository you do not trust; see
 | Attack chains | 1 | Weak CI combined with risky agent or MCP settings in one repository |
 
 <details>
-<summary><b>See all 101 rules</b></summary>
+<summary><b>See all 102 rules</b></summary>
 
 | Rule | Severity | Catches |
 | ---- | -------- | ------- |
@@ -118,6 +119,7 @@ or drive the read only MCP server in a repository you do not trust; see
 | [`actions/write-all-permissions`](docs/rules.md#actionswrite-all-permissions) | error | Workflow grants `write-all` token permissions |
 | [`actions/pull-request-target-checkout`](docs/rules.md#actionspull-request-target-checkout) | critical | `pull_request_target` checks out fork code |
 | [`actions/missing-permissions`](docs/rules.md#actionsmissing-permissions) | warning | Job not covered by explicit token permissions |
+| [`actions/missing-timeout-minutes`](docs/rules.md#actionsmissing-timeout-minutes) | info | Job has no timeout on itself or on every step |
 | [`actions/env-file-injection`](docs/rules.md#actionsenv-file-injection) | critical | Untrusted context written to `GITHUB_ENV` or `GITHUB_PATH` |
 | [`actions/self-hosted-runner-on-pr`](docs/rules.md#actionsself-hosted-runner-on-pr) | warning | `pull_request` or `pull_request_target` job runs on `self-hosted` |
 | [`agent/bidi-unicode-override`](docs/rules.md#agentbidi-unicode-override) | critical | Trojan Source bidirectional Unicode in agent instructions |
@@ -277,7 +279,7 @@ codes and what is left alone.
 - **Contained.** Built-in rules receive text and never open files. One broken
   rule becomes a diagnostic and the scan continues. Plugins are ordinary code
   and are not sandboxed.
-- **Tested.** More than 1900 tests run on Linux and Windows with Node.js 18, 20, 22 and 24.
+- **Tested.** 3317 tests run on Linux and Windows with Node.js 18, 20, 22 and 24.
 
 The rules are high precision heuristics, not proof of safety. One rule links
 evidence from several files, but none follow data across files, resolve

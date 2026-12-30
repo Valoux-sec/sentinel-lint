@@ -1506,6 +1506,103 @@ const unpinnedDockerAction = defineRule({
   },
 });
 
+/**
+ * Entries of a mapping with the given key name. Aliases and `<<` merge keys
+ * are followed: a direct key wins, and earlier maps in a merge list win.
+ * `known` keeps the answer for each map, because many jobs can share one.
+ */
+function entriesNamed(node, name, known) {
+  const map = resolveNode(node);
+  if (map === null || map.kind !== 'map') return [];
+  let forMap = known.get(map);
+  if (forMap === undefined) known.set(map, forMap = new Map());
+  if (!forMap.has(name)) {
+    // A map that merges itself finds nothing there.
+    forMap.set(name, []);
+    forMap.set(name, findEntriesNamed(map, name, known));
+  }
+  return forMap.get(name);
+}
+
+function findEntriesNamed(map, name, known) {
+  const direct = mapEntries(map, name);
+  if (direct.length > 0) return direct;
+  for (const merge of mapEntries(map, '<<')) {
+    const value = resolveNode(merge.value);
+    if (value === null) continue;
+    const sources = value.kind === 'seq' ? value.items : [value];
+    for (const source of sources) {
+      const found = entriesNamed(source, name, known);
+      if (found.length > 0) return found;
+    }
+  }
+  return [];
+}
+
+function timeoutMinutesPresent(node, known) {
+  const entries = entriesNamed(node, 'timeout-minutes', known);
+  if (entries.length === 0) return false;
+  const scalar = yamlScalarNode(entries.at(-1).value);
+  return scalar !== null && scalar.style !== 'empty' && scalar.value.trim() !== '';
+}
+
+function jobStepItems(body, known) {
+  const items = [];
+  for (const entry of entriesNamed(body, 'steps', known)) {
+    const list = resolveNode(entry.value);
+    if (list?.kind === 'seq') items.push(...list.items);
+  }
+  return items;
+}
+
+const missingTimeoutMinutes = defineRule({
+  id: 'actions/missing-timeout-minutes',
+  title: 'Job has no timeout-minutes coverage',
+  category: 'actions',
+  severity: 'info',
+  cwe: 'CWE-770',
+  docsUrl: DOCS + 'actionsmissing-timeout-minutes',
+  rationale:
+    'A job without a timeout limit can keep a runner occupied for the platform default when a step hangs. On GitHub that default is 360 minutes, and resource use is also a security exposure when outside input can start the workflow.',
+  fix: 'Set timeout-minutes on the job, or set it on every step when each step needs its own limit. A job that calls a reusable workflow cannot have one here.',
+  appliesTo: REPOSITORY_WORKFLOW_GLOBS,
+  check(ctx) {
+    const model = readWorkflow(ctx.text);
+    reportWorkflowDiagnostics(ctx, model);
+    const findings = [];
+    const seenJobMaps = new Set();
+    const seenJobs = new Set();
+    const knownEntries = new Map();
+    for (const root of [...model.yaml.documents, ...model.yaml.strays]) {
+      if (root.kind !== 'map') continue;
+      for (const jobsEntry of mapEntries(root, 'jobs')) {
+        const jobMap = resolveNode(jobsEntry.value);
+        if (jobMap?.kind !== 'map' || seenJobMaps.has(jobMap)) continue;
+        seenJobMaps.add(jobMap);
+        for (const job of jobMap.entries) {
+          const body = resolveNode(job.value);
+          if (body?.kind !== 'map' || seenJobs.has(body)) continue;
+          seenJobs.add(body);
+          if (entriesNamed(body, 'uses', knownEntries).length > 0 || timeoutMinutesPresent(body, knownEntries)) continue;
+          const steps = jobStepItems(body, knownEntries);
+          if (steps.length === 0) continue;
+          const everyStepTimed = steps.every((item) => {
+            const step = resolveNode(item);
+            return step?.kind === 'map' && timeoutMinutesPresent(step, knownEntries);
+          });
+          if (everyStepTimed) continue;
+          const jobName = yamlScalarNode(job.key)?.value ?? '';
+          findings.push({
+            ...model.yaml.position(job.key.start),
+            message: `Job "${jobName}" has no timeout-minutes. A hung job can use the platform default, 360 minutes on GitHub-hosted runners.`,
+          });
+        }
+      }
+    }
+    return findings;
+  },
+});
+
 const PULL_REQUEST_TRIGGERS = new Set(['pull_request', 'pull_request_target']);
 
 /** The pull request events that start a workflow. */
@@ -1631,6 +1728,7 @@ export const actionRules = Object.freeze([
   writeAllPermissions,
   pullRequestTargetCheckout,
   missingPermissions,
+  missingTimeoutMinutes,
   envFileInjection,
   selfHostedRunnerOnPr,
   unpinnedDockerAction,
