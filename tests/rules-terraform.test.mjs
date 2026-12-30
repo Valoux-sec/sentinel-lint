@@ -64,6 +64,21 @@ test('detects disabled public ACL blocking', async (t) => {
   assert.equal(findings[0].line, 3);
 });
 
+test('detects public ACL blocking disabled with quoted false', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_s3_bucket_public_access_block" "example" {
+  bucket = "example"
+  block_public_acls = "false"
+}`,
+  });
+
+  const findings = byRule(result, RULE_ID);
+
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].line, 3);
+  assert.equal(findings[0].message, 'S3 public access block disables blocking public ACLs. Set block_public_acls to true.');
+});
+
 test('does not flag a private bucket ACL', async (t) => {
   const result = await scanTree(t, {
     'main.tf': `resource "aws_s3_bucket" "example" {

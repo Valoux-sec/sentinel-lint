@@ -4,6 +4,8 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-30
+
 ### Added
 
 - Added `terraform/lb-listener-http` (CWE-319), which reports an `aws_lb_listener` with `protocol = "HTTP"` unless its `default_action` redirects to `protocol = "HTTPS"`. Contributed by [@badrisatyam1-ctrl](https://github.com/badrisatyam1-ctrl) in [#308](https://github.com/draarivpatel-ui/sentinel-lint/pull/308).
@@ -13,10 +15,12 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Changed
 
+- `terraform/elasticache-at-rest-encryption-disabled` also reports a replication group with `engine = "redis"` that leaves `at_rest_encryption_enabled` out, because the AWS provider then uses `false`. Contributed by [@Valoux-sec](https://github.com/Valoux-sec) in [#307](https://github.com/draarivpatel-ui/sentinel-lint/pull/307).
 - `terraform/public-bucket-acl` now reports the `authenticated-read` ACL, which every AWS account can read, and no longer reports `website`, which is not a canned S3 ACL.
 
 ### Fixed
 
+- `terraform/public-bucket-acl` reports `block_public_acls = "false"` like `false`. Terraform reads both the same way, and the quoted form was missed.
 - The type declarations compile in a strict TypeScript project. `SarifLog` was declared twice with different fields, and the stream types needed `@types/node`. Streams now use the small `InputStream` and `OutputStream` types, which every Node.js stream fits, and `SarifRun.results` is a list of `SarifResult`.
 - `mcp/unpinned-npx-package` knows which npm options take a value. Before, the value of an option such as `--token` was taken for the package and repeated in the finding, and the package behind it was not looked at.
 - `actions/expression-dataflow` reads the options of `jq`, `jaq`, `gojq` and `yq` before deciding where the filter comes from. Forms such as `jq -nf /dev/stdin`, `jq -f --arg a b /dev/stdin`, `yq --from-file=/dev/stdin` and a variable file name are now understood, and `yq -f extract` and `yq -f process` are read as front matter.
