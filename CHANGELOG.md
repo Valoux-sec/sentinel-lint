@@ -20,6 +20,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Fixed
 
+- `terraform/public-bucket-acl` reports `block_public_acls = "false"` like `false`. Terraform reads both the same way, and the quoted form was missed.
 - The type declarations compile in a strict TypeScript project. `SarifLog` was declared twice with different fields, and the stream types needed `@types/node`. Streams now use the small `InputStream` and `OutputStream` types, which every Node.js stream fits, and `SarifRun.results` is a list of `SarifResult`.
 - `mcp/unpinned-npx-package` knows which npm options take a value. Before, the value of an option such as `--token` was taken for the package and repeated in the finding, and the package behind it was not looked at.
 - `actions/expression-dataflow` reads the options of `jq`, `jaq`, `gojq` and `yq` before deciding where the filter comes from. Forms such as `jq -nf /dev/stdin`, `jq -f --arg a b /dev/stdin`, `yq --from-file=/dev/stdin` and a variable file name are now understood, and `yq -f extract` and `yq -f process` are read as front matter.
