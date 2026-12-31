@@ -389,6 +389,7 @@ test('mcp/broad-filesystem-root allows folders inside a share and non-path argum
     '\\\\server name\\x',
     `\\\\server${String.fromCharCode(1)}\\x`,
     '\\\\server\\share\nproject',
+    `\\\\server\\share${String.fromCharCode(0x2028)}project`,
     `\\\\server\\share${String.fromCharCode(1)}x`,
   ];
   for (const root of roots) {

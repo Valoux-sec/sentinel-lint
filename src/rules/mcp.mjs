@@ -400,7 +400,7 @@ const broadFilesystemRoot = defineRule({
 });
 
 const isPathSlash = (char) => char === '/' || char === '\\';
-const CONTROL_CHARACTER = /\p{Cc}/u;
+const SHARE_FORBIDDEN = /[\p{Cc}\u2028\u2029]/u;
 const SERVER_FORBIDDEN = /[\s\p{Cc}]/u;
 
 /** True for a server and share name alone in the two-backslash spelling, with at most trailing slashes behind them. */
@@ -423,7 +423,7 @@ function isUncShareRoot(text) {
   if (parts.length !== 2 || parts.some((part) => part.length === 0)) return false;
   const [server, share] = parts;
   if (server === '.' || server === '?' || SERVER_FORBIDDEN.test(server)) return false;
-  return !CONTROL_CHARACTER.test(share);
+  return !SHARE_FORBIDDEN.test(share);
 }
 
 function isBroadRootText(text) {
