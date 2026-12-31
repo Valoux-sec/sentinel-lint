@@ -354,18 +354,20 @@ test('supply-chain/pip-http-index-url checks the real host even if user info res
   assert.equal(byRule(result, 'supply-chain/pip-http-index-url').length, 2);
 });
 
-
 test('supply-chain/pip-http-requirement flags direct HTTP requirement URLs', async (t) => {
   const result = await scanTree(t, {
     'requirements.txt': 'demo @ http://packages.example.test/demo-1.0.0-py3-none-any.whl\n',
     'constraints-test.txt': 'demo @ http://packages.example.test/demo-1.0.0-py3-none-any.whl\n',
     'requirements-direct.txt': 'demo@http://packages.example.test/demo.whl\n',
+    'requirements-upper.txt': 'demo[extra]@HTTP://packages.example.test/demo.whl\nHttp://packages.example.test/demo.whl --hash=sha256:0\n',
   });
   const findings = byRule(result, 'supply-chain/pip-http-requirement');
-  assert.equal(findings.length, 3);
+  assert.equal(findings.length, 5);
   assert.deepEqual(findings.map(({ file, line, column }) => [file, line, column]), [
     ['constraints-test.txt', 1, 8],
     ['requirements-direct.txt', 1, 6],
+    ['requirements-upper.txt', 1, 13],
+    ['requirements-upper.txt', 2, 1],
     ['requirements.txt', 1, 8],
   ]);
   for (const f of findings) {
@@ -387,6 +389,7 @@ test('supply-chain/pip-http-requirement keeps secure, local, templated, commente
       '# demo @ http://packages.example.test/demo.whl',
       '--index-url http://packages.example.test/simple',
       'demo==1.0.0 --index-url http://packages.example.test/simple',
+      'demo==1.0.0 --extra-index-url http://packages.example.test/simple',
     ].join('\n'),
     'notes.txt': 'demo @ http://packages.example.test/demo.whl\n',
   });
