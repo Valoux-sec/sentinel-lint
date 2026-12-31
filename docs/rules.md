@@ -3674,6 +3674,28 @@ reported. Keys that cannot rotate are skipped: asymmetric keys
 non-`ENCRYPT_DECRYPT` `key_usage`, keys with `custom_key_store_id` set, or keys
 where these attributes are configured by a variable or non-literal value.
 
+## terraform/guardduty-detector-disabled
+
+A disabled GuardDuty detector stops analyzing account activity and generating
+threat findings. Set `enable = true` on the detector to keep monitoring active.
+The rule reports explicit `false` and `"false"` values.
+
+File `main.tf` with a finding:
+
+```hcl
+resource "aws_guardduty_detector" "main" {
+  enable = false
+}
+```
+
+File `main.tf` with monitoring enabled:
+
+```hcl
+resource "aws_guardduty_detector" "main" {
+  enable = true
+}
+```
+
 ## terraform/cloudtrail-log-validation-disabled
 
 Severity: `warning` | CWE: CWE-778 | Applies to: `**/*.tf`

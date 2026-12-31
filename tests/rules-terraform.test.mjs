@@ -2082,3 +2082,44 @@ test('lb-listener-http: reads redirects in dynamic blocks and to a variable', as
     assert.equal(byRule(await scanTree(t, { 'main.tf': text }), LB_HTTP_RULE).length, count, text);
   }
 });
+
+const GUARDDUTY_RULE_ID = 'terraform/guardduty-detector-disabled';
+
+test('flags explicitly disabled GuardDuty detectors', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_guardduty_detector" "audit" {
+  enable = false
+}
+resource "aws_guardduty_detector" "quoted" {
+  enable = "false"
+}
+`,
+  });
+  const findings = byRule(result, GUARDDUTY_RULE_ID);
+  assert.deepEqual(findings.map(({ line, column }) => [line, column]), [[2, 3], [5, 3]]);
+  assert.equal(findings[0].severity, 'warning');
+  assert.equal(findings[0].cwe, 'CWE-778');
+  assert.match(findings[0].message, /enable/);
+});
+
+test('ignores enabled, omitted, dynamic and unrelated GuardDuty settings', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_guardduty_detector" "enabled" {
+  # enable = false
+  description = "enable = false"
+  note = <<-EOT
+    enable = false
+  EOT
+  enable = true
+}
+resource "aws_guardduty_detector" "omitted" {}
+resource "aws_guardduty_detector" "dynamic" {
+  enable = var.enabled
+}
+data "aws_guardduty_detector" "read_only" { enable = false }
+module "trail" { enable = false }
+resource "aws_other" "unrelated" { enable = false }
+`,
+  });
+  assert.deepEqual(byRule(result, GUARDDUTY_RULE_ID), []);
+});

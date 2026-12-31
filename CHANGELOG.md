@@ -4,6 +4,10 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+### Added
+
+- `terraform/guardduty-detector-disabled` reports explicitly disabled AWS GuardDuty detectors.
+
 ### Fixed
 
 - `repo/hardcoded-token` runs only the token shapes whose markers are in the file. Since 0.22.0 one marker made a file pay for every GitLab shape, and four large projects took 37 to 154% longer to scan. They take as long as before again, with the same findings.
