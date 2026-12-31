@@ -79,6 +79,34 @@ test('detects public ACL blocking disabled with quoted false', async (t) => {
   assert.equal(findings[0].message, 'S3 public access block disables blocking public ACLs. Set block_public_acls to true.');
 });
 
+test('reads only the boolean spellings Terraform accepts', async (t) => {
+  const disabled = ['false', '"false"', '"0"', '"${false}"', '"${ false }"'];
+  for (const value of disabled) {
+    const result = await scanTree(t, {
+      'main.tf': `resource "aws_ebs_volume" "data" { encrypted = ${value} }`,
+    });
+    assert.equal(byRule(result, 'terraform/unencrypted-ebs-volume').length, 1, value);
+  }
+
+  const enabled = ['true', '"true"', '"1"', '"${true}"', '"${ true }"'];
+  for (const value of enabled) {
+    const result = await scanTree(t, {
+      'main.tf': `resource "aws_dms_replication_instance" "data" { publicly_accessible = ${value} }`,
+    });
+    assert.equal(byRule(result, 'terraform/dms-publicly-accessible').length, 1, value);
+  }
+
+  const invalid = ['"FALSE"', '"False"', '"TRUE"', '"True"', '0', '1', '"${0}"', '"${1}"'];
+  for (const value of invalid) {
+    const result = await scanTree(t, {
+      'main.tf': `resource "aws_ebs_volume" "data" { encrypted = ${value} }
+resource "aws_dms_replication_instance" "data" { publicly_accessible = ${value} }`,
+    });
+    assert.deepEqual(byRule(result, 'terraform/unencrypted-ebs-volume'), [], value);
+    assert.deepEqual(byRule(result, 'terraform/dms-publicly-accessible'), [], value);
+  }
+});
+
 test('does not flag a private bucket ACL', async (t) => {
   const result = await scanTree(t, {
     'main.tf': `resource "aws_s3_bucket" "example" {
