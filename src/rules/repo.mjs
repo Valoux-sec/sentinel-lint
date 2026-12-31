@@ -346,7 +346,7 @@ function urlPasswordsIn(active, lineStart, isMadeUp) {
     found.push({
       index: lineStart + userinfoStart + separator + 1,
       length: password.length,
-      kind: isCiShape('urlUser', user) && findTokenMatches(decoded).length === 0 ? 'ci' : 'url',
+      kind: isCiShape('urlUser', user) && findTokenMatches(password).length === 0 && findTokenMatches(decoded).length === 0 ? 'ci' : 'url',
     });
   }
   return found;

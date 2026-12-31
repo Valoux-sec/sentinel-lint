@@ -199,7 +199,7 @@ test('findTokenMatches finds every kind in a text with nothing else', () => {
     'GitLab health check access token': [`glhcat-${routable}`],
     'GitLab runner controller token': [`glrct-${run(20)}`, `glrct-${routable}`],
     'GitLab job-scoped runner token': [`gljsrt-${jwt}`],
-    'GitLab stateless access token': [`glsat-${jwt}`],
+    'GitLab stateless access token': [`glsat-${jwt}`, `acme-glsat-${jwt}`],
     'GitLab IAM access token': [`gliamat-${jwt}`],
     'GitLab IAM refresh token': [`gliamrt-${iamPair}`],
     'GitLab IAM authorization code': [`gliamac-${iamPair}`],

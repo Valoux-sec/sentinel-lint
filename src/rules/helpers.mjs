@@ -376,7 +376,7 @@ const TOKEN_PATTERNS = Object.freeze([
   {
     kind: 'GitLab stateless access token',
     part: 'glsat-',
-    regex: gitlabTokenRegex('glsat-', GL_JWT, false),
+    regex: gitlabTokenRegex('glsat-', GL_JWT),
   },
   {
     kind: 'GitLab IAM access token',

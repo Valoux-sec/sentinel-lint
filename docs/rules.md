@@ -2447,22 +2447,16 @@ keys, Neon database passwords (also inside a connection string) and PEM
 private key headers. A match with a word such as `example`, `placeholder` or
 `your_` within 120 characters on the same line is skipped.
 
-The GitLab shapes are personal, project, group and impersonation tokens
-(`glpat-`), OAuth application secrets (`gloas-`), deploy tokens (`gldt-`),
-runner authentication, registration and controller tokens (`glrt-`, `glrtr-`,
-`GR1348941` and `glrct-`), pipeline trigger tokens (`glptt-`), feed tokens
-(`glft-`), incoming mail tokens (`glimt-`), Kubernetes agent tokens
-(`glagent-`), workspace tokens (`glwt-`), SCIM tokens (`glsoat-`), feature
-flags client tokens (`glffct-`), health check access tokens (`glhcat-`),
-job-scoped runner tokens (`gljsrt-`), stateless access tokens (`glsat-`) and
-IAM tokens or authorization codes (`gliamat-`, `gliamrt-` and `gliamac-`).
-Classic bodies and documented routable bodies are matched whole. Instance
-prefixes such as `example-glpat-` are included where GitLab documents them.
-The short-lived `glcbt-` CI job token is deliberately outside critical
-coverage because GitLab says that it is valid only for the duration of one job
-and only for limited endpoints. Values without one of these prefixes, such as
-`feed_token=`, raw deploy or trigger URL secrets, `_gitlab_session` cookies
-and unprefixed runner type values, are outside this pattern table.
+The GitLab shapes are the documented prefixes: personal, project, group and
+impersonation tokens (`glpat-`), OAuth secrets (`gloas-`), deploy tokens
+(`gldt-`), runner tokens (`glrt-`, `glrtr-`, `GR1348941`, `glrct-` and
+`gljsrt-`), and tokens for triggers (`glptt-`), feeds (`glft-`), incoming mail
+(`glimt-`), Kubernetes agents (`glagent-`), workspaces (`glwt-`), SCIM
+(`glsoat-`), feature flags (`glffct-`), health checks (`glhcat-`), stateless
+access (`glsat-`) and IAM (`gliamat-`, `gliamrt-` and `gliamac-`). An instance
+prefix, as in `example-glpat-`, is included where GitLab documents it. The
+`glcbt-` job token is left out because it is valid only while its job runs.
+Forms without such a prefix, such as `feed_token=`, are not known.
 
 A directory scan also reads `.git/config` when it is one ordinary file directly
 below the scan root. No other file under `.git` is read. A symbolic link is not
@@ -2470,18 +2464,17 @@ followed, a `.git` file that points at metadata elsewhere is not followed, the
 config of a nested repository is not read, and `include` or
 `includeIf` entries are not followed to other files. Credential helper files are
 outside this scan too. Include and exclude
-globs apply to `.git/config` as they do to other files. Asking for that file as
-a single file scans it as before; a folder without `.git` behaves as before.
-A `--changed` report never keeps `.git/config` findings because git does not
-list that file as changed.
+globs apply to `.git/config` as they do to other files. The same checks apply
+when that file itself is the scan target. A `--changed` report never keeps
+`.git/config` findings because git does not list that file as changed.
 
 In `.git/config`, an address with a nonempty password part, as in
 `https://user:password@host/owner/repo.git`, and an active `http` `extraheader`
 with an `Authorization:` value count as credentials even when they match no
 vendor shape. SSH style `git@host:` addresses, a user name without a password,
 an empty password, `${...}` and other placeholders, a bare authorization
-scheme word, a realm-only authorization value, and credential helper settings stay quiet. The value is never copied into a
-message, JSON, SARIF, a fix diff, a diagnostic or a baseline.
+scheme word and a realm-only authorization value stay quiet. The value is never
+copied into a message, JSON, SARIF, a fix diff, a diagnostic or a baseline.
 
 Three CI credential shapes are informational: an address user name that is exactly
 `gitlab-ci-token`, an `Authorization: bearer` value, and an

@@ -143,6 +143,7 @@ test('repo/hardcoded-token keeps vendor tokens critical inside CI shapes except 
     ['bearer vendor with realm', `[http]\n\textraheader = AUTHORIZATION: bearer ${personal} realm=x\n`, 'critical'],
     ['bearer vendor with suffix', `[http]\n\textraheader = AUTHORIZATION: bearer ${personal}-x\n`, 'critical'],
     ['gitlab encoded vendor', `[remote "origin"]\n\turl = https://gitlab-ci-token:${personal}%2Dx@example.com/owner/repo.git\n`, 'critical'],
+    ['gitlab vendor with an encoded letter', `[remote "origin"]\n\turl = https://gitlab-ci-token:${personal}%41@example.com/owner/repo.git\n`, 'critical'],
     ['checkout vendor', `[http]\n\textraheader = AUTHORIZATION: basic ${personalBasic}\n`, 'critical'],
     ['checkout actions', `[http]\n\textraheader = AUTHORIZATION: basic ${actionsBasic}\n`, 'info'],
   ];
