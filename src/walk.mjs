@@ -264,12 +264,21 @@ export async function walkRepository(root, options = {}) {
   }
 
   function reportUnusedFileTypePatterns() {
-    for (const pattern of unmatchedFileTypePatterns) {
+    const patterns = [...unmatchedFileTypePatterns];
+    if (patterns.length === 0) return;
+    if (patterns.length === 1) {
       diagnostics.push({
         code: 'unused-file-type-pattern',
-        message: `fileTypes pattern ${JSON.stringify(pattern)} matched no file; it changed nothing`,
+        message: `fileTypes pattern ${JSON.stringify(patterns[0])} matched no file; it changed nothing`,
       });
+      return;
     }
+    const shown = patterns.slice(0, 10).map((pattern) => JSON.stringify(pattern)).join(', ');
+    const rest = patterns.length > 10 ? `, and ${patterns.length - 10} more` : '';
+    diagnostics.push({
+      code: 'unused-file-type-pattern',
+      message: `${patterns.length} fileTypes patterns matched no file; they changed nothing: ${shown}${rest}`,
+    });
   }
   // Only a pattern for everything below a folder can leave the folder out unread.
   const excludeBelow = exclude.filter((glob) => /(?:^|\/)\*\*(?:\/\*)?$/.test(glob));
@@ -307,6 +316,9 @@ export async function walkRepository(root, options = {}) {
       const decoded = decodeText(bytes, surface !== null);
       if (decoded === null) {
         stats.binarySkipped += 1;
+        if (mappedTypes.length > 0) {
+          notRead('security-file-binary', `${relative} was not read: it is binary`);
+        }
         return false;
       }
       const name = path.basename(absolute);
@@ -344,7 +356,6 @@ export async function walkRepository(root, options = {}) {
     stats.filesVisited = 1;
     if (isIncluded(relative)) await load(relative, location, resolvedTarget, {}, mappedTypes);
     else stats.ignoredSkipped = 1;
-    reportUnusedFileTypePatterns();
     stats.filesScanned = files.length;
     return { root: resolvedRoot, rootType: 'file', files, diagnostics, stats, workflowsRead: false, unscanned: [] };
   }

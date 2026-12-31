@@ -28,7 +28,7 @@ export function isDockerfile(file) {
 /**
  * @param {string} filePath Repository relative path with forward slashes.
  * @param {string[]} [mappedTypes] Configured file types for the same path.
- * @returns {'actions' | 'agent' | 'container' | 'compose' | 'mcp' | 'package' | 'kubernetes' | 'circleci' | null}
+ * @returns {'actions' | 'agent' | 'container' | 'compose' | 'mcp' | 'package' | 'kubernetes' | 'circleci' | 'terraform' | 'python' | 'shell' | null}
  */
 export function securitySurface(filePath, mappedTypes = []) {
   const normalized = String(filePath).toLowerCase();
@@ -49,5 +49,8 @@ export function securitySurface(filePath, mappedTypes = []) {
   if (mapped.has('compose')) return 'compose';
   if (mapped.has('mcp')) return 'mcp';
   if (mapped.has('kubernetes')) return 'kubernetes';
+  if (mapped.has('terraform')) return 'terraform';
+  if (mapped.has('python')) return 'python';
+  if (mapped.has('shell')) return 'shell';
   return null;
 }

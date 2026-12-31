@@ -31,9 +31,9 @@ export interface ScannedFile {
   size: number;
   text: string;
   /** Every file kind this file has, natural and configured, in canonical order. */
-  fileTypes: FileTypeKind[];
+  fileTypes?: FileTypeKind[];
   /** Only the kinds added by the fileTypes configuration. */
-  mappedFileTypes: FileTypeKind[];
+  mappedFileTypes?: FileTypeKind[];
   /** Set when this file is a symbolic link: the path whose text it has. */
   linkTarget?: string;
   /** Set for UTF-16 or invalid UTF-8 input that cannot be fixed as UTF-8. */

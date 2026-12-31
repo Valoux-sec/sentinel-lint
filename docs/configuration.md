@@ -93,9 +93,11 @@ hide content from the scanner. At most it makes more files security relevant
 within the existing size, count and memory limits. The warning about plugins
 still stands because plugins are code.
 
-A pattern that matches no file produces one `unused-file-type-pattern`
-diagnostic. It is not an error and does not make the scan incomplete, so a
-shared configuration can name files that exist only in some projects.
+In a scan of a folder, a pattern that matches no file produces one
+`unused-file-type-pattern` diagnostic. It is not an error and does not make
+the scan incomplete, so a shared configuration can name files that exist only
+in some projects. Scans of one file and `--changed` scans do not report it,
+because most repository-wide patterns normally match nothing there.
 
 `fileTypes` tells the scanner how to read the bytes that are in the repository;
 it does not render the file first. An unrendered template with `{{ ... }}` is
@@ -202,8 +204,10 @@ limit or put paths that you do not want to check into `exclude`. Files that
 are excluded, binary files and other large files do not make a scan incomplete.
 
 Security relevant files are read before all others, so `maxFiles` never hides
-them behind ordinary files. Files given a security relevant kind by
-`fileTypes` are read early too.
+them behind ordinary files. Every file given a kind by `fileTypes` is security
+relevant to the walker, so it is read early too. If such a file is binary,
+too large, or a link to an unread file, the scan says so instead of skipping
+it silently.
 
 The texts of all files stay in memory during a scan. They may take 40 percent of the
 memory that Node.js allows itself, and at most 1 GB. A character takes one byte, or two

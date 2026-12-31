@@ -1,11 +1,13 @@
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import Ajv from 'ajv';
 import assert from 'node:assert/strict';
 import { loadConfig, validateConfig, ConfigError } from '../src/config.mjs';
 import { defineRule } from '../src/rule-api.mjs';
 import { scan } from '../src/engine.mjs';
 import { planFixes } from '../src/fix.mjs';
+import { filterChanged } from '../src/changed.mjs';
 import { byRule, makeTree, scanTree } from './helpers.mjs';
 
 const CASES = [
@@ -170,6 +172,29 @@ test('exclude wins over fileTypes', async (t) => {
   assert.equal(byRule(result, 'container/explicit-root-user').length, 0);
 });
 
+test('single-file targets do not report patterns for the rest of the repository', async (t) => {
+  const root = await makeTree(t, {
+    'Containerfile-api': CASES[0].text,
+    'note.txt': 'plain\n',
+  });
+  const config = configFor({
+    'Containerfile-*': 'dockerfile',
+    'missing/**/*.tf.tmpl': 'terraform',
+  });
+  const result = await scan({ root: path.join(root, 'Containerfile-api'), config });
+  assert.equal(byRule(result, 'container/explicit-root-user').length, 1);
+  assert.equal(result.diagnostics.some((entry) => entry.code === 'unused-file-type-pattern'), false);
+});
+
+test('changed scans do not report unused patterns outside the changed list', async (t) => {
+  const result = await scanTree(t, { 'note.txt': 'plain\n' }, {
+    config: configFor({ 'missing-*.tmpl': 'dockerfile' }),
+  });
+  assert.equal(result.diagnostics.filter((entry) => entry.code === 'unused-file-type-pattern').length, 1);
+  const changed = filterChanged(result, new Set(['note.txt']));
+  assert.equal(changed.diagnostics.some((entry) => entry.code === 'unused-file-type-pattern'), false);
+});
+
 test('a fileTypes pattern that matches nothing is said once and is not an error', async (t) => {
   const result = await scanTree(t, { 'note.txt': 'plain\n' }, {
     config: configFor({ 'missing-*.tmpl': 'dockerfile' }),
@@ -178,6 +203,35 @@ test('a fileTypes pattern that matches nothing is said once and is not an error'
   assert.equal(diagnostics.length, 1);
   assert.match(diagnostics[0].message, /missing-\*\.tmpl/);
   assert.equal(result.complete, true);
+});
+
+test('many unmatched patterns are aggregated into one diagnostic', async (t) => {
+  const fileTypes = Object.fromEntries(Array.from({ length: 30 }, (_, index) => [`missing-${index}-*.tmpl`, 'dockerfile']));
+  const result = await scanTree(t, { 'note.txt': 'plain\n' }, { config: configFor(fileTypes) });
+  const diagnostics = result.diagnostics.filter((entry) => entry.code === 'unused-file-type-pattern');
+  assert.equal(diagnostics.length, 1);
+  assert.match(diagnostics[0].message, /30 fileTypes patterns matched no file/);
+});
+
+test('terraform python and shell mappings are read before ordinary files', async (t) => {
+  for (const kind of ['terraform', 'python', 'shell']) {
+    const result = await scanTree(t, {
+      'aaa.txt': 'ordinary\n',
+      'zzz-template': 'mapped\n',
+    }, {
+      config: { ...configFor({ 'zzz-template': kind }), maxFiles: 1 },
+    });
+    assert.deepEqual(result.files.map((file) => file.path), ['zzz-template'], `${kind} was not read first`);
+  }
+});
+
+test('an oversized mapped file of every kind is reported', async (t) => {
+  for (const kind of ['terraform', 'python', 'shell']) {
+    const result = await scanTree(t, { 'zzz-template': 'this is too large\n' }, {
+      config: { ...configFor({ 'zzz-template': kind }), maxFileSize: 4 },
+    });
+    assert.ok(result.diagnostics.some((entry) => entry.code === 'security-file-too-large'), `${kind} was silent`);
+  }
 });
 
 test('shell mappings reach rules that name shell files', async (t) => {
