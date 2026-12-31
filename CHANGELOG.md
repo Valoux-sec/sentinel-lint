@@ -14,7 +14,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 - `--fix` also repairs two conservative workflow shapes: an `actions/github-script` expression that is the whole contents of one JavaScript string in a plain value position becomes a `process.env` read with the expression in step `env:`, and an unquoted use of a step env variable that is exactly a nonempty pull request branch reference is quoted. Copies, dangerous readers, unclear JavaScript, scripts that can change `process.env`, `IFS`, shell glob options, other shells and any value that can split or disappear are still left alone.
 - `repo/hardcoded-token` now also reads the root `.git/config`: URL passwords and authorization headers are reported without repeating the value; CI-written shapes are informational unless the value is a known vendor token.
-- `repo/hardcoded-token` knows GitLab's documented token prefixes in classic and routable forms, with an instance prefix where GitLab documents one. The short-lived CI job token is left out, and obvious made-up examples stay quiet.
+- `repo/hardcoded-token` knows GitLab's documented token prefixes in classic and routable forms, also behind an instance prefix. The short-lived CI job token is left out, and obvious made-up examples stay quiet.
 
 ## [0.21.0] - 2026-12-30
 

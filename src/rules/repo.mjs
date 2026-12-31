@@ -293,7 +293,7 @@ function withoutGitComment(line) {
 
 /** A small part of the git config format: the section name, with any quoted subsection allowed. */
 function gitSection(active) {
-  const match = /^\s*\[\s*([A-Za-z0-9.-]+)(?:\s+"(?:\\.|[^"])*")?\s*\]\s*$/.exec(active);
+  const match = /^\s*\[\s*([A-Za-z0-9.-]+)(?:\s+"(?:\\.|[^"\\])*")?\s*\]\s*$/.exec(active);
   if (match === null) return null;
   const first = match[1].toLowerCase();
   const dot = first.indexOf('.');
@@ -378,7 +378,7 @@ function authorizationValue(value, isMadeUp) {
 
   const scheme = parts[0].toLowerCase();
   if (parts.length === 1) return null;
-  if (/^realm\s*=\s*(?:"(?:\\.|[^"])*"|[^\s,]+)$/i.test(material)) return null;
+  if (/^realm\s*=\s*(?:"(?:\\.|[^"\\])*"|[^\s,]+)$/i.test(material)) return null;
   if (isCiShape('scheme', scheme)) return { ci: findTokenMatches(material).length === 0 };
 
   const basic = decodedBasicCredential(credential);

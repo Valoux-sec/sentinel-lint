@@ -2453,10 +2453,10 @@ impersonation tokens (`glpat-`), OAuth secrets (`gloas-`), deploy tokens
 `gljsrt-`), and tokens for triggers (`glptt-`), feeds (`glft-`), incoming mail
 (`glimt-`), Kubernetes agents (`glagent-`), workspaces (`glwt-`), SCIM
 (`glsoat-`), feature flags (`glffct-`), health checks (`glhcat-`), stateless
-access (`glsat-`) and IAM (`gliamat-`, `gliamrt-` and `gliamac-`). An instance
-prefix, as in `example-glpat-`, is included where GitLab documents it. The
+access (`glsat-`) and IAM (`gliamat-`, `gliamrt-` and `gliamac-`). Most of them
+are also found behind an instance prefix, as in `example-glpat-`. The
 `glcbt-` job token is left out because it is valid only while its job runs.
-Forms without such a prefix, such as `feed_token=`, are not known.
+Forms without one of these token prefixes, such as `feed_token=`, are not known.
 
 A directory scan also reads `.git/config` when it is one ordinary file directly
 below the scan root. No other file under `.git` is read. A symbolic link is not

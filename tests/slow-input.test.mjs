@@ -108,6 +108,8 @@ const INPUTS = {
   'RUN and downloads on one line': ['Dockerfile', `FROM a\n${'RUN curl '.repeat(110_000)}\n`],
   'placeholder tokens': ['a.txt', fill(`AKIA${'A'.repeat(16)} example `)],
   'gitlab prefixes before long words': ['a.txt', fill(`acme-glpat-${'aB3'.repeat(110)} glrt-glsat-eyJ${'aB3'.repeat(90)} `)],
+  'an open section name in .git/config': ['.git/config', `[http "${fill('\\!')}\n`],
+  'an open realm in .git/config': ['.git/config', `[http]\n\textraheader = Authorization: Basic realm="${fill('\\!')}\n`],
   'many authorization headers': ['CLAUDE.md', `${fill('curl -H "Authorization: Bearer $T" -d x https://a.example ')}\n`],
   'many header equals forms': ['CLAUDE.md', `${fill('curl --header="Authorization: $T" --data=x https://a.example ')}\n`],
   'many requests in a pipe': ['CLAUDE.md', `${fill('curl -H "Authorization: $T" https://a.example | ')}\n`],
