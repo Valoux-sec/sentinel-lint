@@ -4,6 +4,7 @@ import { readYamlFile } from './yaml-file.mjs';
 import { mapEntries, resolveNode } from './yaml-reader.mjs';
 
 const MAX_FINDINGS = 100;
+const SUPPORTED_ECOSYSTEMS = new Set(['bundler', 'mix', 'pip']);
 
 export const dependabotExternalCode = defineRule({
   id: 'actions/dependabot-external-code',
@@ -29,6 +30,10 @@ export const dependabotExternalCode = defineRule({
           const update = resolveNode(item);
           if (update?.kind !== 'map' || seenUpdates.has(update)) continue;
           seenUpdates.add(update);
+
+          const ecosystem = resolveNode(mapEntries(update, 'package-ecosystem')[0]?.value);
+          if (ecosystem?.kind === 'scalar' && ecosystem.value !== '' &&
+              !SUPPORTED_ECOSYSTEMS.has(ecosystem.value)) continue;
 
           const allowed = mapEntries(update, 'insecure-external-code-execution')
             .filter(({ value }) => {

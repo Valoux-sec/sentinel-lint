@@ -849,8 +849,13 @@ carry untrusted text from an axis or an `include` entry in the same job.
 
 ## actions/dependabot-external-code
 
+- Severity: warning
+- CWE: CWE-829
+- Files: `.github/dependabot.yml`, `.github/dependabot.yaml`
+
 Reports `insecure-external-code-execution: allow` when the same Dependabot
-update names at least one registry or sets `registries: "*"`. Code from an
+update names at least one registry or sets `registries: "*"`. GitHub supports
+this setting for Bundler, Mix, and pip. Code from an
 updated dependency can access those registries. Remove the setting or use
 `deny` to keep external code execution disabled for that update.
 

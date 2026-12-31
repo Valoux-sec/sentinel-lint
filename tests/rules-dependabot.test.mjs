@@ -70,3 +70,17 @@ test('Dependabot ignores deny, other values, unrelated keys, comments and other 
   assert.equal(result.stats.ruleErrors, 0);
   assert.deepEqual(byRule(result, RULE), []);
 });
+
+test('Dependabot skips unsupported ecosystems and keeps findings for unknown ecosystems', async (t) => {
+  const result = await scanTree(t, {
+    '.github/dependabot.yml': [
+      'updates:',
+      ...['bundler', 'mix', 'pip', 'npm', '[npm]'].flatMap((ecosystem) => [
+        `  - package-ecosystem: ${ecosystem}`,
+        '    registries: [private-registry]',
+        `    ${ALLOW}`,
+      ]),
+    ].join('\n'),
+  });
+  assert.deepEqual(byRule(result, RULE).map(({ line }) => line), [4, 7, 10, 16]);
+});
