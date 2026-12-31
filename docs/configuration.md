@@ -99,6 +99,14 @@ the scan incomplete, so a shared configuration can name files that exist only
 in some projects. Scans of one file and `--changed` scans do not report it,
 because most repository-wide patterns normally match nothing there.
 
+For a mapped file, rule coverage is decided with one canonical probe path for
+its kind. A plugin rule narrowed to one place, such as `scripts/*.sh`, can
+therefore apply to natural shell files there without applying to a mapped file
+somewhere else. Broad format globs such as `**/*.sh` do apply.
+
+When the scan target is one file, patterns are matched against the path that
+scan uses. Outside `.github` that is often only the file's basename.
+
 `fileTypes` tells the scanner how to read the bytes that are in the repository;
 it does not render the file first. An unrendered template with `{{ ... }}` is
 not valid YAML or JSON in many cases. A mapped YAML file with template markup
