@@ -25,6 +25,35 @@ test('repo/hardcoded-token ignores documentation placeholder lines', async (t) =
   assert.equal(byRule(result, 'repo/hardcoded-token').length, 0);
 });
 
+test('repo/hardcoded-token flags GitLab token shapes once without printing them', async (t) => {
+  const run = (length) => 'aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF'.repeat(2).slice(0, length);
+  const suffix = ['0r03g', 'xo7s'].join('');
+  const classic = `glpat-${run(20)}`;
+  const routable = `glpat-${run(27)}.01.${suffix}`;
+  const deploy = `gldt-${run(20)}`;
+  const result = await scanTree(t, {
+    'src/config.js': `export const personal = "${classic}";\nexport const routable = "${routable}";\nexport const deploy = "${deploy}";\n`,
+  });
+  const findings = byRule(result, 'repo/hardcoded-token');
+  assert.equal(findings.length, 3);
+  assert.deepEqual(findings.map(({ line }) => line), [1, 2, 3]);
+  assert.ok(findings.every(({ severity }) => severity === 'critical'));
+  for (const token of [classic, routable, deploy]) assert.ok(!JSON.stringify(result.findings).includes(token));
+});
+
+test('repo/hardcoded-token leaves obvious made-up GitLab tokens quiet', async (t) => {
+  const digits = '1234567890'.repeat(2);
+  const zeros = '0'.repeat(9);
+  const tokens = [
+    `glpat-${digits}`,
+    `acme-glpat-${digits}`,
+    `glpat-${'x'.repeat(20)}`,
+    `glpat-${'a'.repeat(27)}.00.${zeros}`,
+  ];
+  const result = await scanTree(t, { 'src/config.js': tokens.map((token) => `const key = "${token}";`).join('\n') + '\n' });
+  assert.deepEqual(byRule(result, 'repo/hardcoded-token'), []);
+});
+
 
 test('repo/hardcoded-token flags a password in a root git remote address once', async (t) => {
   const password = `synthetic-password-${'123'}`;

@@ -17,6 +17,7 @@ const PUBLISHED_EXAMPLES = new Set([
   'MC4CAQAwBQYDK2VwBCIEINTuctv5E1hK1bbY8fdp+K06/nwoy/HU++CXqI9EdVhC',
 ]);
 
+const GITLAB_TOKEN_PREFIX_RE = /^(?:[A-Za-z0-9]{1,20}-)?(?:glpat-|gloas-|gldt-|glrtr?-|glptt-|glft-|glimt-|glagent-|glwt-|glsoat-|glffct-|glhcat-|glrct-|gljsrt-|glsat-|gliamat-|gliamrt-|gliamac-|GR1348941)/;
 const TOKEN_PREFIX_RE = /^(?:AKIA|AIza|gh[pousr]_|github_pat_|npm_|hf_|napi_|npg_|xox[baprs]-|[sr]k_live_|sk-(?:ant-)?(?:(?:api|admin|proj|svcacct)\d*-)?)/;
 const MIN_BODY = 10;
 const MIN_RUN = 4;
@@ -95,9 +96,9 @@ export function madeUpTokenCheck(text) {
   return ({ value, index }) => {
     if (KEY_HEADER_RE.test(value)) return isBlockWithoutKey(text, index, value) && !(looseKey ??= hasLooseKey(text));
     if (PUBLISHED_EXAMPLES.has(value)) return true;
-    const body = value.replace(TOKEN_PREFIX_RE, '');
+    const body = value.replace(GITLAB_TOKEN_PREFIX_RE, '').replace(TOKEN_PREFIX_RE, '');
     if (NEVER_WORDS_RE.test(value) && WORDS_RE.test(body)) return true;
-    const letters = body.replace(/[-_]/g, '');
+    const letters = body.replace(/[-_.]/g, '');
     return letters.length >= MIN_BODY && isMadeOfRuns(letters);
   };
 }

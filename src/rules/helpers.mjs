@@ -263,6 +263,21 @@ export function safeEvidenceLabel(value, limit = 48, fallback = '(unnamed)') {
 
 const PRIVATE_KEY_KIND = 'private key block';
 
+// GitLab's classic bodies and its routable bodies differ only in length and
+// suffix. The suffix is not checked here because the matcher stays a regex.
+const GL_INSTANCE_PREFIX = /(?:[A-Za-z0-9]{1,20}-)?/.source;
+const GL_20 = /[A-Za-z0-9_-]{20}/.source;
+const GL_ROUTABLE_27 = /[A-Za-z0-9_-]{27,300}[.][0-9a-z]{2}[.][0-9a-z]{2}[0-9a-z]{7}/.source;
+const GL_ROUTABLE_UNVERSIONED = /[A-Za-z0-9_-]{27,300}[.][0-9a-z]{2}[0-9a-z]{7}/.source;
+const GL_ROUTABLE_23 = /[A-Za-z0-9_-]{23,300}[.][0-9a-z]{2}[.][0-9a-z]{2}[0-9a-z]{7}/.source;
+const GL_JWT = /eyJ[A-Za-z0-9_-]{10,1000}[.]eyJ[A-Za-z0-9_-]{10,1000}[.][A-Za-z0-9_-]{20,1000}/.source;
+const GL_IAM_PAIR = /[A-Za-z0-9_-]{43}[.][A-Za-z0-9_-]{43}/.source;
+
+function gitlabTokenRegex(prefix, body, instance = true) {
+  const start = instance ? GL_INSTANCE_PREFIX : '';
+  return new RegExp(`(?<![A-Za-z0-9_])${start}${prefix}(?:${body})(?![A-Za-z0-9_-])`, 'g');
+}
+
 /**
  * Vendor token shapes. These are regexes over synthetic formats only; no real
  * credential is embedded anywhere in this package.
@@ -283,6 +298,101 @@ const TOKEN_PATTERNS = Object.freeze([
     kind: 'GitHub fine grained token',
     part: 'github_pat_',
     regex: /\bgithub_pat_[A-Za-z0-9_]{22,}\b/g,
+  },
+  {
+    kind: 'GitLab personal access token',
+    part: 'glpat-',
+    regex: gitlabTokenRegex('glpat-', `${GL_ROUTABLE_27}|${GL_ROUTABLE_UNVERSIONED}|${GL_20}`),
+  },
+  {
+    kind: 'GitLab OAuth application secret',
+    part: 'gloas-',
+    regex: gitlabTokenRegex('gloas-', '[A-Za-z0-9_-]{64}'),
+  },
+  {
+    kind: 'GitLab deploy token',
+    part: 'gldt-',
+    regex: gitlabTokenRegex('gldt-', `${GL_ROUTABLE_27}|${GL_20}`),
+  },
+  {
+    kind: 'GitLab runner authentication token',
+    part: 'glrt',
+    regex: gitlabTokenRegex('glrtr?-', `${GL_ROUTABLE_27}|(?:t[1-3]_)?${GL_20}`),
+  },
+  {
+    kind: 'GitLab runner registration token',
+    part: 'GR1348941',
+    regex: /(?<![A-Za-z0-9_])GR1348941[A-Za-z0-9_-]{20}(?![A-Za-z0-9_-])/g,
+  },
+  {
+    kind: 'GitLab pipeline trigger token',
+    part: 'glptt-',
+    regex: gitlabTokenRegex('glptt-', '[A-Za-z0-9_-]{40}|[A-Za-z0-9_-]{20}'),
+  },
+  {
+    kind: 'GitLab feed token',
+    part: 'glft-',
+    regex: gitlabTokenRegex('glft-', `[0-9a-f]{64}-[0-9]{1,20}|${GL_20}`),
+  },
+  {
+    kind: 'GitLab incoming mail token',
+    part: 'glimt-',
+    regex: gitlabTokenRegex('glimt-', '[0-9a-z]{20,25}'),
+  },
+  {
+    kind: 'GitLab agent for Kubernetes token',
+    part: 'glagent-',
+    regex: gitlabTokenRegex('glagent-', `${GL_ROUTABLE_27}|[A-Za-z0-9_-]{50}`),
+  },
+  {
+    kind: 'GitLab workspace token',
+    part: 'glwt-',
+    regex: gitlabTokenRegex('glwt-', GL_ROUTABLE_27),
+  },
+  {
+    kind: 'GitLab SCIM token',
+    part: 'glsoat-',
+    regex: gitlabTokenRegex('glsoat-', GL_20),
+  },
+  {
+    kind: 'GitLab feature flags client token',
+    part: 'glffct-',
+    regex: gitlabTokenRegex('glffct-', GL_20),
+  },
+  {
+    kind: 'GitLab health check access token',
+    part: 'glhcat-',
+    regex: gitlabTokenRegex('glhcat-', GL_ROUTABLE_23),
+  },
+  {
+    kind: 'GitLab runner controller token',
+    part: 'glrct-',
+    regex: gitlabTokenRegex('glrct-', `${GL_ROUTABLE_23}|${GL_20}`),
+  },
+  {
+    kind: 'GitLab job-scoped runner token',
+    part: 'gljsrt-',
+    regex: gitlabTokenRegex('gljsrt-', GL_JWT),
+  },
+  {
+    kind: 'GitLab stateless access token',
+    part: 'glsat-',
+    regex: gitlabTokenRegex('glsat-', GL_JWT, false),
+  },
+  {
+    kind: 'GitLab IAM access token',
+    part: 'gliamat-',
+    regex: gitlabTokenRegex('gliamat-', GL_JWT, false),
+  },
+  {
+    kind: 'GitLab IAM refresh token',
+    part: 'gliamrt-',
+    regex: gitlabTokenRegex('gliamrt-', GL_IAM_PAIR, false),
+  },
+  {
+    kind: 'GitLab IAM authorization code',
+    part: 'gliamac-',
+    regex: gitlabTokenRegex('gliamac-', GL_IAM_PAIR, false),
   },
   {
     kind: 'Slack token',

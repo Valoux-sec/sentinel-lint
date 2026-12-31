@@ -2441,11 +2441,28 @@ messages or evidence.
   `mcp/plaintext-secret` does not report
 
 Finds vendor credential shapes for AWS access key ids, GitHub tokens (classic
-and fine grained), Slack tokens, Stripe live keys, Google API keys, npm tokens,
-Anthropic and OpenAI keys, Hugging Face tokens, Neon API keys, Neon
-database passwords (also inside a connection string) and PEM private key
-headers. A match with a word such as `example`, `placeholder` or `your_` within
-120 characters on the same line is skipped.
+and fine grained), GitLab tokens, Slack tokens, Stripe live keys, Google API
+keys, npm tokens, Anthropic and OpenAI keys, Hugging Face tokens, Neon API
+keys, Neon database passwords (also inside a connection string) and PEM
+private key headers. A match with a word such as `example`, `placeholder` or
+`your_` within 120 characters on the same line is skipped.
+
+The GitLab shapes are personal, project, group and impersonation tokens
+(`glpat-`), OAuth application secrets (`gloas-`), deploy tokens (`gldt-`),
+runner authentication, registration and controller tokens (`glrt-`, `glrtr-`,
+`GR1348941` and `glrct-`), pipeline trigger tokens (`glptt-`), feed tokens
+(`glft-`), incoming mail tokens (`glimt-`), Kubernetes agent tokens
+(`glagent-`), workspace tokens (`glwt-`), SCIM tokens (`glsoat-`), feature
+flags client tokens (`glffct-`), health check access tokens (`glhcat-`),
+job-scoped runner tokens (`gljsrt-`), stateless access tokens (`glsat-`) and
+IAM tokens or authorization codes (`gliamat-`, `gliamrt-` and `gliamac-`).
+Classic bodies and documented routable bodies are matched whole. Instance
+prefixes such as `example-glpat-` are included where GitLab documents them.
+The short-lived `glcbt-` CI job token is deliberately outside critical
+coverage because GitLab says that it is valid only for the duration of one job
+and only for limited endpoints. Values without one of these prefixes, such as
+`feed_token=`, raw deploy or trigger URL secrets, `_gitlab_session` cookies
+and unprefixed runner type values, are outside this pattern table.
 
 A directory scan also reads `.git/config` when it is one ordinary file directly
 below the scan root. No other file under `.git` is read. A symbolic link is not
