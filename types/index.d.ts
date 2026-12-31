@@ -10,10 +10,12 @@ export type Severity = 'info' | 'warning' | 'error' | 'critical';
 export type FailThreshold = Severity | 'off' | 'none';
 export type ReporterName = 'terminal' | 'json' | 'sarif' | 'agent';
 export type RuleScope = 'file' | 'repo';
+export type FileTypeKind = 'workflow' | 'compose' | 'dockerfile' | 'kubernetes' | 'terraform' | 'python' | 'shell' | 'mcp';
 
 export declare const VERSION: string;
 export declare const SEVERITIES: readonly Severity[];
 export declare const RULE_COUNT: number;
+export declare const FILE_TYPE_KINDS: readonly FileTypeKind[];
 export declare const CONFIG_FILE: '.sentinelrc.json';
 export declare const DEFAULT_CONFIG: Readonly<SentinelConfig>;
 export declare const REPORTER_NAMES: readonly ReporterName[];
@@ -28,6 +30,10 @@ export interface ScannedFile {
   ext: string;
   size: number;
   text: string;
+  /** Every file kind this file has, natural and configured, in canonical order. */
+  fileTypes: FileTypeKind[];
+  /** Only the kinds added by the fileTypes configuration. */
+  mappedFileTypes: FileTypeKind[];
   /** Set when this file is a symbolic link: the path whose text it has. */
   linkTarget?: string;
   /** Set for UTF-16 or invalid UTF-8 input that cannot be fixed as UTF-8. */
@@ -166,6 +172,8 @@ export interface SentinelConfig {
   failOn: FailThreshold;
   include: string[];
   exclude: string[];
+  /** Glob to file kind mappings for unusually named files. */
+  fileTypes: Record<string, FileTypeKind>;
   rules: Record<string, Severity | 'off'>;
   plugins: string[];
   trustedActions: string[];
@@ -183,6 +191,7 @@ export interface RawConfig {
   failOn?: FailThreshold;
   include?: string[];
   exclude?: string[];
+  fileTypes?: Record<string, FileTypeKind>;
   rules?: Record<string, Severity | 'off'>;
   plugins?: string[];
   trustedActions?: string[];
@@ -460,6 +469,7 @@ export declare function walkRepository(
     maxDepth?: number;
     include?: string[];
     exclude?: string[];
+    fileTypes?: Record<string, FileTypeKind>;
     skipDirs?: string[];
   },
 ): Promise<WalkResult>;

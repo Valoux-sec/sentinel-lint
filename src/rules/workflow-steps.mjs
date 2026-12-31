@@ -8,6 +8,7 @@
  * Pure module: no file system, process or network access.
  */
 
+import { templateMarkupOffset } from '../file-types.mjs';
 import { noteLimit } from '../limits.mjs';
 import { EMPTY_SCOPE, describeExpression, findExpressions, joinSources, nestScope, readsMore, withEnvWrites, withMatrixScope } from './expressions.mjs';
 import { MAX_YAML_DEPTH, lowerText, lowerWord, mapEntries, readYaml, resolveNode, scalarNode, scalarOffset, visitEntries } from './yaml-reader.mjs';
@@ -24,6 +25,7 @@ const REPEATED_ENTRY_COST = 40;
 // What a repeated step or job counts for besides its entries.
 const REPEATED_BLOCK_COST = 200;
 const MODEL_CACHE_SIZE = 32;
+const templateDiagnosticFiles = new WeakSet();
 // Every rule reads every workflow, so a scan keeps this many characters of them.
 const MODEL_CACHE_CHARACTERS = 4_000_000;
 
@@ -749,6 +751,15 @@ export function readWorkflow(input) {
 
 /** Report reader limits and syntax errors through a rule context. */
 export function reportWorkflowDiagnostics(ctx, model) {
+  const templateOffset = ctx.file?.mappedFileTypes?.includes('workflow') === true ? templateMarkupOffset(ctx.text) : -1;
+  const file = ctx.file;
+  if (templateOffset !== -1 && file !== null && typeof file === 'object' && !templateDiagnosticFiles.has(file)) {
+    templateDiagnosticFiles.add(file);
+    const before = ctx.text.slice(0, templateOffset);
+    const line = before.split('\n').length;
+    const column = templateOffset - before.lastIndexOf('\n');
+    ctx.diagnostic?.('yaml-syntax', `${ctx.path}: unrendered template markup at line ${line}, column ${column}; the text was read as written, not as rendered YAML`);
+  }
   for (const diagnostic of model.diagnostics) {
     ctx.diagnostic?.(diagnostic.code, ctx.path === null ? diagnostic.message : `${ctx.path}: ${diagnostic.message}`);
   }

@@ -11,7 +11,7 @@ import { isMcpConfigFile } from './helpers.mjs';
 const DOCS = 'docs/rules.md#';
 
 function isRepositoryWorkflow(file) {
-  return /^\.github\/workflows\/[^/]+\.ya?ml$/i.test(file.path);
+  return /^\.github\/workflows\/[^/]+\.ya?ml$/i.test(file.path) || file.mappedFileTypes?.includes('workflow') === true;
 }
 
 export const ciToAgentEscalation = defineRule({
