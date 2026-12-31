@@ -463,6 +463,13 @@ test('parseArgv rejects an invalid fail-on value', () => {
 
 test('parseArgv rejects a missing option value', () => {
   assert.throws(() => parseArgv(['scan', '--format']), UsageError);
+  assert.throws(() => parseArgv(['scan', '--output', '--json']), /option "--output" needs a value/);
+  assert.throws(() => parseArgv(['scan', '-o', '--', 'target']), /option "--output" needs a value/);
+});
+
+test('parseArgv accepts stdout and explicit dash-prefixed output paths', () => {
+  assert.equal(parseArgv(['scan', '-o', '-']).output, '-');
+  assert.equal(parseArgv(['scan', '--output=--report.json']).output, '--report.json');
 });
 
 test('a config plugin that escapes its directory is a usage error', async (t) => {

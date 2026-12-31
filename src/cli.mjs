@@ -249,9 +249,11 @@ export function parseArgv(argv) {
     let value = inlineValue;
     if (value === null) {
       value = argv[index];
+      if (value === undefined || (value !== '-' && value.startsWith('-'))) {
+        throw new UsageError(`option "--${name}" needs a value`);
+      }
       index += 1;
     }
-    if (value === undefined) throw new UsageError(`option "--${name}" needs a value`);
 
     if (name === 'format') {
       if (!REPORTER_NAMES.includes(value)) {
