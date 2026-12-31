@@ -187,7 +187,7 @@ export function formatAgent(result, options = {}) {
   const large = result.stats?.tooLargeSkipped ?? 0;
   if (large > 0) {
     out.push('');
-    out.push(`${large} ${plural(large, 'file')} over the size limit (maxFileSize) not read.`);
+    out.push(`${large} ${plural(large, 'file')} over the size limit (maxFileSize) not read. Use exclude to skip ${large === 1 ? 'it' : 'them'}, or raise maxFileSize.`);
   }
 
   if (result.summary.suppressed > 0) {
