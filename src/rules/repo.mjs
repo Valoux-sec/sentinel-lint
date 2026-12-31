@@ -256,8 +256,17 @@ const GIT_URL_MESSAGE =
   'A password is stored in a remote address in the local .git/config file, which is not part of the repository. Run git remote set-url with a credential free address, rotate the credential, and use a new token.';
 const GIT_HEADER_MESSAGE =
   'An authorization header is stored in the local .git/config file, which is not part of the repository. Remove the extraheader line, rotate the credential, and use a new token.';
-const GIT_CHECKOUT_MESSAGE =
-  'An authorization header shaped like the temporary one actions/checkout writes is stored in the local .git/config file, which is not part of the repository. It is informational so a checkout workflow does not fail. Remove the extraheader line, rotate the credential, and use a new token when it is not temporary.';
+const GIT_CI_MESSAGE =
+  'A credential in a shape written by a CI system is stored in the local .git/config file, which is not part of the repository. It is informational so a healthy CI checkout does not fail. Remove it, rotate the credential, and use a new token when it is not temporary.';
+const CI_CREDENTIAL_SHAPES = [
+  ['urlUser', ['gitlab-ci-token', 'x-token-auth']],
+  ['basicUser', ['x-access-token']],
+  ['scheme', ['bearer']],
+];
+
+function isCiShape(kind, value) {
+  return CI_CREDENTIAL_SHAPES.some(([shape, values]) => shape === kind && values.includes(value));
+}
 
 /** The text of a git config line before a comment. Quotes are only needed to know where a comment starts. */
 function withoutGitComment(line) {
@@ -329,6 +338,7 @@ function urlPasswordsIn(active, lineStart, isMadeUp) {
     const userinfo = match[1];
     const separator = userinfo.indexOf(':');
     if (separator === -1) continue;
+    const user = userinfo.slice(0, separator);
     const password = userinfo.slice(separator + 1);
     const decoded = percentDecoded(password);
     if (password.length === 0 || isPlaceholderSecret(decoded) || madeUpTokenValue(decoded, isMadeUp)) continue;
@@ -336,7 +346,7 @@ function urlPasswordsIn(active, lineStart, isMadeUp) {
     found.push({
       index: lineStart + userinfoStart + separator + 1,
       length: password.length,
-      kind: 'url',
+      kind: isCiShape('urlUser', user) ? 'ci' : 'url',
     });
   }
   return found;
@@ -366,13 +376,18 @@ function authorizationValue(value, isMadeUp) {
     return null;
   }
 
+  const scheme = parts[0].toLowerCase();
+  if (parts.length === 1 && (scheme === 'basic' || scheme === 'bearer')) return null;
+  if (isCiShape('scheme', scheme)) return { ci: true };
+
   const basic = decodedBasicCredential(credential);
   if (basic !== null) {
     const separator = basic.indexOf(':');
     const password = separator === -1 ? basic : basic.slice(separator + 1);
     if (password.length === 0 || isPlaceholderSecret(password) || madeUpTokenValue(password, isMadeUp)) return null;
+    return { ci: isCiShape('basicUser', basic.slice(0, separator)) };
   }
-  return { checkout: basic !== null && basic.startsWith('x-access-token:') && basic.length > 'x-access-token:'.length };
+  return { ci: false };
 }
 
 /**
@@ -404,7 +419,7 @@ function collectGitConfigCredentials(text) {
     entries.push({
       index: starts[index] + assignment.valueStart,
       length: Math.max(1, assignment.value.length),
-      kind: authorization.checkout ? 'checkout' : 'header',
+      kind: authorization.ci ? 'ci' : 'header',
     });
   }
   return entries;

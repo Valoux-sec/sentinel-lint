@@ -55,7 +55,7 @@ test('repo/hardcoded-token does not repeat a vendor token inside a git remote pa
 test('repo/hardcoded-token flags an authorization extraheader in the root git config', async (t) => {
   const credential = `bearer-credential-${'123'}`;
   const result = await scanTree(t, {
-    '.git/config': `[http "https://github.com/"]\n\textraheader = AUTHORIZATION: Bearer ${credential}\n`,
+    '.git/config': `[http "https://github.com/"]\n\textraheader = AUTHORIZATION: token ${credential}\n`,
   });
   const findings = byRule(result, 'repo/hardcoded-token');
   assert.equal(findings.length, 1);
@@ -66,18 +66,28 @@ test('repo/hardcoded-token flags an authorization extraheader in the root git co
   assert.ok(!JSON.stringify(result.findings).includes(credential));
 });
 
-test('repo/hardcoded-token makes the actions checkout header informational', async (t) => {
-  const basic = Buffer.from(`x-access-token:${TOKEN}`, 'utf8').toString('base64');
-  const result = await scanTree(t, {
-    '.git/config': `[http "https://github.com/"]\n\textraheader = AUTHORIZATION: basic ${basic}\n`,
-  });
-  const findings = byRule(result, 'repo/hardcoded-token');
-  assert.equal(findings.length, 1);
-  assert.equal(findings[0].severity, 'info');
-  assert.match(findings[0].message, /actions\/checkout/);
-  assert.match(findings[0].message, /not part of the repository/);
-  assert.ok(!JSON.stringify(result.findings).includes(TOKEN));
-  assert.ok(!JSON.stringify(result.findings).includes(basic));
+test('repo/hardcoded-token makes CI credential shapes informational with one message', async (t) => {
+  const password = `synthetic-password-${'123'}`;
+  const basic = Buffer.from(`x-access-token:${password}`, 'utf8').toString('base64');
+  const cases = {
+    gitlab: `[remote "origin"]\n\turl = https://gitlab-ci-token:${password}@example.com/owner/repo.git\n`,
+    bitbucket: `[remote "origin"]\n\turl = https://x-token-auth:${password}@bitbucket.org/workspace/repo.git\n`,
+    azure: `[http]\n\textraheader = AUTHORIZATION: bearer ${password}\n`,
+    checkout: `[http]\n\textraheader = AUTHORIZATION: basic ${basic}\n`,
+  };
+  const messages = [];
+  for (const config of Object.values(cases)) {
+    const result = await scanTree(t, { '.git/config': config });
+    const findings = byRule(result, 'repo/hardcoded-token');
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].severity, 'info');
+    assert.match(findings[0].message, /shape written by a CI system/);
+    assert.match(findings[0].message, /not part of the repository/);
+    assert.ok(!JSON.stringify(result.findings).includes(password));
+    assert.ok(!JSON.stringify(result.findings).includes(basic));
+    messages.push(findings[0].message);
+  }
+  assert.equal(new Set(messages).size, 1);
 });
 
 test('repo/hardcoded-token leaves safe git config shapes quiet', async (t) => {
@@ -98,6 +108,8 @@ test('repo/hardcoded-token leaves safe git config shapes quiet', async (t) => {
       '\thelper = "!echo https://user:helper-secret@example.com"',
       '[http]',
       '\textraheader = AUTHORIZATION:',
+      '\textraheader = AUTHORIZATION: basic',
+      '\textraheader = AUTHORIZATION: bearer',
       '\textraheader = AUTHORIZATION: basic ${GIT_TOKEN}',
       '',
     ].join('\n'),

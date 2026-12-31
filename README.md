@@ -168,7 +168,7 @@ or drive the read only MCP server in a repository you do not trust; see
 | [`mcp/insecure-remote-url`](docs/rules.md#mcpinsecure-remote-url) | error | Remote MCP endpoint over plain HTTP |
 | [`mcp/invalid-config`](docs/rules.md#mcpinvalid-config) | warning | Manifest that is not valid JSON |
 | [`chain/ci-to-agent-escalation`](docs/rules.md#chainci-to-agent-escalation) | critical | Correlated CI evidence with either agent or MCP evidence across the same repository |
-| [`repo/hardcoded-token`](docs/rules.md#repohardcoded-token) | critical | Vendor credential shape committed to source or stored in local git config |
+| [`repo/hardcoded-token`](docs/rules.md#repohardcoded-token) | critical | Credential committed to source or stored in local git config |
 | [`repo/dangerous-eval`](docs/rules.md#repodangerous-eval) | error | `eval` and `new Function` sinks |
 | [`repo/dangerous-html-sink`](docs/rules.md#repodangerous-html-sink) | error | `innerHTML`, `document.write`, `dangerouslySetInnerHTML` |
 | [`repo/child-process-injection`](docs/rules.md#repochild-process-injection) | error | `exec` command built from interpolated data |

@@ -2455,18 +2455,24 @@ config of a nested repository is not read, and `include` or
 outside this scan too. Include and exclude
 globs apply to `.git/config` as they do to other files. Asking for that file as
 a single file scans it as before; a folder without `.git` behaves as before.
+A `--changed` report never keeps `.git/config` findings because git does not
+list that file as changed.
 
 In `.git/config`, an address with a nonempty password part, as in
 `https://user:password@host/owner/repo.git`, and an active `http` `extraheader`
 with an `Authorization:` value count as credentials even when they match no
 vendor shape. SSH style `git@host:` addresses, a user name without a password,
-an empty password, `${...}` and other placeholders, and credential helper
-settings stay quiet. The value is never copied into a
+an empty password, `${...}` and other placeholders, a bare `basic` or `bearer`
+scheme word, and credential helper settings stay quiet. The value is never copied into a
 message, JSON, SARIF, a fix diff, a diagnostic or a baseline.
 
-An `Authorization: basic` value that decodes as an `x-access-token:` credential
-is informational because that is the shape `actions/checkout` writes for its
-temporary token. It does not fail the default `warning` threshold; every other
+Four CI credential shapes are informational: an address user name that is exactly
+`gitlab-ci-token` or `x-token-auth`, an `Authorization: bearer` value, and an
+`Authorization: basic` value that decodes as an `x-access-token:` credential.
+These are the shapes used by GitLab Runner, Bitbucket access token git addresses,
+Azure Pipelines `persistCredentials` and `actions/checkout`. The choice is based
+only on the shape in the file, never on environment variables or on how the line
+got there. It does not fail the default `warning` threshold; every other
 credential here is critical. Current versions of `actions/checkout` can put the
 real header in a separate included credentials file outside the repository and
 leave only `includeIf` entries in `.git/config`. Those entries are deliberately
