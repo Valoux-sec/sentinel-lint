@@ -1,7 +1,7 @@
 /** YAML files other than workflows, read once and shared by their rules. */
 
 import { getHeapStatistics } from 'node:v8';
-import { templateMarkupOffset } from '../file-types.mjs';
+import { isGithubYamlPath, templateMarkupOffset } from '../file-types.mjs';
 import { positionAt } from './helpers.mjs';
 import { readYaml } from './yaml-reader.mjs';
 
@@ -52,7 +52,12 @@ export function readYamlFile(ctx) {
   // must not silently hide that the scanner saw source before rendering.
   const mapped = Array.isArray(ctx.file?.mappedFileTypes) && ctx.file.mappedFileTypes.length > 0;
   const templateOffset = mapped ? templateMarkupOffset(ctx.text) : -1;
-  if (templateOffset !== -1 && !syntaxReported.has(ctx.file)) {
+  const githubYaml = isGithubYamlPath(ctx.path);
+  if (yaml.errors.length > 0 && githubYaml && !syntaxReported.has(ctx.file)) {
+    syntaxReported.add(ctx.file);
+    const [error] = yaml.errors;
+    ctx.diagnostic?.('security-file-unread', `${ctx.path} was not read: not valid YAML at line ${error.line}, column ${error.column}: ${error.message}`);
+  } else if (templateOffset !== -1 && !syntaxReported.has(ctx.file)) {
     syntaxReported.add(ctx.file);
     const { line, column } = positionAt(ctx.text, templateOffset);
     ctx.diagnostic?.('yaml-syntax', `${ctx.path}: unrendered template markup at line ${line}, column ${column}; the text was read as written, not as rendered YAML`);

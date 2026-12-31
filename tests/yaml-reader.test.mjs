@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { defineRule } from '../src/rule-api.mjs';
 import { readWorkflow } from '../src/rules/workflow-steps.mjs';
+import { readYamlFile } from '../src/rules/yaml-file.mjs';
 import { planFixes } from '../src/fix.mjs';
 import { readYaml, scalarOffset } from '../src/rules/yaml-reader.mjs';
 import { byRule, scanTree } from './helpers.mjs';
@@ -61,12 +63,40 @@ test('a fix cannot reuse a final block value that includes a newline', async (t)
   assert.deepEqual(planFixes(result).fixed.map((fix) => fix.name), ['PR_TITLE']);
 });
 
+test('a broken workflow file is named as not read even with template markup', async (t) => {
+  const result = await scanTree(t, {
+    [WORKFLOW]: 'on: push\nbroken: {{ item\n',
+  });
+  assert.deepEqual(result.incomplete.map((entry) => entry.code), ['security-file-unread']);
+  assert.match(result.incomplete[0].message, /was not read: not valid YAML/);
+});
+
+test('a GitHub YAML file that template markup breaks is named as not read', async (t) => {
+  const yamlRule = defineRule({
+    id: 'demo/read-yaml',
+    title: 'Read YAML',
+    severity: 'info',
+    appliesTo: ['.github/dependabot.yml', '.github/workflows/*.yml', 'k8s/*.yaml'],
+    check(ctx) {
+      readYamlFile(ctx);
+      return [];
+    },
+  });
+  const result = await scanTree(t, {
+    '.github/dependabot.yml': 'version: 2\nbroken: {{ item\n',
+    '.github/workflows/bad.yml': 'on: push\nbroken: {{ item\n',
+    'k8s/a.yaml': 'apiVersion: v1\nbroken: {{ item\n',
+  }, { rules: [yamlRule] });
+  assert.deepEqual(result.incomplete.map((entry) => [entry.code, entry.message.startsWith('.github/')]), [['security-file-unread', true], ['security-file-unread', true]]);
+  assert.equal(result.diagnostics.some((entry) => entry.code === 'yaml-syntax' && entry.message.startsWith('k8s/')), false);
+});
+
 test('text behind an end marker is reported and still read', async (t) => {
   const step = 'run: echo "${{ github.event.pull_request.title }}"';
   const text = 'on: pull_request\n' + HEAD.slice(9) + '      - ' + step + '\n... {jobs: {b: {steps: [{' + step + '}]}}}\n';
   const result = await scanTree(t, { [WORKFLOW]: text });
   assert.deepEqual(byRule(result, 'actions/script-injection').map((f) => f.line), [6, 7]);
-  assert.ok(result.diagnostics.some((d) => d.code === 'yaml-syntax'));
+  assert.ok(result.diagnostics.some((d) => d.code === 'security-file-unread'));
   const { documents, errors } = readYaml('a: 1\n... # done\n---\nb: 2\n...\n');
   assert.deepEqual([documents.length, errors], [2, []]);
 });
