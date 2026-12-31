@@ -250,7 +250,7 @@ function mcpCredentialValues(text) {
 
 const MAX_TOKENS_PER_FILE = 50;
 const GIT_CONFIG_PATH = '.git/config';
-const URL_USERINFO_RE = /\b[a-z][a-z0-9+.-]*:\/\/([^\s/?#@]+)@/gi;
+const URL_USERINFO_RE = /(?<=[a-z0-9+.-]):\/\/([^\s/?#@]+)@/gi;
 
 const GIT_URL_MESSAGE =
   'A password is stored in a remote address in the local .git/config file, which is not part of the repository. Run git remote set-url with a credential free address, rotate the credential, and use a new token.';

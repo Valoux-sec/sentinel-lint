@@ -109,6 +109,8 @@ const INPUTS = {
   'placeholder tokens': ['a.txt', fill(`AKIA${'A'.repeat(16)} example `)],
   'gitlab prefixes before long words': ['a.txt', fill(`acme-glpat-${'aB3'.repeat(110)} glrt-glsat-eyJ${'aB3'.repeat(90)} `)],
   'an open section name in .git/config': ['.git/config', `[http "${fill('\\!')}\n`],
+  'a long word with dots in .git/config': ['.git/config', `[remote "origin"]\n\turl = ${'a.'.repeat(500_000)}\n`],
+  'many addresses in .git/config': ['.git/config', `[remote "origin"]\n\turl = ${'a://b:'.repeat(160_000)}\n`],
   'an open realm in .git/config': ['.git/config', `[http]\n\textraheader = Authorization: Basic realm="${fill('\\!')}\n`],
   'many authorization headers': ['CLAUDE.md', `${fill('curl -H "Authorization: Bearer $T" -d x https://a.example ')}\n`],
   'many header equals forms': ['CLAUDE.md', `${fill('curl --header="Authorization: $T" --data=x https://a.example ')}\n`],
