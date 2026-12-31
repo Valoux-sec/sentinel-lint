@@ -280,6 +280,30 @@ test('a link out of the scan root is never read and leaves the scan incomplete',
   assert.ok(result.diagnostics.some((entry) => entry.code === 'dangling-link'));
 });
 
+test('a Terraform file or link whose name is not UTF-8 is not a clean pass', async (t) => {
+  const terraform = 'resource "aws_ebs_volume" "bad" { encrypted = false }\n';
+  const root = await makeTree(t, {
+    'plain.txt': terraform,
+    'literal\ufffd.tf': terraform,
+  });
+  const raw = (bytes) => Buffer.concat([Buffer.from(`${root}/`), Buffer.from(bytes)]);
+  try {
+    await writeFile(raw([0x62, 0x61, 0x64, 0xff, 0x2e, 0x74, 0x66]), terraform);
+    await symlink('plain.txt', raw([0x6c, 0x69, 0x6e, 0x6b, 0xfe, 0x2e, 0x74, 0x66]));
+    await symlink('plain.txt', path.join(root, 'alias\ufffd.tf'));
+  } catch (error) {
+    if (process.platform === 'win32' || process.platform === 'darwin') return;
+    throw error;
+  }
+
+  const result = await scan({ root });
+  assert.equal(result.complete, false);
+  assert.deepEqual(result.incomplete.map((entry) => entry.code), ['unreadable-file', 'unreadable-file']);
+  const terraformFindings = result.findings.filter((finding) => finding.ruleId === 'terraform/unencrypted-ebs-volume');
+  assert.deepEqual(terraformFindings.map((finding) => finding.file).sort(), ['alias\ufffd.tf', 'literal\ufffd.tf']);
+  assert.equal(result.diagnostics.some((entry) => entry.code === 'dangling-link' && entry.message.includes('link\ufffd.tf')), false);
+});
+
 /** Make every stat of a file with this ending fail as if the file were gone. */
 function loseFile(t, ending) {
   const { stat } = promises;
