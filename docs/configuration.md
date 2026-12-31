@@ -88,6 +88,19 @@ Kubernetes rules both read it. A mapping cannot rename a file away from its
 natural kind, turn a rule off, loosen an exclusion or load code. `exclude` is
 still read first and always wins.
 
+`fileTypes` is matched only when the walk reaches the file. It cannot reopen a
+directory the walker never enters, such as `node_modules`, `dist`, `out`,
+`target`, `vendor`, `.terraform` or the VCS and cache folders, and it cannot
+make a file pass `include`, `exclude`, `maxFiles`, `maxFileSize` or a symbolic
+link rule. Inside a `build` directory the walk still reads Dockerfiles and
+files named by a mapping, so a generated container file there can be mapped.
+
+GitHub's names are case sensitive. A natural `workflow` file is a `.yml` or
+`.yaml` file directly under lowercase `.github/workflows`; `.GITHUB/workflows/ci.yml`
+and `.github/workflows/CI.YML` are not workflows to GitHub. Map such a file to
+`workflow` only when it is the source for a real workflow, never because the
+different spelling makes GitHub read it.
+
 The mapping is additive, so it does not give an untrusted repository a way to
 hide content from the scanner. At most it makes more files security relevant
 within the existing size, count and memory limits. The warning about plugins

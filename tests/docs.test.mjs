@@ -40,6 +40,13 @@ test('the README states the current rule count and a test count', async () => {
   assert.ok(Number(tests[1]) >= 1000);
 });
 
+test('the fileTypes docs name files that mappings cannot reach', async () => {
+  const docs = await read('docs/configuration.md');
+  assert.match(docs, /never enters/);
+  assert.match(docs, /case sensitive/);
+  assert.match(docs, /lowercase `\.github\/workflows`/);
+});
+
 test('the community files are present', async () => {
   for (const relative of [
     'CONTRIBUTING.md',
