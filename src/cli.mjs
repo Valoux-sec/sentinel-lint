@@ -45,8 +45,8 @@ Usage: sentinel-lint <command> [path] [options]
 
 Commands:
   scan [path]      Scan a repository or file (default command)
-  pin [path]       Show how to pin third-party actions to commits. The only built-in command
-                   that uses the network. It asks api.github.com for the commits
+  pin [path]       Show how to pin third-party actions to commits.
+                   The only built-in command that uses the network. It asks api.github.com for the commits
   rules            List the security rules that are active
   explain <id>     Explain one rule as plain text, with its ignore comment
   mcp [path]       Serve read only scan tools over stdio (Model Context Protocol)
