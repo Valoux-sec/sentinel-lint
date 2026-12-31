@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { byRule, cpuNow, scanTree } from './helpers.mjs';
+import path from 'node:path';
+import { scan } from '../src/engine.mjs';
+import { byRule, cpuNow, makeTree, scanTree } from './helpers.mjs';
 
 const TOKEN = `ghp_u8jzPde0IgxLd6GncfBAepfJBd0Kh8oOOL8d`;
 
@@ -21,6 +23,103 @@ test('repo/hardcoded-token flags a token in a JSON file', async (t) => {
 test('repo/hardcoded-token ignores documentation placeholder lines', async (t) => {
   const result = await scanTree(t, { 'docs/setup.md': `Use a token like ${TOKEN} when testing, for example.\n` });
   assert.equal(byRule(result, 'repo/hardcoded-token').length, 0);
+});
+
+
+test('repo/hardcoded-token flags a password in a root git remote address once', async (t) => {
+  const password = `synthetic-password-${'123'}`;
+  const result = await scanTree(t, {
+    '.git/config': `[remote "origin"]\n\turl = https://user:${password}@example.com/owner/repo.git\n`,
+  });
+  const findings = byRule(result, 'repo/hardcoded-token');
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].file, '.git/config');
+  assert.equal(findings[0].line, 2);
+  assert.equal(findings[0].severity, 'critical');
+  assert.match(findings[0].message, /remote address/);
+  assert.match(findings[0].message, /local \.git\/config file, which is not part of the repository/);
+  assert.match(findings[0].message, /git remote set-url/);
+  assert.ok(!JSON.stringify(result.findings).includes(password));
+});
+
+test('repo/hardcoded-token does not repeat a vendor token inside a git remote password', async (t) => {
+  const result = await scanTree(t, {
+    '.git/config': `[remote "origin"]\n\turl = https://x-access-token:${TOKEN}@github.com/owner/repo.git\n`,
+  });
+  const findings = byRule(result, 'repo/hardcoded-token');
+  assert.equal(findings.length, 1);
+  assert.match(findings[0].message, /remote address/);
+  assert.ok(!JSON.stringify(result.findings).includes(TOKEN));
+});
+
+test('repo/hardcoded-token flags an authorization extraheader in the root git config', async (t) => {
+  const result = await scanTree(t, {
+    '.git/config': `[http "https://github.com/"]\n\textraheader = AUTHORIZATION: Bearer ${TOKEN}\n`,
+  });
+  const findings = byRule(result, 'repo/hardcoded-token');
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].line, 2);
+  assert.equal(findings[0].severity, 'critical');
+  assert.match(findings[0].message, /authorization header/);
+  assert.match(findings[0].message, /local \.git\/config file/);
+  assert.ok(!JSON.stringify(result.findings).includes(TOKEN));
+});
+
+test('repo/hardcoded-token makes the actions checkout header informational', async (t) => {
+  const basic = Buffer.from(`x-access-token:${TOKEN}`, 'utf8').toString('base64');
+  const result = await scanTree(t, {
+    '.git/config': `[http "https://github.com/"]\n\textraheader = AUTHORIZATION: basic ${basic}\n`,
+  });
+  const findings = byRule(result, 'repo/hardcoded-token');
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].severity, 'info');
+  assert.match(findings[0].message, /actions\/checkout/);
+  assert.match(findings[0].message, /not part of the repository/);
+  assert.ok(!JSON.stringify(result.findings).includes(TOKEN));
+  assert.ok(!JSON.stringify(result.findings).includes(basic));
+});
+
+test('repo/hardcoded-token leaves safe git config shapes quiet', async (t) => {
+  const result = await scanTree(t, {
+    '.git/config': [
+      '# url = https://user:commented-secret@example.com/repo.git',
+      '[remote "origin"]',
+      '\turl = git@example.com:owner/repo.git',
+      '\tpushurl = ssh://git@example.com/owner/repo.git',
+      '\turl = https://user@example.com/owner/repo.git',
+      '\turl = https://user:@example.com/owner/repo.git',
+      '\turl = https://user:${GIT_TOKEN}@example.com/owner/repo.git',
+      '\turl = https://user:your-token@example.com/owner/repo.git',
+      '[credential]',
+      '\thelper = store --file /tmp/credentials',
+      '[http]',
+      '\textraheader = AUTHORIZATION:',
+      '\textraheader = AUTHORIZATION: basic ${GIT_TOKEN}',
+      '',
+    ].join('\n'),
+  });
+  assert.deepEqual(byRule(result, 'repo/hardcoded-token'), []);
+});
+
+test('repo/hardcoded-token does not read the git config of a nested repository', async (t) => {
+  const password = `synthetic-password-${'123'}`;
+  const result = await scanTree(t, {
+    'nested/.git/config': `[remote "origin"]\n\turl = https://user:${password}@example.com/owner/repo.git\n`,
+  });
+  assert.deepEqual(byRule(result, 'repo/hardcoded-token'), []);
+});
+
+
+test('repo/hardcoded-token reads a git config asked for as one file', async (t) => {
+  const password = `synthetic-password-${'123'}`;
+  const root = await makeTree(t, {
+    '.git/config': `[remote "origin"]\n\turl = https://user:${password}@example.com/owner/repo.git\n`,
+  });
+  const result = await scan({ root: path.join(root, '.git', 'config') });
+  const findings = byRule(result, 'repo/hardcoded-token');
+  assert.equal(findings.length, 1);
+  assert.match(findings[0].message, /remote address/);
+  assert.ok(!JSON.stringify(result.findings).includes(password));
 });
 
 test('repo/hardcoded-token flags Neon keys and generated database passwords', async (t) => {

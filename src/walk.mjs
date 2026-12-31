@@ -391,6 +391,11 @@ export async function walkRepository(root, options = {}) {
         continue;
       }
 
+      if (relativeDirectory === '' && entry.name === '.git' && entry.isFile()) {
+        stats.ignoredSkipped += 1;
+        continue;
+      }
+
       if (entry.isSymbolicLink()) {
         stats.symlinkSkipped += 1;
         if (WORKFLOW_PATH.test(relative)) workflowsRead = false;
@@ -399,6 +404,34 @@ export async function walkRepository(root, options = {}) {
       }
 
       if (entry.isDirectory()) {
+        if (relativeDirectory === '' && entry.name === '.git') {
+          stats.ignoredSkipped += 1;
+          leftOut(relative, absolute, true);
+          const covered = matches(relative, exclude) || matches(`${relative}/__probe__`, excludeBelow);
+          if (!covered) {
+            const config = path.join(absolute, 'config');
+            let configStat;
+            try {
+              configStat = await fs.lstat(config);
+            } catch (error) {
+              if (error.code !== 'ENOENT') {
+                stats.unreadableSkipped += 1;
+                notRead('unreadable-file', `could not read .git/config: ${error.code ?? error.message}`);
+              }
+            }
+            if (configStat?.isFile() === true) {
+              const configRelative = `${relative}/config`;
+              stats.filesVisited += 1;
+              if (isIncluded(configRelative)) {
+                candidates.push({ relative: configRelative, absolute: config, first: true });
+              } else {
+                stats.ignoredSkipped += 1;
+                leftOut(configRelative, config);
+              }
+            }
+          }
+          continue;
+        }
         const limited = !belowGithub && entry.name === DOCKERFILE_ONLY_DIR && !extraSkipDirs.has(entry.name);
         const skipped = belowGithub ? GITHUB_SKIP_DIRS.has(entry.name) || extraSkipDirs.has(entry.name) : skipDirs.has(entry.name) && !limited;
         if (skipped || matches(relative, exclude) || matches(`${relative}/__probe__`, excludeBelow)) {

@@ -2447,6 +2447,35 @@ database passwords (also inside a connection string) and PEM private key
 headers. A match with a word such as `example`, `placeholder` or `your_` within
 120 characters on the same line is skipped.
 
+A directory scan also reads `.git/config` when it is one ordinary file directly
+below the scan root. No other file under `.git` is read. A symbolic link is not
+followed, a `gitdir:` file is not followed, the config of a nested repository
+is not read, and `include` or `includeIf` entries are not followed to other
+files. Credential helper files are outside this scan too. Include and exclude
+globs apply to `.git/config` as they do to other files. Asking for that file as
+a single file scans it as before; a folder without `.git` behaves as before.
+
+In `.git/config`, an address with a nonempty password part, as in
+`https://user:password@host/owner/repo.git`, and an active `http` `extraheader`
+with an `Authorization:` value count as credentials even when they match no
+vendor shape. SSH style `git@host:` addresses, a user name without a password,
+an empty password, `${...}` and other placeholders, comment lines and
+credential helper settings stay quiet. The value is never copied into a
+message, JSON, SARIF, a fix diff, a diagnostic or a baseline.
+
+An `Authorization: basic` value that decodes as an `x-access-token:` credential
+is informational because that is the shape `actions/checkout` writes for its
+temporary token. It does not fail the default `warning` threshold; every other
+credential here is critical. Current versions of `actions/checkout` can put the
+real header in a separate included credentials file outside the repository and
+leave only `includeIf` entries in `.git/config`. Those entries are deliberately
+not followed, so that separate file is not covered.
+
+The git config reader understands active single line settings, quoted section
+names and comments. It is not a complete git config parser: a continuation
+line, unusual quoting or escaping can hide a credential, and URLs in included
+files are outside the scan.
+
 A token is also skipped when its own shape shows that nobody was given it:
 
 - it only counts up or repeats a character, in runs of four and more, as in
