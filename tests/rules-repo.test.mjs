@@ -131,10 +131,12 @@ test('repo/hardcoded-token makes CI credential shapes informational with one mes
   assert.equal(new Set(messages).size, 1);
 });
 
-test('repo/hardcoded-token keeps vendor tokens critical inside CI shapes except the actions token', async (t) => {
+test('repo/hardcoded-token keeps vendor tokens critical inside CI shapes except the tokens that a checkout writes', async (t) => {
   const body = `u8jzPde0IgxLd6Gncf${'BAepfJBd0Kh8oOOL8d'}`;
   const personal = `ghp_${body}`;
   const actions = `ghs_${body}`;
+  const other = `glpat-${'xK3vQ9mT'}${'2nLw7RbZ4cYd'}`;
+  const otherBasic = Buffer.from(`x-access-token:${other}`, 'utf8').toString('base64');
   const personalBasic = Buffer.from(`x-access-token:${personal}`, 'utf8').toString('base64');
   const actionsBasic = Buffer.from(`x-access-token:${actions}`, 'utf8').toString('base64');
   const cases = [
@@ -144,7 +146,11 @@ test('repo/hardcoded-token keeps vendor tokens critical inside CI shapes except 
     ['bearer vendor with suffix', `[http]\n\textraheader = AUTHORIZATION: bearer ${personal}-x\n`, 'critical'],
     ['gitlab encoded vendor', `[remote "origin"]\n\turl = https://gitlab-ci-token:${personal}%2Dx@example.com/owner/repo.git\n`, 'critical'],
     ['gitlab vendor with an encoded letter', `[remote "origin"]\n\turl = https://gitlab-ci-token:${personal}%41@example.com/owner/repo.git\n`, 'critical'],
-    ['checkout vendor', `[http]\n\textraheader = AUTHORIZATION: basic ${personalBasic}\n`, 'critical'],
+    ['checkout with a personal token', `[http]\n\textraheader = AUTHORIZATION: basic ${personalBasic}\n`, 'info'],
+    ['checkout with a token of another vendor', `[http]\n\textraheader = AUTHORIZATION: basic ${otherBasic}\n`, 'critical'],
+    ['app token in an address', `[remote "origin"]\n\turl = https://x-access-token:${actions}@github.com/owner/repo.git\n`, 'info'],
+    ['personal token in an address', `[remote "origin"]\n\turl = https://x-access-token:${personal}@github.com/owner/repo.git\n`, 'critical'],
+    ['app token under another name', `[remote "origin"]\n\turl = https://owner:${actions}@github.com/owner/repo.git\n`, 'critical'],
     ['checkout actions', `[http]\n\textraheader = AUTHORIZATION: basic ${actionsBasic}\n`, 'info'],
   ];
   for (const [name, config, severity] of cases) {
@@ -154,6 +160,7 @@ test('repo/hardcoded-token keeps vendor tokens critical inside CI shapes except 
     assert.equal(findings[0].severity, severity, name);
     assert.ok(!JSON.stringify(result.findings).includes(personal), name);
     assert.ok(!JSON.stringify(result.findings).includes(actions), name);
+    assert.ok(!JSON.stringify(result.findings).includes(other), name);
     assert.ok(!JSON.stringify(result.findings).includes(personalBasic), name);
     assert.ok(!JSON.stringify(result.findings).includes(actionsBasic), name);
   }

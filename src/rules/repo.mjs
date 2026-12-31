@@ -331,6 +331,12 @@ function madeUpTokenValue(value, isMadeUp) {
   return findTokenMatches(value).some((match) => match.value === value && isMadeUp(match));
 }
 
+/** The short lived app token that a CI system puts behind x-access-token in an address. */
+function isAppToken(user, password) {
+  const [token, ...others] = findTokenMatches(password);
+  return user === 'x-access-token' && others.length === 0 && token?.value === password && password.startsWith('ghs_');
+}
+
 /** Passwords in scheme://user:password@host addresses in one active config line. */
 function urlPasswordsIn(active, lineStart, isMadeUp) {
   const found = [];
@@ -346,7 +352,11 @@ function urlPasswordsIn(active, lineStart, isMadeUp) {
     found.push({
       index: lineStart + userinfoStart + separator + 1,
       length: password.length,
-      kind: isCiShape('urlUser', user) && findTokenMatches(password).length === 0 && findTokenMatches(decoded).length === 0 ? 'ci' : 'url',
+      kind:
+        isAppToken(user, password) ||
+        (isCiShape('urlUser', user) && findTokenMatches(password).length === 0 && findTokenMatches(decoded).length === 0)
+          ? 'ci'
+          : 'url',
     });
   }
   return found;
@@ -387,9 +397,8 @@ function authorizationValue(value, isMadeUp) {
     const password = separator === -1 ? basic : basic.slice(separator + 1);
     if (password.length === 0 || isPlaceholderSecret(password) || madeUpTokenValue(password, isMadeUp)) return null;
     const checkoutUser = isCiShape('basicUser', basic.slice(0, separator));
-    const vendorMatches = findTokenMatches(password);
-    const actionsToken = vendorMatches.length === 1 && vendorMatches[0].value.startsWith('ghs_');
-    return { ci: checkoutUser && (vendorMatches.length === 0 || actionsToken) };
+    // actions/checkout before version 6 writes here whatever GitHub token the workflow gives it.
+    return { ci: checkoutUser && findTokenMatches(password).every((match) => match.kind.startsWith('GitHub ')) };
   }
   return { ci: false };
 }
