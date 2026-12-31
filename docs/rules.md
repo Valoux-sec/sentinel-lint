@@ -2472,8 +2472,10 @@ Three CI credential shapes are informational: an address user name that is exact
 These are the shapes used by GitLab Runner, Azure Pipelines `persistCredentials`
 and `actions/checkout`. The choice is based
 only on the shape in the file, never on environment variables or on how the line
-got there. It does not fail the default `warning` threshold; every other
-credential here is critical. Current versions of `actions/checkout` can put the
+got there. It does not fail the default `warning` threshold. A value matching a
+vendor token pattern stays critical in these shapes, except the short lived
+`ghs_` Actions token in the checkout basic shape. Every other credential here is
+critical. Current versions of `actions/checkout` can put the
 real header in a separate included credentials file outside the repository and
 leave only `includeIf` entries in `.git/config`. Those entries are deliberately
 not followed, so that separate file is not covered.

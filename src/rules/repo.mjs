@@ -331,6 +331,10 @@ function madeUpTokenValue(value, isMadeUp) {
   return findTokenMatches(value).some((match) => match.value === value && isMadeUp(match));
 }
 
+function vendorTokenValue(value) {
+  return findTokenMatches(value).some((match) => match.value === value);
+}
+
 /** Passwords in scheme://user:password@host addresses in one active config line. */
 function urlPasswordsIn(active, lineStart, isMadeUp) {
   const found = [];
@@ -346,7 +350,7 @@ function urlPasswordsIn(active, lineStart, isMadeUp) {
     found.push({
       index: lineStart + userinfoStart + separator + 1,
       length: password.length,
-      kind: isCiShape('urlUser', user) ? 'ci' : 'url',
+      kind: isCiShape('urlUser', user) && !vendorTokenValue(decoded) ? 'ci' : 'url',
     });
   }
   return found;
@@ -378,14 +382,15 @@ function authorizationValue(value, isMadeUp) {
 
   const scheme = parts[0].toLowerCase();
   if (parts.length === 1 && (scheme === 'basic' || scheme === 'bearer')) return null;
-  if (isCiShape('scheme', scheme)) return { ci: true };
+  if (isCiShape('scheme', scheme)) return { ci: !vendorTokenValue(material) };
 
   const basic = decodedBasicCredential(credential);
   if (basic !== null) {
     const separator = basic.indexOf(':');
     const password = separator === -1 ? basic : basic.slice(separator + 1);
     if (password.length === 0 || isPlaceholderSecret(password) || madeUpTokenValue(password, isMadeUp)) return null;
-    return { ci: isCiShape('basicUser', basic.slice(0, separator)) };
+    const checkoutUser = isCiShape('basicUser', basic.slice(0, separator));
+    return { ci: checkoutUser && (!vendorTokenValue(password) || password.startsWith('ghs_')) };
   }
   return { ci: false };
 }

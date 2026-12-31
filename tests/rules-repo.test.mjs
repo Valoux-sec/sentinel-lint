@@ -102,6 +102,30 @@ test('repo/hardcoded-token makes CI credential shapes informational with one mes
   assert.equal(new Set(messages).size, 1);
 });
 
+test('repo/hardcoded-token keeps vendor tokens critical inside CI shapes except the actions token', async (t) => {
+  const body = `u8jzPde0IgxLd6Gncf${'BAepfJBd0Kh8oOOL8d'}`;
+  const personal = `ghp_${body}`;
+  const actions = `ghs_${body}`;
+  const personalBasic = Buffer.from(`x-access-token:${personal}`, 'utf8').toString('base64');
+  const actionsBasic = Buffer.from(`x-access-token:${actions}`, 'utf8').toString('base64');
+  const cases = [
+    ['gitlab vendor', `[remote "origin"]\n\turl = https://gitlab-ci-token:${personal}@example.com/owner/repo.git\n`, 'critical'],
+    ['bearer vendor', `[http]\n\textraheader = AUTHORIZATION: bearer ${personal}\n`, 'critical'],
+    ['checkout vendor', `[http]\n\textraheader = AUTHORIZATION: basic ${personalBasic}\n`, 'critical'],
+    ['checkout actions', `[http]\n\textraheader = AUTHORIZATION: basic ${actionsBasic}\n`, 'info'],
+  ];
+  for (const [name, config, severity] of cases) {
+    const result = await scanTree(t, { '.git/config': config });
+    const findings = byRule(result, 'repo/hardcoded-token');
+    assert.equal(findings.length, 1, name);
+    assert.equal(findings[0].severity, severity, name);
+    assert.ok(!JSON.stringify(result.findings).includes(personal), name);
+    assert.ok(!JSON.stringify(result.findings).includes(actions), name);
+    assert.ok(!JSON.stringify(result.findings).includes(personalBasic), name);
+    assert.ok(!JSON.stringify(result.findings).includes(actionsBasic), name);
+  }
+});
+
 test('repo/hardcoded-token leaves safe git config shapes quiet', async (t) => {
   const madeUp = `ghp_${'1234567890abcdefghijklmnopqrstuvwxyz'}`;
   const result = await scanTree(t, {
