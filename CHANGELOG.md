@@ -4,6 +4,13 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+### Fixed
+
+- Natural GitLab CI and Terraform files are read with the other security files before ordinary files, and one over `maxFileSize` makes the scan incomplete instead of being skipped silently. A scan that used to be complete only because such a file was skipped can now exit 4.
+- `mcp/broad-filesystem-root` reports a whole UNC share, including `\\server\share`, `\\?\UNC\server\share` and the `//server/share` spelling, but not a folder inside the share.
+- `mcp/shell-command-wrapper` covers the documented `.exe` and `.cmd` suffixes for `sh`, `bash`, `zsh`, `cmd`, `powershell` and `pwsh`.
+- The README, command help and documentation now match the implemented cross-file evidence, plugin network boundary, incomplete-scan exit codes, report caps, file lists, SARIF rule list and step summary.
+
 ## [0.22.1] - 2027-01-01
 
 ### Fixed

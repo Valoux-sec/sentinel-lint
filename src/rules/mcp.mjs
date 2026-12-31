@@ -399,13 +399,43 @@ const broadFilesystemRoot = defineRule({
   },
 });
 
-const BROAD_ROOT = /^(?:\/|\/\*{1,2}|~[\\/]?\*{0,2}|[A-Za-z]:[\\/]?\*?|[\\/]{2,})$/;
+const isPathSlash = (char) => char === '/' || char === '\\';
+
+/** True for a server and share name alone, with at most trailing slashes behind them. */
+function isUncShareRoot(text) {
+  if (!isPathSlash(text[0]) || !isPathSlash(text[1])) return false;
+  let rest = text.slice(2);
+  if (
+    text[0] === '\\'
+    && text[1] === '\\'
+    && text[2] === '?'
+    && text[3] === '\\'
+    && text.slice(4, 7).toLowerCase() === 'unc'
+    && text[7] === '\\'
+  ) {
+    rest = text.slice(8);
+  }
+  let end = rest.length;
+  while (end > 0 && isPathSlash(rest[end - 1])) end -= 1;
+  const root = rest.slice(0, end);
+  if (root.length === 0) return false;
+  const parts = root.split(/[\\/]/);
+  return parts.length === 2 && parts.every((part) => part.length > 0);
+}
+
+function isBroadRootText(text) {
+  if (text === '/' || text === '/*' || text === '/**') return true;
+  if (/^~[\\/]?\*{0,2}$/.test(text)) return true;
+  if (/^[A-Za-z]:[\\/]?\*?$/.test(text)) return true;
+  if (/^[\\/]+$/.test(text)) return text.length >= 2;
+  return isUncShareRoot(text);
+}
 
 export function isBroadRootArgument(value) {
   const trimmed = value.trim();
-  if (BROAD_ROOT.test(trimmed)) return true;
+  if (isBroadRootText(trimmed)) return true;
   const equals = trimmed.indexOf('=');
-  if (equals > 0) return BROAD_ROOT.test(trimmed.slice(equals + 1).trim());
+  if (equals > 0) return isBroadRootText(trimmed.slice(equals + 1).trim());
   return false;
 }
 
@@ -517,18 +547,13 @@ const crossServerToxicFlow = defineRule({
   },
 });
 
-const SHELL_WRAPPERS = new Set([
-  'sh',
-  'bash',
-  'zsh',
-  'cmd',
-  'cmd.exe',
-  'cmd.cmd',
-  'powershell',
-  'powershell.exe',
-  'pwsh',
-  'pwsh.exe',
-]);
+const SHELL_WRAPPERS = new Set(['sh', 'bash', 'zsh', 'cmd', 'powershell', 'pwsh']);
+
+function isShellWrapperName(base) {
+  let normalized = base;
+  if (normalized.endsWith('.exe') || normalized.endsWith('.cmd')) normalized = normalized.slice(0, -4);
+  return SHELL_WRAPPERS.has(normalized);
+}
 
 const shellCommandWrapper = defineRule({
   id: 'mcp/shell-command-wrapper',
@@ -551,7 +576,7 @@ const shellCommandWrapper = defineRule({
       const command = commandEntry === null ? null : stringValue(commandEntry.value);
       if (command === null) continue;
       const base = path.basename(command.replace(/\\/g, '/')).toLowerCase();
-      if (!SHELL_WRAPPERS.has(base)) continue;
+      if (!isShellWrapperName(base)) continue;
 
       findings.push({
         line: commandEntry.value.line,

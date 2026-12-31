@@ -2052,7 +2052,7 @@ spec:
 
 - Severity: warning
 - CWE: CWE-1357
-- Files: `.circleci/config.yml`, `.circleci/config.yaml`
+- Files: `**/.circleci/config.yml`, `**/.circleci/config.yaml`
 
 Reports an entry in the top-level `orbs:` mapping that is `volatile`, pins only a
 major version such as `@1`, or has no version. A new orb release can then change
@@ -2077,7 +2077,7 @@ be written in any YAML form, also through an alias or a `<<` merge key.
 
 - Severity: warning
 - CWE: CWE-1357
-- Files: `.gitlab-ci.yml`, `.gitlab/ci/*.yml`
+- Files: `.gitlab-ci.yml`, `**/.gitlab-ci.yml`, `**/.gitlab/ci/*.yml`
 
 Reports an `image:` entry in a GitLab CI configuration whose reference has no
 tag or uses the `latest` tag. A new image build can then change what the

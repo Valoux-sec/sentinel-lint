@@ -187,8 +187,8 @@ that has a finding with the higher severity also knows it with the lower one.
 
 By default the threshold is `warning`. `--fail-on critical` makes the command
 advisory for errors but blocking for critical findings, and with
-`--fail-on off` neither findings nor an incomplete scan fail the command. Usage
-and internal errors still do.
+`--fail-on off` or `none` neither findings nor an incomplete scan fail the
+command. Usage and internal errors still do.
 
 ## Incomplete scans
 
@@ -198,16 +198,17 @@ A scan is incomplete when a finding could be missing:
   folders in total, or folders deeper than 32 levels
 - more text or more findings than fit into the memory, see below
 - a file or folder that cannot be read
-- a workflow, action, Dockerfile, Compose file, Kubernetes manifest, CircleCI config, agent
-  instruction file, MCP manifest, `package.json` or `.npmrc` that is larger than `maxFileSize`
+- a workflow, action, Dockerfile, Compose file, Kubernetes manifest, CircleCI or GitLab CI
+  config, Terraform file, agent instruction file, MCP manifest, `package.json` or `.npmrc` that is larger than `maxFileSize`
 - one of those names as a symbolic link to a file that the scan did not read
 - a rule or plugin that failed, or a file that is too large or too deeply nested for a rule
 - a file with more findings of one rule than the rule lists. That is 50 for tokens and hidden characters and 100 for some other rules
 - a workflow script with text from outside in which a quote or a command substitution never closes, or with a here-document ending that shells read in different ways
 - a file that goes over a work limit, for example one that repeats a large block through YAML aliases or holds many quotes or lists that never close. For workflows there is also a limit on what all files of a scan together repeat through aliases. The container secret rule has its own limit for long paths, copies between stages and more than 1000 writes of secret data or file removals in one `RUN`
 
-The reports name every reason, `summary.complete` is `false` in JSON and
-`executionSuccessful` is `false` in SARIF. To get a complete scan, raise the
+The result retains up to 100 incomplete reasons. The CLI notice, agent report
+and Action summary show the first 10 and count the rest. `summary.complete` is
+`false` in JSON and `executionSuccessful` is `false` in SARIF. To get a complete scan, raise the
 limit or put paths that you do not want to check into `exclude`. Files that
 are excluded, binary files and other large files do not make a scan incomplete.
 
@@ -395,7 +396,7 @@ Plugins are never loaded.
 
 ### What is sent
 
-`pin` is the only command that uses the network. For each action it sends the
+`pin` is the only built-in command that uses the network. For each action it sends the
 owner, the repository and the ref to `https://api.github.com`, once per repository
 and ref. A branch takes a second request. So does an annotated tag, which is asked for
 by the id that the first answer gave. Nothing else from your files is sent, but names of
@@ -465,10 +466,10 @@ sentinel-lint scan . --write-baseline sentinel-baseline.json
 sentinel-lint scan . --baseline sentinel-baseline.json
 ```
 
-`--write-baseline` records every current finding, whatever its severity, and
-exits 0. After an [incomplete scan](#incomplete-scans) it says that findings can be
-missing from the file and exits 4, unless `--fail-on` is `off`. It cannot be
-combined with `--baseline`. To clean up or extend a
+`--write-baseline` records every current finding, whatever its severity. After a
+complete scan it exits 0. After an [incomplete scan](#incomplete-scans) it says
+that findings can be missing from the file and exits 4, unless `--fail-on` is
+`off` or `none`. It cannot be combined with `--baseline`. To clean up or extend a
 baseline, write it again. Use the same scan path to write and to read it,
 because file paths in the baseline are relative to the scan root.
 
@@ -487,8 +488,9 @@ as known, up to the recorded number. When `--max-findings` caps the terminal
 report, new findings take the places first. A baseline file that is missing,
 invalid or larger than 50 MB stops the scan with exit code 2.
 
-A baseline never makes an incomplete scan pass. When every finding is known but
-a file could not be checked, the exit code is 4. Entries that were not found in
+A baseline never hides an incomplete scan. A finding at the threshold exits 1.
+Otherwise, when every finding is known but a file could not be checked, the exit
+code is 4 unless `--fail-on` is `off` or `none`. Entries that were not found in
 such a scan can belong to the part that was not checked, so do not remove them.
 
 `--write-baseline` and `--output` refuse a path inside the scanned folder that is

@@ -33,10 +33,11 @@ jobs:
 The step fails when a finding reaches the selected threshold. The default
 `high` threshold means `error` and `critical` findings fail the step.
 
-The step also fails, with exit code 4, when part of the repository could not be
-checked. The log and the step summary name every part. See
-[incomplete scans](configuration.md#incomplete-scans). `fail-on: none` never
-fails after a scan, so read the `scan-complete` output in that case.
+A finding at the threshold exits 1. Otherwise, when part of the repository
+could not be checked, the step exits 4 unless `fail-on` is `none`; then it exits
+0. The result retains up to 100 incomplete reasons, and the log and step summary
+show the first 10 and count the rest. Read the `scan-complete` output regardless.
+See [incomplete scans](configuration.md#incomplete-scans).
 
 ## GitHub Code Scanning
 
@@ -138,8 +139,9 @@ npx sentinel-lint scan . --write-baseline sentinel-baseline.json
 
 The `baseline` input needs `v0.5.1` or later. A
 missing or invalid file fails the step with exit code 2. The step summary shows
-how many findings are known and new, and lists stale entries. A baseline never
-makes an [incomplete scan](configuration.md#incomplete-scans) pass: the step still fails with exit code 4.
+how many findings are known and new, and lists stale entries. With a baseline,
+a new finding at the threshold exits 1. Otherwise an
+[incomplete scan](configuration.md#incomplete-scans) exits 4 unless `fail-on` is `none`.
 
 A baseline inside the scanned folder can be edited by the pull request that is
 being checked. Require review for changes to it, for example with a
@@ -188,19 +190,22 @@ the checked out workspace, exactly as you would treat a package install script.
 
 ## Step summary
 
-Every completed scan appends a compact markdown table to
-`GITHUB_STEP_SUMMARY`. Finding text is escaped before it is written so file
-names and plugin messages cannot inject HTML, links or Markdown or break the
-table. Text from the repository cannot start a workflow command in the log.
+Every completed scan appends a summary to `GITHUB_STEP_SUMMARY`. A scan with
+findings gets a compact markdown table; a scan with none says so instead.
+Finding text is escaped before it is written so file names and plugin messages
+cannot inject HTML, links or Markdown or break the table. Text from the
+repository cannot start a workflow command in the log.
 
 The table has room for 20 findings. When there are more, the most severe ones
-come first, new ones before those that the baseline knows. Below it stand one
-line per rule and the actions that are not pinned, each once with the number of
-places that use it.
+come first, new ones before those that the baseline knows, and the rest are
+counted. Only in that case, when at least one finding is new, extra tables count
+the new findings by rule and by unpinned action. The action table shows at most
+ten third-party actions, aggregates the rest in one row, and aggregates all
+actions of the repository owner in another row.
 
 ## SARIF details
 
-The log is SARIF 2.1.0 and lists every rule under `tool.driver.rules`.
+The log is SARIF 2.1.0 and lists every enabled rule under `tool.driver.rules`.
 
 | sentinel-lint severity | SARIF level |
 | ---------------------- | ----------- |

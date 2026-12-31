@@ -157,6 +157,32 @@ test('a CircleCI config is read first and has to be read', async (t) => {
   assert.ok(result.incomplete.some((entry) => entry.code === 'security-file-too-large'));
 });
 
+test('natural GitLab CI and Terraform files are read before ordinary files', async (t) => {
+  const gitlab = 'test:\n  image: node:latest\n  script: echo hi\n';
+  const terraform = 'resource "aws_security_group" "ssh" {\n  ingress {\n    from_port   = 22\n    to_port     = 22\n    protocol    = "tcp"\n    cidr_blocks = ["0.0.0.0/0"]\n  }\n}\n';
+  const result = await scanTree(
+    t,
+    { 'a.txt': 'a\n', 'b.txt': 'b\n', 'z/.gitlab-ci.yml': gitlab, 'z/main.tf': terraform },
+    { config: { maxFiles: 2 } },
+  );
+  assert.deepEqual(result.files.map((file) => file.path), ['z/.gitlab-ci.yml', 'z/main.tf']);
+  assert.ok(result.findings.some((finding) => finding.ruleId === 'gitlab/mutable-image-tag'));
+  assert.ok(result.findings.some((finding) => finding.ruleId === 'terraform/open-security-group-ingress'));
+  assert.equal(result.complete, false);
+});
+
+test('a natural GitLab CI or Terraform file over the size limit is incomplete', async (t) => {
+  const big = '#'.repeat(3000);
+  for (const file of ['.gitlab-ci.yml', 'sub/.gitlab-ci.yml', 'sub/.gitlab/ci/pipeline.yml', 'main.tf', 'sub/main.tf']) {
+    const result = await scanTree(t, { [file]: big }, { config: { maxFileSize: 2000 } });
+    assert.equal(result.incomplete[0]?.code, 'security-file-too-large', file);
+  }
+  for (const file of ['sub/.gitlab/ci/pipeline.yaml', 'sub/.gitlab/ci/nested/pipeline.yml', '.GITLAB-CI.YML', 'main.TF', 'main.tf.json']) {
+    const result = await scanTree(t, { [file]: big }, { config: { maxFileSize: 2000 } });
+    assert.equal(result.complete, true, file);
+  }
+});
+
 test('an unreadable file or directory is incomplete', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
   const root = await makeTree(t, { 'Dockerfile': 'FROM a\n', 'sub/a.txt': 'a\n' });
   await chmod(path.join(root, 'Dockerfile'), 0o000);
