@@ -495,6 +495,40 @@ export const pipHttpIndexUrlRule = defineRule({
   },
 });
 
+export const pipHttpRequirementRule = defineRule({
+  id: 'supply-chain/pip-http-requirement',
+  title: 'pip requirement uses direct plaintext HTTP URL',
+  category: 'supply-chain',
+  severity: 'warning',
+  cwe: 'CWE-319',
+  owasp: [OWASP_INTEGRITY],
+  docsUrl: `${DOCS}supply-chainpip-http-requirement`,
+  rationale: 'Plaintext HTTP leaves the package download open to on-path tampering.',
+  fix: 'Use the HTTPS address of the package.',
+  appliesTo: ['**/requirements*.txt', '**/constraints*.txt'],
+  check(ctx) {
+    const { lines, starts } = splitAnyLines(ctx.text);
+    const tokens = requirementTokens(lines);
+    const findings = [];
+    let options = false;
+    for (const { value, line, column } of tokens) {
+      if (value === '\n') options = false;
+      // An option ends the requirement. The other pip rules read the options.
+      else if (value.startsWith('-')) options = true;
+      if (options) continue;
+      const url = /^(?:[^@:/]*@)?(http:\/\/.*)$/i.exec(value)?.[1];
+      if (url === undefined || !isRemoteHttpIndex(url)) continue;
+      if (findings.length >= MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      const offset = value.length - url.length;
+      findings.push({ ...positionAt(ctx.text, starts[line - 1] + column - 1 + offset), message: 'pip requirement uses direct plaintext HTTP URL. Use the HTTPS address of the package.' });
+    }
+    return findings;
+  },
+});
+
 export const pipTrustedHostRule = defineRule({
   id: 'supply-chain/pip-trusted-host',
   title: 'pip configuration disables package host certificate verification',
@@ -535,5 +569,6 @@ export const supplyChainRules = Object.freeze([
   npmrcStrictSslOffRule,
   pipExtraIndexUrlRule,
   pipHttpIndexUrlRule,
+  pipHttpRequirementRule,
   pipTrustedHostRule,
 ]);
