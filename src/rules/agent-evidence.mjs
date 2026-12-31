@@ -20,7 +20,7 @@ const EXFILTRATION = {
  */
 export function collectAgentRiskEvidence(file) {
   const entries = [];
-  for (const entry of logicalInstructionLines(file.text)) {
+  for (const entry of logicalInstructionLines(file.text, { includeBlank: false })) {
     const override = overrideInstruction(entry.text);
     const index = override?.index ?? exfiltrationInstructionIndex(entry.text);
     if (index === -1) continue;

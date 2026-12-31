@@ -22,8 +22,14 @@ const OWASP_INTEGRITY = 'A08:2021-Software and Data Integrity Failures';
 
 const SHELL_PIPE_PATTERN = /(?<!\|)\|(?!\|)/;
 const FETCH_TOOL_PATTERN = /\b(?:curl|wget)\b/i;
-const NODE_EVAL_PATTERN = /\bnode\s+(?:-[A-Za-z0-9-]+\s+)*(?:-e|--eval|-p|--print|-pe)\b/i;
+const NODE_OPTIONS_PATTERN = /\bnode(?:\s+-[A-Za-z0-9-]+(?=\s))*\s+-[A-Za-z0-9-]+_?/gi;
+const NODE_EVAL_PATTERN = /\s(?:-e|--eval|-p|--print|-pe)\b/i;
 const EXTERNAL_SCRIPT_PATTERN = /(?:^|[\s;&"'`])(?:\.\.\/|\/(?:tmp|var|opt|etc|usr|home|root)\/|~\/|https?:\/\/)/i;
+
+/** Take each run of options once: many `node -` in a row would otherwise be read again from every start. */
+export function hasNodeEval(command) {
+  return (command.match(NODE_OPTIONS_PATTERN) ?? []).some((options) => NODE_EVAL_PATTERN.test(options));
+}
 
 function classifyLifecycleRisk(command) {
   if (FETCH_TOOL_PATTERN.test(command) && SHELL_PIPE_PATTERN.test(command)) {
@@ -32,7 +38,7 @@ function classifyLifecycleRisk(command) {
   if (FETCH_TOOL_PATTERN.test(command)) {
     return 'invokes curl or wget during package installation';
   }
-  if (NODE_EVAL_PATTERN.test(command)) {
+  if (hasNodeEval(command)) {
     return 'runs inline JavaScript via node -e or node --eval';
   }
   if (SHELL_PIPE_PATTERN.test(command)) {
