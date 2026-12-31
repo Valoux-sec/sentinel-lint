@@ -111,6 +111,7 @@ or drive the read only MCP server in a repository you do not trust; see
 
 | Rule | Severity | Catches |
 | ---- | -------- | ------- |
+| [`actions/dependabot-external-code`](docs/rules.md#actionsdependabot-external-code) | warning | Dependabot allows dependency code to access configured registries |
 | [`actions/script-injection`](docs/rules.md#actionsscript-injection) | critical | Untrusted context interpolated into a `run:` script |
 | [`actions/github-script-injection`](docs/rules.md#actionsgithub-script-injection) | critical | Untrusted context interpolated into an `actions/github-script` script |
 | [`actions/expression-dataflow`](docs/rules.md#actionsexpression-dataflow) | error | Step env derived from untrusted context expanded unsafely in shell |

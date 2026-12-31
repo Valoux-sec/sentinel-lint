@@ -847,6 +847,47 @@ An expression that can only be fixed text, true or false, such as
 `${{ inputs.beta && 'beta' || 'latest' }}`, is not reported. A matrix key can
 carry untrusted text from an axis or an `include` entry in the same job.
 
+## actions/dependabot-external-code
+
+Reports `insecure-external-code-execution: allow` when the same Dependabot
+update names at least one registry or sets `registries: "*"`. Code from an
+updated dependency can access those registries. Remove the setting or use
+`deny` to keep external code execution disabled for that update.
+
+File `.github/dependabot.yml` with a finding:
+
+```yaml
+version: 2
+registries:
+  private-gems:
+    type: rubygems-server
+    url: https://gems.example.com
+updates:
+  - package-ecosystem: bundler
+    directory: "/"
+    registries: [private-gems]
+    insecure-external-code-execution: allow
+    schedule:
+      interval: weekly
+```
+
+File `.github/dependabot.yml` with the safer setting:
+
+```yaml
+version: 2
+registries:
+  private-gems:
+    type: rubygems-server
+    url: https://gems.example.com
+updates:
+  - package-ecosystem: bundler
+    directory: "/"
+    registries: [private-gems]
+    insecure-external-code-execution: deny
+    schedule:
+      interval: weekly
+```
+
 ## actions/self-hosted-runner-on-pr
 
 - Severity: warning
