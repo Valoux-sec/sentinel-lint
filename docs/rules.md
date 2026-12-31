@@ -2460,8 +2460,8 @@ In `.git/config`, an address with a nonempty password part, as in
 `https://user:password@host/owner/repo.git`, and an active `http` `extraheader`
 with an `Authorization:` value count as credentials even when they match no
 vendor shape. SSH style `git@host:` addresses, a user name without a password,
-an empty password, `${...}` and other placeholders, comment lines and
-credential helper settings stay quiet. The value is never copied into a
+an empty password, `${...}` and other placeholders, and credential helper
+settings stay quiet. The value is never copied into a
 message, JSON, SARIF, a fix diff, a diagnostic or a baseline.
 
 An `Authorization: basic` value that decodes as an `x-access-token:` credential

@@ -80,6 +80,7 @@ test('repo/hardcoded-token makes the actions checkout header informational', asy
 });
 
 test('repo/hardcoded-token leaves safe git config shapes quiet', async (t) => {
+  const madeUp = `ghp_${'1234567890abcdefghijklmnopqrstuvwxyz'}`;
   const result = await scanTree(t, {
     '.git/config': [
       '# url = https://user:commented-secret@example.com/repo.git',
@@ -90,8 +91,10 @@ test('repo/hardcoded-token leaves safe git config shapes quiet', async (t) => {
       '\turl = https://user:@example.com/owner/repo.git',
       '\turl = https://user:${GIT_TOKEN}@example.com/owner/repo.git',
       '\turl = https://user:your-token@example.com/owner/repo.git',
+      `\turl = https://user:${madeUp}@example.com/owner/repo.git`,
       '[credential]',
       '\thelper = store --file /tmp/credentials',
+      '\thelper = "!echo https://user:helper-secret@example.com"',
       '[http]',
       '\textraheader = AUTHORIZATION:',
       '\textraheader = AUTHORIZATION: basic ${GIT_TOKEN}',

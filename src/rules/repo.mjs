@@ -282,14 +282,13 @@ function withoutGitComment(line) {
   return line;
 }
 
-/** A small part of the git config format: the section name and optional quoted subsection. */
+/** A small part of the git config format: the section name, with any quoted subsection allowed. */
 function gitSection(active) {
-  const match = /^\s*\[\s*([A-Za-z0-9.-]+)(?:\s+"((?:\\.|[^"])*)")?\s*\]/.exec(active);
+  const match = /^\s*\[\s*([A-Za-z0-9.-]+)(?:\s+"(?:\\.|[^"])*")?\s*\]\s*$/.exec(active);
   if (match === null) return null;
-  const first = match[1];
+  const first = match[1].toLowerCase();
   const dot = first.indexOf('.');
-  if (dot === -1) return { name: first.toLowerCase(), subsection: match[2] ?? '' };
-  return { name: first.slice(0, dot).toLowerCase(), subsection: match[2] ?? first.slice(dot + 1) };
+  return dot === -1 ? first : first.slice(0, dot);
 }
 
 /** A small part of the git config format: one key assignment on one line. */
@@ -319,15 +318,20 @@ function percentDecoded(value) {
   }
 }
 
+function madeUpTokenValue(value, isMadeUp) {
+  return findTokenMatches(value).some((match) => match.value === value && isMadeUp(match));
+}
+
 /** Passwords in scheme://user:password@host addresses in one active config line. */
-function urlPasswordsIn(active, lineStart) {
+function urlPasswordsIn(active, lineStart, isMadeUp) {
   const found = [];
   for (const match of active.matchAll(URL_USERINFO_RE)) {
     const userinfo = match[1];
     const separator = userinfo.indexOf(':');
     if (separator === -1) continue;
     const password = userinfo.slice(separator + 1);
-    if (password.length === 0 || isPlaceholderSecret(percentDecoded(password))) continue;
+    const decoded = percentDecoded(password);
+    if (password.length === 0 || isPlaceholderSecret(decoded) || madeUpTokenValue(decoded, isMadeUp)) continue;
     const userinfoStart = match.index + match[0].indexOf(userinfo);
     found.push({
       index: lineStart + userinfoStart + separator + 1,
@@ -346,20 +350,27 @@ function decodedBasicCredential(credential) {
 }
 
 /** The value after "Authorization:", or null for an empty value or a placeholder. */
-function authorizationValue(value) {
+function authorizationValue(value, isMadeUp) {
   const match = /^authorization\s*:\s*/i.exec(value);
   if (match === null) return null;
   const credential = value.slice(match[0].length).trim();
   if (credential.length === 0) return null;
   const parts = credential.split(/\s+/);
   const material = parts.length > 1 ? parts.slice(1).join(' ') : credential;
-  if (isPlaceholderSecret(credential) || isPlaceholderSecret(material)) return null;
+  if (
+    isPlaceholderSecret(credential) ||
+    isPlaceholderSecret(material) ||
+    madeUpTokenValue(credential, isMadeUp) ||
+    madeUpTokenValue(material, isMadeUp)
+  ) {
+    return null;
+  }
 
   const basic = decodedBasicCredential(credential);
   if (basic !== null) {
     const separator = basic.indexOf(':');
     const password = separator === -1 ? basic : basic.slice(separator + 1);
-    if (password.length === 0 || isPlaceholderSecret(password)) return null;
+    if (password.length === 0 || isPlaceholderSecret(password) || madeUpTokenValue(password, isMadeUp)) return null;
   }
   return { checkout: basic !== null && basic.startsWith('x-access-token:') && basic.length > 'x-access-token:'.length };
 }
@@ -372,20 +383,23 @@ function authorizationValue(value) {
 function collectGitConfigCredentials(text) {
   const { lines, starts } = splitAnyLines(text);
   const entries = [];
-  let section = { name: '', subsection: '' };
+  const isMadeUp = madeUpTokenCheck(text);
+  let section = '';
   for (let index = 0; index < lines.length; index += 1) {
     const active = withoutGitComment(lines[index]);
     if (active.trim() === '') continue;
-    entries.push(...urlPasswordsIn(active, starts[index]));
 
     const nextSection = gitSection(active);
     if (nextSection !== null) {
+      entries.push(...urlPasswordsIn(active, starts[index], isMadeUp));
       section = nextSection;
       continue;
     }
     const assignment = gitAssignment(active);
-    if (assignment === null || assignment.value === null || section.name !== 'http' || assignment.key !== 'extraheader') continue;
-    const authorization = authorizationValue(plainGitValue(assignment.value));
+    const credentialHelper = section === 'credential' && assignment?.key === 'helper';
+    if (!credentialHelper) entries.push(...urlPasswordsIn(active, starts[index], isMadeUp));
+    if (assignment === null || assignment.value === null || section !== 'http' || assignment.key !== 'extraheader') continue;
+    const authorization = authorizationValue(plainGitValue(assignment.value), isMadeUp);
     if (authorization === null) continue;
     entries.push({
       index: starts[index] + assignment.valueStart,

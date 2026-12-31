@@ -151,8 +151,11 @@ slower once their parsed form takes more than 15 percent of that memory, because
 then reads them again. In one test this began at about 10 MB of short manifests with 2 GB.
 Nothing is left out. More memory for Node.js makes such a scan fast again.
 
-Folders such as `node_modules`, `dist` and `vendor` are skipped. In a folder named
-`build` only Dockerfiles are read, at any depth, because such a folder can hold
+Folders such as `node_modules`, `dist` and `vendor` are skipped. `.git` is
+skipped too, except that `config` is read when it is a regular file directly
+below the scan root. Links, `gitdir:` files, nested repository metadata and
+included git config files are not followed. In a folder named `build`
+only Dockerfiles are read, at any depth, because such a folder can hold
 source or output. Folders in it that are too deep, cannot be read or are over the
 limit for files and folders are left out and do not make a scan incomplete. Only one
 that cannot be read because too many files are open does. Put `build/**` into
