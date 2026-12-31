@@ -280,7 +280,7 @@ test('a link out of the scan root is never read and leaves the scan incomplete',
   assert.ok(result.diagnostics.some((entry) => entry.code === 'dangling-link'));
 });
 
-test('a Terraform file or link whose name is not UTF-8 is not a clean pass', async (t) => {
+test('a Terraform file or link whose name is not UTF-8 is not a clean pass', { skip: process.platform !== 'linux' }, async (t) => {
   const terraform = 'resource "aws_ebs_volume" "bad" { encrypted = false }\n';
   const root = await makeTree(t, {
     'plain.txt': terraform,
