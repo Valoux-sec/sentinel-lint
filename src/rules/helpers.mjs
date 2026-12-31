@@ -8,6 +8,7 @@
 import { getMembers, parseJsonDocument } from '../json-pos.mjs';
 import { noteLimit } from '../limits.mjs';
 import { MCP_NAMES } from '../surfaces.mjs';
+import { madeUpTokenCheck } from './made-up-tokens.mjs';
 
 const MCP_SNIFF_CACHE = new WeakMap();
 
@@ -192,7 +193,9 @@ export function isObviousNonSecret(value) {
   if (/^(?:true|false)$/i.test(trimmed)) return true;
   if (AWS_DOCUMENTED_EXAMPLES.has(trimmed)) return true;
   if (REPEATED_SAMPLE_RE.test(trimmed)) return true;
-  if (findTokenMatches(trimmed).length > 0 || looksRandomEncoded(trimmed)) return false;
+  const tokens = findTokenMatches(trimmed);
+  if (tokens.length === 1 && tokens[0].value === trimmed && madeUpTokenCheck(trimmed)(tokens[0])) return true;
+  if (tokens.length > 0 || looksRandomEncoded(trimmed)) return false;
   return isSelfDescribingPlaceholder(trimmed) || LOCAL_ADDRESS_RE.test(trimmed);
 }
 
