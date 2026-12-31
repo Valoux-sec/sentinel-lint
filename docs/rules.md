@@ -570,8 +570,8 @@ maintainer account takeover followed by a retag.
 ```
 
 `sentinel-lint pin` looks up the commits and shows the change as a diff, and
-`sentinel-lint pin --write` makes it. It asks `api.github.com`, while a scan never uses
-the network. See [pinning actions](configuration.md#pinning-actions).
+`sentinel-lint pin --write` makes it. It asks `api.github.com`, while a scan without plugins
+never uses the network. See [pinning actions](configuration.md#pinning-actions).
 
 First-party `actions/*` and `github/*` references, workspace-local `./path`
 actions, self-repository `$/path` actions and `docker://` references are exempt.

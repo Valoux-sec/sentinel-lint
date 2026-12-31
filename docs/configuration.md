@@ -450,7 +450,7 @@ At the rate limit `pin` stops asking, keeps what it has found, says when to run 
 exits with 4. After `--write` the next run only asks for the rest. One request without an answer,
 or an answer over 20 MB, only leaves its own action. A second request without an answer in
 a row stops the run. To check pins in CI,
-`sentinel-lint scan` does it without the network.
+`sentinel-lint scan` does it without the network when no plugins are loaded.
 
 `--format json` lists `pinned` with `file`, `line`, `column`, `uses`, `kind`, `commit` and
 `version`, and `left` with a `code` and a `reason`. The codes are `branch`, `not-found`,
