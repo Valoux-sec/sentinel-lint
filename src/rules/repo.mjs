@@ -487,8 +487,8 @@ const hardcodedToken = defineRule({
       findings.push({
         line,
         column,
-        message: credential.kind === 'url' ? GIT_URL_MESSAGE : credential.kind === 'checkout' ? GIT_CHECKOUT_MESSAGE : GIT_HEADER_MESSAGE,
-        ...(credential.kind === 'checkout' ? { lesser: true } : {}),
+        message: credential.kind === 'url' ? GIT_URL_MESSAGE : credential.kind === 'ci' ? GIT_CI_MESSAGE : GIT_HEADER_MESSAGE,
+        ...(credential.kind === 'ci' ? { lesser: true } : {}),
       });
     }
 
