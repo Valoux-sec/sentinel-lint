@@ -5,7 +5,7 @@ import path from 'node:path';
 import timers from 'node:timers/promises';
 import { findUnscannedStarts } from '../src/unscanned-starts.mjs';
 import { walkRepository } from '../src/walk.mjs';
-import { cpuNow, makeTree } from './helpers.mjs';
+import { cpuNow, makeTempDir, makeTree, writeTree } from './helpers.mjs';
 
 test('files are returned in sorted order with relative paths', async (t) => {
   const root = await makeTree(t, {
@@ -32,17 +32,70 @@ test('file records carry name, extension, size and text', async (t) => {
   assert.equal(file.absolutePath, path.join(walked.root, 'src', 'app.mjs'));
 });
 
-test('node_modules and other build directories are skipped', async (t) => {
+test('node_modules and other build directories are skipped, except the root git config', async (t) => {
   const root = await makeTree(t, {
     'keep.txt': 'keep\n',
     'node_modules/pkg/index.js': 'module.exports = 1;\n',
     '.git/config': '[core]\n',
+    '.git/objects/pack/packfile': 'pack\n',
+    'nested/.git/config': '[core]\n',
     'dist/bundle.js': 'var a = 1;\n',
   });
   const walked = await walkRepository(root);
   assert.deepEqual(
     walked.files.map((file) => file.path),
-    ['keep.txt'],
+    ['.git/config', 'keep.txt'],
+  );
+});
+
+test('include and exclude globs govern the root git config like another file', async (t) => {
+  const root = await makeTree(t, {
+    'keep.txt': 'keep\n',
+    '.git/config': '[core]\n',
+  });
+  const read = async (options) => (await walkRepository(root, options)).files.map((file) => file.path);
+  assert.deepEqual(await read({ include: ['**/*.txt'] }), ['keep.txt']);
+  assert.deepEqual(await read({ include: ['.git/config'] }), ['.git/config']);
+  assert.deepEqual(await read({ exclude: ['.git/**'] }), ['keep.txt']);
+  assert.deepEqual(await read({ exclude: ['.git'] }), ['keep.txt']);
+  const excluded = await walkRepository(root, { exclude: ['.git/**'] });
+  assert.equal(excluded.unscanned.some((place) => place.relative === '.git/config'), false);
+});
+
+test('a root gitdir file is not followed', async (t) => {
+  const base = await makeTempDir(t);
+  await writeTree(base, {
+    'repo/.git': 'gitdir: ../outside\n',
+    'repo/keep.txt': 'keep\n',
+    'outside/config': '[core]\n',
+  });
+  const walked = await walkRepository(path.join(base, 'repo'));
+  assert.deepEqual(
+    walked.files.map((file) => file.path),
+    ['.git', 'keep.txt'],
+  );
+});
+
+test('the root git config is not read through a link', async (t) => {
+  const root = await makeTree(t, {
+    'target.txt': '[core]\n',
+  });
+  try {
+    await symlink('target.txt', path.join(root, '.git-link'));
+    const dotgit = path.join(root, '.git');
+    await fs.mkdir(dotgit);
+    await symlink('../target.txt', path.join(dotgit, 'config'));
+  } catch (error) {
+    if (process.platform === 'win32' && (error.code === 'EPERM' || error.code === 'EACCES')) {
+      t.diagnostic('Windows symlink creation is not permitted in this test environment');
+      return;
+    }
+    throw error;
+  }
+  const walked = await walkRepository(root);
+  assert.deepEqual(
+    walked.files.map((file) => file.path),
+    ['target.txt'],
   );
 });
 

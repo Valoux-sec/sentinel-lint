@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { byRule, cpuNow, scanTree } from './helpers.mjs';
+import path from 'node:path';
+import { scan } from '../src/engine.mjs';
+import { byRule, cpuNow, makeTree, scanTree } from './helpers.mjs';
 
 const TOKEN = `ghp_u8jzPde0IgxLd6GncfBAepfJBd0Kh8oOOL8d`;
 
@@ -21,6 +23,191 @@ test('repo/hardcoded-token flags a token in a JSON file', async (t) => {
 test('repo/hardcoded-token ignores documentation placeholder lines', async (t) => {
   const result = await scanTree(t, { 'docs/setup.md': `Use a token like ${TOKEN} when testing, for example.\n` });
   assert.equal(byRule(result, 'repo/hardcoded-token').length, 0);
+});
+
+test('repo/hardcoded-token flags GitLab token shapes once without printing them', async (t) => {
+  const run = (length) => 'aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF'.repeat(2).slice(0, length);
+  const suffix = ['0r03g', 'xo7s'].join('');
+  const classic = `glpat-${run(20)}`;
+  const routable = `glpat-${run(27)}.01.${suffix}`;
+  const deploy = `gldt-${run(20)}`;
+  const result = await scanTree(t, {
+    'src/config.js': `export const personal = "${classic}";\nexport const routable = "${routable}";\nexport const deploy = "${deploy}";\n`,
+  });
+  const findings = byRule(result, 'repo/hardcoded-token');
+  assert.equal(findings.length, 3);
+  assert.deepEqual(findings.map(({ line }) => line), [1, 2, 3]);
+  assert.ok(findings.every(({ severity }) => severity === 'critical'));
+  for (const token of [classic, routable, deploy]) assert.ok(!JSON.stringify(result.findings).includes(token));
+});
+
+test('repo/hardcoded-token leaves obvious made-up GitLab tokens quiet', async (t) => {
+  const digits = '1234567890'.repeat(2);
+  const zeros = '0'.repeat(9);
+  const tokens = [
+    `glpat-${digits}`,
+    `acme-glpat-${digits}`,
+    `glpat-${'x'.repeat(20)}`,
+    `glpat-${'a'.repeat(27)}.00.${zeros}`,
+  ];
+  const result = await scanTree(t, { 'src/config.js': tokens.map((token) => `const key = "${token}";`).join('\n') + '\n' });
+  assert.deepEqual(byRule(result, 'repo/hardcoded-token'), []);
+});
+
+
+test('repo/hardcoded-token flags a password in a root git remote address once', async (t) => {
+  const password = `synthetic-password-${'123'}`;
+  const result = await scanTree(t, {
+    '.git/config': `[remote "origin"]\n\turl = https://user:${password}@example.com/owner/repo.git\n`,
+  });
+  const findings = byRule(result, 'repo/hardcoded-token');
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].file, '.git/config');
+  assert.equal(findings[0].line, 2);
+  assert.equal(findings[0].severity, 'critical');
+  assert.match(findings[0].message, /remote address/);
+  assert.match(findings[0].message, /local \.git\/config file, which is not part of the repository/);
+  assert.match(findings[0].message, /git remote set-url/);
+  assert.ok(!JSON.stringify(result.findings).includes(password));
+});
+
+test('repo/hardcoded-token keeps an unconfirmed x-token-auth remote password critical', async (t) => {
+  const password = `synthetic-password-${'123'}`;
+  const result = await scanTree(t, {
+    '.git/config': `[remote "origin"]
+	url = https://x-token-auth:${password}@bitbucket.org/workspace/repo.git
+`,
+  });
+  const findings = byRule(result, 'repo/hardcoded-token');
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].severity, 'critical');
+  assert.ok(!JSON.stringify(result.findings).includes(password));
+});
+
+test('repo/hardcoded-token does not repeat a vendor token inside a git remote password', async (t) => {
+  const result = await scanTree(t, {
+    '.git/config': `[remote "origin"]\n\turl = https://x-access-token:${TOKEN}@github.com/owner/repo.git\n`,
+  });
+  const findings = byRule(result, 'repo/hardcoded-token');
+  assert.equal(findings.length, 1);
+  assert.match(findings[0].message, /remote address/);
+  assert.ok(!JSON.stringify(result.findings).includes(TOKEN));
+});
+
+test('repo/hardcoded-token flags an authorization extraheader in the root git config', async (t) => {
+  const credential = `bearer-credential-${'123'}`;
+  const result = await scanTree(t, {
+    '.git/config': `[http "https://github.com/"]\n\textraheader = AUTHORIZATION: token ${credential}\n`,
+  });
+  const findings = byRule(result, 'repo/hardcoded-token');
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].line, 2);
+  assert.equal(findings[0].severity, 'critical');
+  assert.match(findings[0].message, /authorization header/);
+  assert.match(findings[0].message, /local \.git\/config file/);
+  assert.ok(!JSON.stringify(result.findings).includes(credential));
+});
+
+test('repo/hardcoded-token makes CI credential shapes informational with one message', async (t) => {
+  const password = `synthetic-password-${'123'}`;
+  const basic = Buffer.from(`x-access-token:${password}`, 'utf8').toString('base64');
+  const cases = {
+    gitlab: `[remote "origin"]\n\turl = https://gitlab-ci-token:${password}@example.com/owner/repo.git\n`,
+    azure: `[http]\n\textraheader = AUTHORIZATION: bearer ${password}\n`,
+    checkout: `[http]\n\textraheader = AUTHORIZATION: basic ${basic}\n`,
+  };
+  const messages = [];
+  for (const config of Object.values(cases)) {
+    const result = await scanTree(t, { '.git/config': config });
+    const findings = byRule(result, 'repo/hardcoded-token');
+    assert.equal(findings.length, 1);
+    assert.equal(findings[0].severity, 'info');
+    assert.match(findings[0].message, /shape written by a CI system/);
+    assert.match(findings[0].message, /not part of the repository/);
+    assert.ok(!JSON.stringify(result.findings).includes(password));
+    assert.ok(!JSON.stringify(result.findings).includes(basic));
+    messages.push(findings[0].message);
+  }
+  assert.equal(new Set(messages).size, 1);
+});
+
+test('repo/hardcoded-token keeps vendor tokens critical inside CI shapes except the actions token', async (t) => {
+  const body = `u8jzPde0IgxLd6Gncf${'BAepfJBd0Kh8oOOL8d'}`;
+  const personal = `ghp_${body}`;
+  const actions = `ghs_${body}`;
+  const personalBasic = Buffer.from(`x-access-token:${personal}`, 'utf8').toString('base64');
+  const actionsBasic = Buffer.from(`x-access-token:${actions}`, 'utf8').toString('base64');
+  const cases = [
+    ['gitlab vendor', `[remote "origin"]\n\turl = https://gitlab-ci-token:${personal}@example.com/owner/repo.git\n`, 'critical'],
+    ['bearer vendor', `[http]\n\textraheader = AUTHORIZATION: bearer ${personal}\n`, 'critical'],
+    ['bearer vendor with realm', `[http]\n\textraheader = AUTHORIZATION: bearer ${personal} realm=x\n`, 'critical'],
+    ['bearer vendor with suffix', `[http]\n\textraheader = AUTHORIZATION: bearer ${personal}-x\n`, 'critical'],
+    ['gitlab encoded vendor', `[remote "origin"]\n\turl = https://gitlab-ci-token:${personal}%2Dx@example.com/owner/repo.git\n`, 'critical'],
+    ['gitlab vendor with an encoded letter', `[remote "origin"]\n\turl = https://gitlab-ci-token:${personal}%41@example.com/owner/repo.git\n`, 'critical'],
+    ['checkout vendor', `[http]\n\textraheader = AUTHORIZATION: basic ${personalBasic}\n`, 'critical'],
+    ['checkout actions', `[http]\n\textraheader = AUTHORIZATION: basic ${actionsBasic}\n`, 'info'],
+  ];
+  for (const [name, config, severity] of cases) {
+    const result = await scanTree(t, { '.git/config': config });
+    const findings = byRule(result, 'repo/hardcoded-token');
+    assert.equal(findings.length, 1, name);
+    assert.equal(findings[0].severity, severity, name);
+    assert.ok(!JSON.stringify(result.findings).includes(personal), name);
+    assert.ok(!JSON.stringify(result.findings).includes(actions), name);
+    assert.ok(!JSON.stringify(result.findings).includes(personalBasic), name);
+    assert.ok(!JSON.stringify(result.findings).includes(actionsBasic), name);
+  }
+});
+
+test('repo/hardcoded-token leaves safe git config shapes quiet', async (t) => {
+  const madeUp = `ghp_${'1234567890abcdefghijklmnopqrstuvwxyz'}`;
+  const result = await scanTree(t, {
+    '.git/config': [
+      '# url = https://user:commented-secret@example.com/repo.git',
+      '[remote "origin"]',
+      '\turl = git@example.com:owner/repo.git',
+      '\tpushurl = ssh://git@example.com/owner/repo.git',
+      '\turl = https://user@example.com/owner/repo.git',
+      '\turl = https://user:@example.com/owner/repo.git',
+      '\turl = https://user:${GIT_TOKEN}@example.com/owner/repo.git',
+      '\turl = https://user:your-token@example.com/owner/repo.git',
+      `\turl = https://user:${madeUp}@example.com/owner/repo.git`,
+      '[credential]',
+      '\thelper = store --file /tmp/credentials',
+      '\thelper = "!echo https://user:helper-secret@example.com"',
+      '[http]',
+      '\textraheader = AUTHORIZATION:',
+      '\textraheader = AUTHORIZATION: basic',
+      '\textraheader = AUTHORIZATION: bearer',
+      '\textraheader = AUTHORIZATION: token',
+      '\textraheader = AUTHORIZATION: Digest',
+      '\textraheader = AUTHORIZATION: Basic realm="x"',
+      '\textraheader = AUTHORIZATION: basic ${GIT_TOKEN}',
+      '',
+    ].join('\n'),
+  });
+  assert.deepEqual(byRule(result, 'repo/hardcoded-token'), []);
+});
+
+test('repo/hardcoded-token does not read the git config of a nested repository', async (t) => {
+  const password = `synthetic-password-${'123'}`;
+  const result = await scanTree(t, {
+    'nested/.git/config': `[remote "origin"]\n\turl = https://user:${password}@example.com/owner/repo.git\n`,
+  });
+  assert.deepEqual(byRule(result, 'repo/hardcoded-token'), []);
+});
+
+
+test('repo/hardcoded-token reads a git config asked for as one file', async (t) => {
+  const password = `synthetic-password-${'123'}`;
+  const root = await makeTree(t, {
+    '.git/config': `[remote "origin"]\n\turl = https://user:${password}@example.com/owner/repo.git\n`,
+  });
+  const result = await scan({ root: path.join(root, '.git', 'config') });
+  const findings = byRule(result, 'repo/hardcoded-token');
+  assert.equal(findings.length, 1);
+  assert.match(findings[0].message, /remote address/);
+  assert.ok(!JSON.stringify(result.findings).includes(password));
 });
 
 test('repo/hardcoded-token flags Neon keys and generated database passwords', async (t) => {

@@ -8,12 +8,13 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 - Added the `fileTypes` configuration for unusually named files. A glob can mark a file as a `workflow`, `compose`, `dockerfile`, `kubernetes`, `terraform`, `python`, `shell` or `mcp` file. The mapping only adds the rules of that kind: natural matches still run, exclusions still win, an unmatched pattern is one non-fatal diagnostic in a folder scan, and mapped YAML templates report `yaml-syntax` instead of silence.
 - Added `actions/missing-timeout-minutes` (CWE-770), an informational rule that reports a workflow job with no `timeout-minutes` on the job or on every step. Reusable workflow call jobs are skipped, every explicit value counts as a choice, YAML aliases and merge keys are resolved, and there is no autofix because the right duration depends on the project. Most repositories get new findings from it. They fail a build only where the threshold is `info` (`failOn: "info"`, or `fail-on: low` in the Action); set the rule to `off` there, or give the jobs a limit.
-
 - Added `supply-chain/pip-http-requirement` (CWE-319), which reports a direct requirement in `requirements*.txt` or `constraints*.txt` that downloads a package over plain `http://`, such as `demo @ http://packages.example.com/demo.whl`.
 
 ### Changed
 
 - `--fix` also repairs two conservative workflow shapes: an `actions/github-script` expression that is the whole contents of one JavaScript string in a plain value position becomes a `process.env` read with the expression in step `env:`, and an unquoted use of a step env variable that is exactly a nonempty pull request branch reference is quoted. Copies, dangerous readers, unclear JavaScript, scripts that can change `process.env`, `IFS`, shell glob options, other shells and any value that can split or disappear are still left alone.
+- `repo/hardcoded-token` now also reads the root `.git/config`: URL passwords and authorization headers are reported without repeating the value; CI-written shapes are informational unless the value is a known vendor token.
+- `repo/hardcoded-token` knows GitLab's documented token prefixes in classic and routable forms, most of them also behind an instance prefix. The short-lived CI job token is left out, and obvious made-up examples stay quiet.
 
 ## [0.21.0] - 2026-12-30
 

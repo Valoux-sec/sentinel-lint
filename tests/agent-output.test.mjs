@@ -373,6 +373,18 @@ test('--changed reports only findings in files changed against HEAD', async (t) 
   assert.match(result.stdout, /--changed=[0-9a-f]{40}/);
 });
 
+test('--changed keeps git metadata credentials out of the changed file list', async (t) => {
+  const password = `synthetic-password-${'123'}`;
+  const root = await makeRepo(t);
+  await appendFile(path.join(root, '.git', 'config'), `\n[remote "origin"]\n\turl = https://user:${password}@example.com/owner/repo.git\n`);
+  const result = await runCli(['scan', '.', '--format', 'json', '--changed=HEAD'], root);
+  assert.equal(result.code, EXIT_CODES.ok);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.summary.omittedUnchanged, 4);
+  assert.equal(report.findings.some((finding) => finding.file === '.git/config'), false);
+  assert.equal(result.stdout.includes(password) || result.stderr.includes(password), false);
+});
+
 test('--changed counts staged and unstaged modifications', async (t) => {
   const root = await makeRepo(t);
   // Modify the committed eval file without staging it: it is changed.

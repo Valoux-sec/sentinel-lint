@@ -28,7 +28,8 @@
 sentinel-lint finds the security mistakes that hide in configuration: GitHub
 Actions and GitLab CI pipelines, MCP manifests, AI agent instruction files,
 Dockerfiles, Compose files, Kubernetes manifests, Helm charts and Terraform. It
-also finds committed credentials, such as cloud keys and database passwords. It
+also finds committed credentials, such as cloud keys and database passwords,
+and credentials stored in the local `.git/config` of a scanned checkout. It
 tells you what is wrong, where it is and how to fix it.
 
 It ships **103 security rules**, scans offline and has no runtime dependencies.
@@ -167,7 +168,7 @@ or drive the read only MCP server in a repository you do not trust; see
 | [`mcp/insecure-remote-url`](docs/rules.md#mcpinsecure-remote-url) | error | Remote MCP endpoint over plain HTTP |
 | [`mcp/invalid-config`](docs/rules.md#mcpinvalid-config) | warning | Manifest that is not valid JSON |
 | [`chain/ci-to-agent-escalation`](docs/rules.md#chainci-to-agent-escalation) | critical | Correlated CI evidence with either agent or MCP evidence across the same repository |
-| [`repo/hardcoded-token`](docs/rules.md#repohardcoded-token) | critical | Vendor credential shape committed to source |
+| [`repo/hardcoded-token`](docs/rules.md#repohardcoded-token) | critical | Credential committed to source or stored in local git config |
 | [`repo/dangerous-eval`](docs/rules.md#repodangerous-eval) | error | `eval` and `new Function` sinks |
 | [`repo/dangerous-html-sink`](docs/rules.md#repodangerous-html-sink) | error | `innerHTML`, `document.write`, `dangerouslySetInnerHTML` |
 | [`repo/child-process-injection`](docs/rules.md#repochild-process-injection) | error | `exec` command built from interpolated data |

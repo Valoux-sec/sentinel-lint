@@ -2441,11 +2441,60 @@ messages or evidence.
   `mcp/plaintext-secret` does not report
 
 Finds vendor credential shapes for AWS access key ids, GitHub tokens (classic
-and fine grained), Slack tokens, Stripe live keys, Google API keys, npm tokens,
-Anthropic and OpenAI keys, Hugging Face tokens, Neon API keys, Neon
-database passwords (also inside a connection string) and PEM private key
-headers. A match with a word such as `example`, `placeholder` or `your_` within
-120 characters on the same line is skipped.
+and fine grained), GitLab tokens, Slack tokens, Stripe live keys, Google API
+keys, npm tokens, Anthropic and OpenAI keys, Hugging Face tokens, Neon API
+keys, Neon database passwords (also inside a connection string) and PEM
+private key headers. A match with a word such as `example`, `placeholder` or
+`your_` within 120 characters on the same line is skipped.
+
+The GitLab shapes are the documented prefixes: personal, project, group and
+impersonation tokens (`glpat-`), OAuth secrets (`gloas-`), deploy tokens
+(`gldt-`), runner tokens (`glrt-`, `glrtr-`, `GR1348941`, `glrct-` and
+`gljsrt-`), and tokens for triggers (`glptt-`), feeds (`glft-`), incoming mail
+(`glimt-`), Kubernetes agents (`glagent-`), workspaces (`glwt-`), SCIM
+(`glsoat-`), feature flags (`glffct-`), health checks (`glhcat-`), stateless
+access (`glsat-`) and IAM (`gliamat-`, `gliamrt-` and `gliamac-`). Most of them
+are also found behind an instance prefix, as in `example-glpat-`. The
+`glcbt-` job token is left out because it is valid only while its job runs.
+Forms without one of these token prefixes, such as `feed_token=`, are not known.
+
+A directory scan also reads `.git/config` when it is one ordinary file directly
+below the scan root. No other file under `.git` is read. A symbolic link is not
+followed, a `.git` file that points at metadata elsewhere is not followed, the
+config of a nested repository is not read, and `include` or
+`includeIf` entries are not followed to other files. Credential helper files are
+outside this scan too. Include and exclude
+globs apply to `.git/config` as they do to other files. The same checks apply
+when that file itself is the scan target. A `--changed` report never keeps
+`.git/config` findings because git does not list that file as changed.
+
+In `.git/config`, an address with a nonempty password part, as in
+`https://user:password@host/owner/repo.git`, and an active `http` `extraheader`
+with an `Authorization:` value count as credentials even when they match no
+vendor shape. SSH style `git@host:` addresses, a user name without a password,
+an empty password, `${...}` and other placeholders, a bare authorization
+scheme word and a realm-only authorization value stay quiet. The value is never
+copied into a message, JSON, SARIF, a fix diff, a diagnostic or a baseline.
+
+Three CI credential shapes are informational: an address user name that is exactly
+`gitlab-ci-token`, an `Authorization: bearer` value, and an
+`Authorization: basic` value that decodes as an `x-access-token:` credential.
+These are the GitLab Runner address shape, the `Authorization: bearer` value
+that Azure Pipelines documents, and the basic checkout shape `actions/checkout`
+writes. The choice is based
+only on the shape in the file, never on environment variables or on how the line
+got there. It does not fail the default `warning` threshold. A value matching a
+vendor token pattern stays critical in these shapes, except the short lived
+`ghs_` Actions token in the checkout basic shape. Every other credential here is
+critical. Current versions of `actions/checkout` can put the
+real header in a separate included credentials file outside the repository and
+leave only `includeIf` entries in `.git/config`. Those entries are deliberately
+not followed, so that separate file is not covered.
+
+The git config reader understands active single line settings, quoted section
+names and comments. It is not a complete git config parser: a continuation
+line, unusual quoting or escaping can hide a credential, and URLs in included
+files are outside the scan.
 
 A token is also skipped when its own shape shows that nobody was given it:
 

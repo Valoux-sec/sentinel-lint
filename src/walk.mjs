@@ -16,7 +16,7 @@
  */
 
 import { isUtf8 } from 'node:buffer';
-import { promises as fs } from 'node:fs';
+import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { getHeapStatistics } from 'node:v8';
 import { DEFAULT_CONFIG } from './config.mjs';
@@ -289,7 +289,21 @@ export async function walkRepository(root, options = {}) {
   let isShort = false;
 
   /** Size and bytes of a file. Without bytes when it is too large, or larger than `most`. */
-  async function readBytes(contentPath, most = maxFileSize) {
+  async function readBytes(contentPath, most = maxFileSize, normalOnly = false) {
+    if (normalOnly) {
+      let handle;
+      try {
+        handle = await fs.open(contentPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+        const stat = await handle.stat();
+        if (!stat.isFile()) throw Object.assign(new Error('not a regular file'), { code: 'ENOTFILE' });
+        if (stat.size > maxFileSize || stat.size > most) return { size: stat.size };
+        const buffer = Buffer.alloc(stat.size);
+        const { bytesRead } = await handle.read(buffer, 0, stat.size, 0);
+        return { size: stat.size, bytes: buffer.subarray(0, bytesRead), moved: pinned && (await fs.realpath(contentPath)) !== contentPath };
+      } finally {
+        await handle?.close();
+      }
+    }
     const { size } = await fs.stat(contentPath);
     if (size > maxFileSize || size > most) return { size };
     const bytes = await fs.readFile(contentPath);
@@ -297,11 +311,11 @@ export async function walkRepository(root, options = {}) {
   }
 
   /** Read one file into the result. Returns false when nothing was added. */
-  async function load(relative, absolute, contentPath = absolute, early = {}, mappedTypes = []) {
+  async function load(relative, absolute, contentPath = absolute, early = {}, mappedTypes = [], normalOnly = false) {
     const surface = securitySurface(relative, mappedTypes);
     try {
       const isRead = early.bytes !== undefined || early.size > maxFileSize;
-      const { size, bytes, moved } = isRead ? early : await patiently(() => readBytes(contentPath));
+      const { size, bytes, moved } = isRead ? early : await patiently(() => readBytes(contentPath, maxFileSize, normalOnly));
       if (size > maxFileSize) {
         stats.tooLargeSkipped += 1;
         if (surface !== null) {
@@ -448,6 +462,33 @@ export async function walkRepository(root, options = {}) {
       }
 
       if (entry.isDirectory()) {
+        if (relativeDirectory === '' && entry.name === '.git') {
+          stats.ignoredSkipped += 1;
+          leftOut(relative, absolute, true);
+          const covered = matches(relative, exclude) || matches(`${relative}/__probe__`, excludeBelow);
+          if (!covered) {
+            const config = path.join(absolute, 'config');
+            let configStat;
+            try {
+              configStat = await fs.lstat(config);
+            } catch (error) {
+              if (error.code !== 'ENOENT') {
+                stats.unreadableSkipped += 1;
+                notRead('unreadable-file', `could not read .git/config: ${error.code ?? error.message}`);
+              }
+            }
+            if (configStat?.isFile() === true) {
+              const configRelative = `${relative}/config`;
+              stats.filesVisited += 1;
+              if (isIncluded(configRelative)) {
+                candidates.push({ relative: configRelative, absolute: config, first: true, normalOnly: true });
+              } else {
+                stats.ignoredSkipped += 1;
+              }
+            }
+          }
+          continue;
+        }
         const limited = !belowGithub && entry.name === DOCKERFILE_ONLY_DIR && !extraSkipDirs.has(entry.name);
         const skipped = belowGithub ? GITHUB_SKIP_DIRS.has(entry.name) || extraSkipDirs.has(entry.name) : skipDirs.has(entry.name) && !limited;
         if (skipped || matches(relative, exclude) || matches(`${relative}/__probe__`, excludeBelow)) {
@@ -485,23 +526,23 @@ export async function walkRepository(root, options = {}) {
   // list, so the result does not depend on which one is done first.
   const started = [];
   for (let index = 0; index < candidates.length; index += 1) {
-    const { relative, absolute, mappedTypes = [] } = candidates[index];
+    const { relative, absolute, mappedTypes = [], normalOnly = false } = candidates[index];
     const end = Math.min(candidates.length, index + (isShort ? 1 : READ_AHEAD_FILES), index + maxFiles - files.length);
-    for (let next = index + started.length; next < end; next += 1) started.push(settle(readBytes(candidates[next].absolute, READ_AHEAD_BYTES)));
+    for (let next = index + started.length; next < end; next += 1) started.push(settle(readBytes(candidates[next].absolute, READ_AHEAD_BYTES, candidates[next].normalOnly === true)));
     const early = await started.shift();
     isShort ||= isTooManyOpen(early?.error);
     if (early !== undefined && early.bytes === undefined) await Promise.all(started);
     let reason = null;
     if (files.length >= maxFiles) {
       reason = ['file-limit', `stopped after ${maxFiles} files`];
-    } else if (await load(relative, absolute, absolute, early, mappedTypes)) {
+    } else if (await load(relative, absolute, absolute, early, mappedTypes, normalOnly)) {
       const size = memorySize(files.at(-1).text);
       if (textBytes + size > maxText) {
         files.pop();
         reason = ['text-limit', `stopped after ${Math.floor(textBytes / 1e6)} MB of text in ${files.length} files`];
       }
       textBytes += size;
-    } else {
+    } else if (relative !== '.git/config') {
       leftOut(relative, absolute, false, mappedTypes);
     }
     if (reason === null) continue;

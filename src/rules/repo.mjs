@@ -11,6 +11,7 @@ import {
   getMcpServers,
   isMcpConfigFile,
   isObviousNonSecret,
+  isPlaceholderSecret,
   looksLikePlaceholderLine,
   looksRandomEncoded,
   placeholderContext,
@@ -248,12 +249,200 @@ function mcpCredentialValues(text) {
 }
 
 const MAX_TOKENS_PER_FILE = 50;
+const GIT_CONFIG_PATH = '.git/config';
+const URL_USERINFO_RE = /(?<=[a-z0-9+.-]):\/\/([^\s/?#@]+)@/gi;
+
+const GIT_URL_MESSAGE =
+  'A password is stored in a remote address in the local .git/config file, which is not part of the repository. Run git remote set-url with a credential free address, rotate the credential, and use a new token.';
+const GIT_HEADER_MESSAGE =
+  'An authorization header is stored in the local .git/config file, which is not part of the repository. Remove the extraheader line, rotate the credential, and use a new token.';
+const GIT_CI_MESSAGE =
+  'A credential in a shape written by a CI system is stored in the local .git/config file, which is not part of the repository. It is informational so a healthy CI checkout does not fail. Remove it, rotate the credential, and use a new token when it is not temporary.';
+const CI_CREDENTIAL_SHAPES = [
+  ['urlUser', ['gitlab-ci-token']],
+  ['basicUser', ['x-access-token']],
+  ['scheme', ['bearer']],
+];
+
+function isCiShape(kind, value) {
+  return CI_CREDENTIAL_SHAPES.some(([shape, values]) => shape === kind && values.includes(value));
+}
+
+/** The text of a git config line before a comment. Quotes are only needed to know where a comment starts. */
+function withoutGitComment(line) {
+  let quoted = false;
+  let escaped = false;
+  for (let index = 0; index < line.length; index += 1) {
+    const char = line[index];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (char === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (char === '"') {
+      quoted = !quoted;
+      continue;
+    }
+    if (!quoted && (char === '#' || char === ';')) return line.slice(0, index);
+  }
+  return line;
+}
+
+/** A small part of the git config format: the section name, with any quoted subsection allowed. */
+function gitSection(active) {
+  const match = /^\s*\[\s*([A-Za-z0-9.-]+)(?:\s+"(?:\\.|[^"\\])*")?\s*\]\s*$/.exec(active);
+  if (match === null) return null;
+  const first = match[1].toLowerCase();
+  const dot = first.indexOf('.');
+  return dot === -1 ? first : first.slice(0, dot);
+}
+
+/** A small part of the git config format: one key assignment on one line. */
+function gitAssignment(active) {
+  const keyMatch = /^\s*([A-Za-z][A-Za-z0-9-]*)/.exec(active);
+  if (keyMatch === null) return null;
+  let index = keyMatch[0].length;
+  while (/\s/.test(active[index] ?? '')) index += 1;
+  if (active[index] !== '=') return { key: keyMatch[1].toLowerCase(), value: null, valueStart: -1 };
+  index += 1;
+  while (/\s/.test(active[index] ?? '')) index += 1;
+  return { key: keyMatch[1].toLowerCase(), value: active.slice(index).trimEnd(), valueStart: index };
+}
+
+/** Remove the quotes that git config commonly puts around a value. Escape decoding is not needed for the shapes here. */
+function plainGitValue(value) {
+  const trimmed = value.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) return trimmed.slice(1, -1);
+  return trimmed;
+}
+
+function percentDecoded(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+function madeUpTokenValue(value, isMadeUp) {
+  return findTokenMatches(value).some((match) => match.value === value && isMadeUp(match));
+}
+
+/** Passwords in scheme://user:password@host addresses in one active config line. */
+function urlPasswordsIn(active, lineStart, isMadeUp) {
+  const found = [];
+  for (const match of active.matchAll(URL_USERINFO_RE)) {
+    const userinfo = match[1];
+    const separator = userinfo.indexOf(':');
+    if (separator === -1) continue;
+    const user = userinfo.slice(0, separator);
+    const password = userinfo.slice(separator + 1);
+    const decoded = percentDecoded(password);
+    if (password.length === 0 || isPlaceholderSecret(decoded) || madeUpTokenValue(decoded, isMadeUp)) continue;
+    const userinfoStart = match.index + match[0].indexOf(userinfo);
+    found.push({
+      index: lineStart + userinfoStart + separator + 1,
+      length: password.length,
+      kind: isCiShape('urlUser', user) && findTokenMatches(password).length === 0 && findTokenMatches(decoded).length === 0 ? 'ci' : 'url',
+    });
+  }
+  return found;
+}
+
+function decodedBasicCredential(credential) {
+  const match = /^basic\s+([A-Za-z0-9+/]+={0,2})$/i.exec(credential);
+  if (match === null || match[1].length % 4 === 1) return null;
+  const decoded = Buffer.from(match[1], 'base64').toString('utf8');
+  return decoded.length === 0 ? null : decoded;
+}
+
+/** The value after "Authorization:", or null for an empty value or a placeholder. */
+function authorizationValue(value, isMadeUp) {
+  const match = /^authorization\s*:\s*/i.exec(value);
+  if (match === null) return null;
+  const credential = value.slice(match[0].length).trim();
+  if (credential.length === 0) return null;
+  const parts = credential.split(/\s+/);
+  const material = parts.length > 1 ? parts.slice(1).join(' ') : credential;
+  if (
+    isPlaceholderSecret(credential) ||
+    isPlaceholderSecret(material) ||
+    madeUpTokenValue(credential, isMadeUp) ||
+    madeUpTokenValue(material, isMadeUp)
+  ) {
+    return null;
+  }
+
+  const scheme = parts[0].toLowerCase();
+  if (parts.length === 1) return null;
+  if (/^realm\s*=\s*(?:"(?:\\.|[^"\\])*"|[^\s,]+)$/i.test(material)) return null;
+  if (isCiShape('scheme', scheme)) return { ci: findTokenMatches(material).length === 0 };
+
+  const basic = decodedBasicCredential(credential);
+  if (basic !== null) {
+    const separator = basic.indexOf(':');
+    const password = separator === -1 ? basic : basic.slice(separator + 1);
+    if (password.length === 0 || isPlaceholderSecret(password) || madeUpTokenValue(password, isMadeUp)) return null;
+    const checkoutUser = isCiShape('basicUser', basic.slice(0, separator));
+    const vendorMatches = findTokenMatches(password);
+    const actionsToken = vendorMatches.length === 1 && vendorMatches[0].value.startsWith('ghs_');
+    return { ci: checkoutUser && (vendorMatches.length === 0 || actionsToken) };
+  }
+  return { ci: false };
+}
+
+/**
+ * Credential entries in the one git config file this scanner reads. The parser
+ * deliberately understands only active single line settings and comments; a
+ * continuation line or unusual quoting can hide a value, which the docs name.
+ */
+function collectGitConfigCredentials(text) {
+  const { lines, starts } = splitAnyLines(text);
+  const entries = [];
+  const isMadeUp = madeUpTokenCheck(text);
+  let section = '';
+  for (let index = 0; index < lines.length; index += 1) {
+    const active = withoutGitComment(lines[index]);
+    if (active.trim() === '') continue;
+
+    const nextSection = gitSection(active);
+    if (nextSection !== null) {
+      entries.push(...urlPasswordsIn(active, starts[index], isMadeUp));
+      section = nextSection;
+      continue;
+    }
+    const assignment = gitAssignment(active);
+    const credentialHelper = section === 'credential' && assignment?.key === 'helper';
+    if (!credentialHelper) entries.push(...urlPasswordsIn(active, starts[index], isMadeUp));
+    if (assignment === null || assignment.value === null || section !== 'http' || assignment.key !== 'extraheader') continue;
+    const authorization = authorizationValue(plainGitValue(assignment.value), isMadeUp);
+    if (authorization === null) continue;
+    entries.push({
+      index: starts[index] + assignment.valueStart,
+      length: Math.max(1, assignment.value.length),
+      kind: authorization.ci ? 'ci' : 'header',
+    });
+  }
+  return entries;
+}
+
+function overlaps(match, span) {
+  return match.index < span.index + span.length && match.index + match.value.length > span.index;
+}
+
+function gitTokenMessage(kind) {
+  return `Hardcoded ${kind} is stored in the local .git/config file, which is not part of the repository. Remove it (for a remote address, with git remote set-url), rotate the credential, and use a new token.`;
+}
 
 const hardcodedToken = defineRule({
   id: 'repo/hardcoded-token',
   title: 'Vendor credential pattern is committed to the repository',
   category: 'repo',
   severity: 'critical',
+  lesserSeverity: 'info',
   cwe: 'CWE-798',
   docsUrl: DOCS + 'repohardcoded-token',
   rationale:
@@ -266,20 +455,44 @@ const hardcodedToken = defineRule({
     const matches = findTokenMatches(ctx.text);
     const reported = matches.length > 0 && isMcpConfigFile(ctx.file) ? mcpCredentialValues(ctx.text) : [];
     const isMadeUp = madeUpTokenCheck(ctx.text);
+    const inGitConfig = ctx.path === GIT_CONFIG_PATH || (ctx.path === 'config' && /(?:^|[\\/])\.git$/.test(ctx.root ?? ''));
+    const gitCredentials = inGitConfig ? collectGitConfigCredentials(ctx.text) : [];
+    let limitReported = false;
+    const noteLimit = () => {
+      if (!limitReported) reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
+      limitReported = true;
+    };
 
     for (const match of matches) {
       if (reported.some((value) => value.includes(match.value))) continue;
+      if (gitCredentials.some((credential) => overlaps(match, credential))) continue;
       if (looksLikePlaceholderLine(placeholderContext(ctx.text, match.index, match.value.length))) continue;
       if (isMadeUp(match)) continue;
       if (findings.length >= MAX_TOKENS_PER_FILE) {
-        reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
+        noteLimit();
         break;
       }
       const { line, column } = positionAt(ctx.text, match.index);
       findings.push({
         line,
         column,
-        message: `Hardcoded ${match.kind} detected. Remove the value, rotate the credential, and load it from a secret store at runtime.`,
+        message: inGitConfig
+          ? gitTokenMessage(match.kind)
+          : `Hardcoded ${match.kind} detected. Remove the value, rotate the credential, and load it from a secret store at runtime.`,
+      });
+    }
+
+    for (const credential of gitCredentials) {
+      if (findings.length >= MAX_TOKENS_PER_FILE) {
+        noteLimit();
+        break;
+      }
+      const { line, column } = positionAt(ctx.text, credential.index);
+      findings.push({
+        line,
+        column,
+        message: credential.kind === 'url' ? GIT_URL_MESSAGE : credential.kind === 'ci' ? GIT_CI_MESSAGE : GIT_HEADER_MESSAGE,
+        ...(credential.kind === 'ci' ? { lesser: true } : {}),
       });
     }
 
