@@ -111,7 +111,7 @@ test('--sarif writes a SARIF 2.1.0 log', async (t) => {
 
 test('a git config credential stays out of reports, fixes and baselines', async (t) => {
   const password = `synthetic-password-${'123'}`;
-  const config = `[remote "origin"]\n\turl = https://user:${password}@example.com/owner/repo.git\n`;
+  const config = `# sentinel-ignore-file mistyped\n[remote "origin"]\n\turl = https://user:${password}@example.com/owner/repo.git\n`;
   const root = await makeTree(t, {
     ...CLEAN_TREE,
     '.git/config': config,
@@ -128,6 +128,7 @@ test('a git config credential stays out of reports, fixes and baselines', async 
   assert.equal(report.findings.length, 1);
   assert.equal(report.findings[0].file, '.git/config');
   assert.equal(report.findings[0].ruleId, 'repo/hardcoded-token');
+  assert.ok(report.diagnostics.some((diagnostic) => diagnostic.code === 'ignore-without-rule'));
 
   const sarif = await runCli(['scan', '.', '--sarif'], root);
   assert.equal(sarif.code, EXIT_CODES.findings);

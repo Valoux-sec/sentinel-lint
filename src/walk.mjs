@@ -16,7 +16,7 @@
  */
 
 import { isUtf8 } from 'node:buffer';
-import { promises as fs } from 'node:fs';
+import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { getHeapStatistics } from 'node:v8';
 import { DEFAULT_CONFIG } from './config.mjs';
@@ -254,12 +254,20 @@ export async function walkRepository(root, options = {}) {
   const settle = (reading) => reading.catch((error) => ({ error }));
   let isShort = false;
 
-  /** Size and bytes of a file. Without bytes when it is too large, or larger than `most`. */
+  /** Size and bytes of one opened regular file. Without bytes when it is too large, or larger than `most`. */
   async function readBytes(contentPath, most = maxFileSize) {
-    const { size } = await fs.stat(contentPath);
-    if (size > maxFileSize || size > most) return { size };
-    const bytes = await fs.readFile(contentPath);
-    return { size, bytes, moved: pinned && (await fs.realpath(contentPath)) !== contentPath };
+    let handle;
+    try {
+      handle = await fs.open(contentPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+      const stat = await handle.stat();
+      if (!stat.isFile()) throw Object.assign(new Error('not a regular file'), { code: 'ENOTFILE' });
+      if (stat.size > maxFileSize || stat.size > most) return { size: stat.size };
+      const buffer = Buffer.alloc(stat.size);
+      const { bytesRead } = await handle.read(buffer, 0, stat.size, 0);
+      return { size: stat.size, bytes: buffer.subarray(0, bytesRead), moved: pinned && (await fs.realpath(contentPath)) !== contentPath };
+    } finally {
+      await handle?.close();
+    }
   }
 
   /** Read one file into the result. Returns false when nothing was added. */

@@ -424,6 +424,11 @@ const hardcodedToken = defineRule({
     const isMadeUp = madeUpTokenCheck(ctx.text);
     const inGitConfig = ctx.path === GIT_CONFIG_PATH || (ctx.path === 'config' && /(?:^|[\\/])\.git$/.test(ctx.root ?? ''));
     const gitCredentials = inGitConfig ? collectGitConfigCredentials(ctx.text) : [];
+    let limitReported = false;
+    const noteLimit = () => {
+      if (!limitReported) reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
+      limitReported = true;
+    };
 
     for (const match of matches) {
       if (reported.some((value) => value.includes(match.value))) continue;
@@ -431,7 +436,7 @@ const hardcodedToken = defineRule({
       if (looksLikePlaceholderLine(placeholderContext(ctx.text, match.index, match.value.length))) continue;
       if (isMadeUp(match)) continue;
       if (findings.length >= MAX_TOKENS_PER_FILE) {
-        reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
+        noteLimit();
         break;
       }
       const { line, column } = positionAt(ctx.text, match.index);
@@ -446,7 +451,7 @@ const hardcodedToken = defineRule({
 
     for (const credential of gitCredentials) {
       if (findings.length >= MAX_TOKENS_PER_FILE) {
-        reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
+        noteLimit();
         break;
       }
       const { line, column } = positionAt(ctx.text, credential.index);
