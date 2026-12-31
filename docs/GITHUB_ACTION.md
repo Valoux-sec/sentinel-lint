@@ -198,10 +198,11 @@ repository cannot start a workflow command in the log.
 
 The table has room for 20 findings. When there are more, the most severe ones
 come first, new ones before those that the baseline knows, and the rest are
-counted. Only in that case, when at least one finding is new, extra tables count
-the new findings by rule and by unpinned action. The action table shows at most
-ten third-party actions, aggregates the rest in one row, and aggregates all
-actions of the repository owner in another row.
+counted. Only in that case, when at least one finding is new, an extra table
+counts the new findings by rule. Unpinned actions are summarized too when the
+counted third-party actions and same-owner places total more than one; that
+table shows at most ten third-party actions, aggregates the rest in one row,
+and aggregates all actions of the repository owner in another row.
 
 ## SARIF details
 
