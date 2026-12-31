@@ -2476,16 +2476,18 @@ an empty password, `${...}` and other placeholders, a bare authorization
 scheme word and a realm-only authorization value stay quiet. The value is never
 copied into a message, JSON, SARIF, a fix diff, a diagnostic or a baseline.
 
-Three CI credential shapes are informational: an address user name that is exactly
-`gitlab-ci-token`, an `Authorization: bearer` value, and an
-`Authorization: basic` value that decodes as an `x-access-token:` credential.
-These are the GitLab Runner address shape, the `Authorization: bearer` value
-that Azure Pipelines documents, and the basic checkout shape `actions/checkout`
-writes. The choice is based
+Four CI credential shapes are informational: an address user name that is exactly
+`gitlab-ci-token`, an address with `x-access-token` and a short lived `ghs_` app
+token, an `Authorization: bearer` value, and an `Authorization: basic` value that
+decodes as an `x-access-token:` credential. These are the GitLab Runner address
+shape, the address that GitHub documents for its apps, the `Authorization: bearer`
+value that Azure Pipelines documents, and the basic checkout shape that
+`actions/checkout` before version 6 writes. The choice is based
 only on the shape in the file, never on environment variables or on how the line
 got there. It does not fail the default `warning` threshold. A value matching a
-vendor token pattern stays critical in these shapes, except the short lived
-`ghs_` Actions token in the checkout basic shape. Every other credential here is
+vendor token pattern stays critical in these shapes, except the `ghs_` token in the
+address and any GitHub token in the checkout basic shape, because a workflow can
+give `actions/checkout` a personal token. Every other credential here is
 critical. Current versions of `actions/checkout` can put the
 real header in a separate included credentials file outside the repository and
 leave only `includeIf` entries in `.git/config`. Those entries are deliberately
