@@ -31,7 +31,7 @@ Dockerfiles, Compose files, Kubernetes manifests, Helm charts and Terraform. It
 also finds committed credentials, such as cloud keys and database passwords. It
 tells you what is wrong, where it is and how to fix it.
 
-It ships **102 security rules**, scans offline and has no runtime dependencies.
+It ships **103 security rules**, scans offline and has no runtime dependencies.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/.github/assets/demo.png" width="820" alt="sentinel-lint scanning the bundled vulnerable example and reporting one critical, two error and one warning finding">
@@ -192,6 +192,7 @@ or drive the read only MCP server in a repository you do not trust; see
 | [`supply-chain/npmrc-strict-ssl-off`](docs/rules.md#supply-chainnpmrc-strict-ssl-off) | error | `.npmrc` disables TLS verification or sets a registry without HTTPS |
 | [`supply-chain/pip-extra-index-url`](docs/rules.md#supply-chainpip-extra-index-url) | warning | `requirements*.txt` or `pip.conf` uses `extra-index-url` (dependency confusion risk) |
 | [`supply-chain/pip-http-index-url`](docs/rules.md#supply-chainpip-http-index-url) | warning | pip package index uses plaintext HTTP |
+| [`supply-chain/pip-http-requirement`](docs/rules.md#supply-chainpip-http-requirement) | warning | pip direct requirement downloads a package over plaintext HTTP |
 | [`supply-chain/pip-trusted-host`](docs/rules.md#supply-chainpip-trusted-host) | error | pip `trusted-host` turns off certificate checks for a package host |
 | [`terraform/public-bucket-acl`](docs/rules.md#terraformpublic-bucket-acl) | critical | S3 bucket ACL grants public access or public ACL blocking is disabled |
 | [`terraform/unencrypted-ebs-volume`](docs/rules.md#terraformunencrypted-ebs-volume) | warning | EBS volume explicitly disables encryption at rest |

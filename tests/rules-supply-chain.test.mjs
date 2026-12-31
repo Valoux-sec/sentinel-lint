@@ -354,6 +354,45 @@ test('supply-chain/pip-http-index-url checks the real host even if user info res
   assert.equal(byRule(result, 'supply-chain/pip-http-index-url').length, 2);
 });
 
+
+test('supply-chain/pip-http-requirement flags direct HTTP requirement URLs', async (t) => {
+  const result = await scanTree(t, {
+    'requirements.txt': 'demo @ http://packages.example.test/demo-1.0.0-py3-none-any.whl\n',
+    'constraints-test.txt': 'demo @ http://packages.example.test/demo-1.0.0-py3-none-any.whl\n',
+    'requirements-direct.txt': 'demo@http://packages.example.test/demo.whl\n',
+  });
+  const findings = byRule(result, 'supply-chain/pip-http-requirement');
+  assert.equal(findings.length, 3);
+  assert.deepEqual(findings.map(({ file, line, column }) => [file, line, column]), [
+    ['constraints-test.txt', 1, 8],
+    ['requirements-direct.txt', 1, 6],
+    ['requirements.txt', 1, 8],
+  ]);
+  for (const f of findings) {
+    assert.equal(f.severity, 'warning');
+    assert.equal(f.cwe, 'CWE-319');
+    assert.doesNotMatch(f.message, /packages\.example\.test/);
+  }
+});
+
+test('supply-chain/pip-http-requirement keeps secure, local, templated, commented, option and unrelated values clean', async (t) => {
+  const result = await scanTree(t, {
+    'requirements.txt': [
+      'demo @ https://packages.example.test/demo-1.0.0-py3-none-any.whl',
+      'demo==1.0.0',
+      'local @ http://localhost:8080/demo.whl',
+      'loopback @ http://127.0.0.1:8080/demo.whl',
+      'loopback6 @ http://[::1]/demo.whl',
+      'templated @ http://${HOST}/demo.whl',
+      '# demo @ http://packages.example.test/demo.whl',
+      '--index-url http://packages.example.test/simple',
+      'demo==1.0.0 --index-url http://packages.example.test/simple',
+    ].join('\n'),
+    'notes.txt': 'demo @ http://packages.example.test/demo.whl\n',
+  });
+  assert.deepEqual(byRule(result, 'supply-chain/pip-http-requirement'), []);
+});
+
 test('supply-chain/pip-extra-index-url flags requirements forms and hides URLs', async (t) => {
   const result = await scanTree(t, {
     'requirements.txt': [

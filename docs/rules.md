@@ -3243,6 +3243,27 @@ protect downloads from on-path tampering.
 Localhost and IPv4 and IPv6 loopback indexes stay clean. Finding messages omit
 URLs, which may contain credentials. Findings are capped at 100 per file.
 
+## supply-chain/pip-http-requirement
+
+- Severity: warning
+- CWE: CWE-319
+- Files: `**/requirements*.txt`, `**/constraints*.txt`
+
+Reports a direct requirement that downloads a package over plaintext `http://`,
+such as `demo @ http://packages.example.com/demo.whl`. Use the HTTPS address
+to protect downloads from on-path tampering.
+
+```text
+# finding
+demo @ http://packages.example.com/demo-1.0.0-py3-none-any.whl
+
+# safe
+demo @ https://packages.example.com/demo-1.0.0-py3-none-any.whl
+```
+
+Localhost and IPv4 and IPv6 loopback URLs stay clean. Finding messages omit
+URLs, which may contain credentials. Findings are capped at 100 per file.
+
 ## supply-chain/pip-trusted-host
 
 This pip configuration tells pip to skip certificate verification for a
