@@ -176,6 +176,7 @@ test('a natural GitLab CI or Terraform file over the size limit is incomplete', 
   for (const file of ['.gitlab-ci.yml', 'sub/.gitlab-ci.yml', 'sub/.gitlab/ci/pipeline.yml', 'main.tf', 'sub/main.tf']) {
     const result = await scanTree(t, { [file]: big }, { config: { maxFileSize: 2000 } });
     assert.equal(result.incomplete[0]?.code, 'security-file-too-large', file);
+    assert.match(result.incomplete[0]?.message, /use exclude or raise maxFileSize/, file);
   }
   for (const file of ['sub/.gitlab/ci/pipeline.yaml', 'sub/.gitlab/ci/nested/pipeline.yml', '.GITLAB-CI.YML', 'main.TF', 'main.tf.json']) {
     const result = await scanTree(t, { [file]: big }, { config: { maxFileSize: 2000 } });

@@ -319,7 +319,7 @@ export async function walkRepository(root, options = {}) {
       if (size > maxFileSize) {
         stats.tooLargeSkipped += 1;
         if (surface !== null) {
-          notRead('security-file-too-large', `${relative} was not read: ${size} bytes is more than maxFileSize (${maxFileSize})`);
+          notRead('security-file-too-large', `${relative} was not read: ${size} bytes is more than maxFileSize (${maxFileSize}); use exclude or raise maxFileSize`);
         }
         return false;
       }

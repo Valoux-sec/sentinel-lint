@@ -45,8 +45,8 @@ Usage: sentinel-lint <command> [path] [options]
 
 Commands:
   scan [path]      Scan a repository or file (default command)
-  pin [path]       Show how to pin third-party actions to commits. The only command
-                   that uses the network: it asks api.github.com for the commits
+  pin [path]       Show how to pin third-party actions to commits. The only built-in command
+                   that uses the network. It asks api.github.com for the commits
   rules            List the security rules that are active
   explain <id>     Explain one rule as plain text, with its ignore comment
   mcp [path]       Serve read only scan tools over stdio (Model Context Protocol)
@@ -96,7 +96,7 @@ General:
 
 Exit codes: 0 clean, 1 findings at or above the threshold, 2 usage, config or baseline error, 3 internal error,
 4 scan incomplete: a file or rule could not be checked, so the result is not a pass.
---fail-on off or none always exits 0 after a scan.
+--fail-on off or none exits 0 whatever a scan finds or misses; usage and internal errors still fail.
 pin: 0 nothing left to pin, 1 references that are not pinned, 4 some could not be looked up.
 `;
 

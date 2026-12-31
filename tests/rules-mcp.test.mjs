@@ -359,7 +359,9 @@ test('mcp/broad-filesystem-root flags a whole UNC share in real JSON', async (t)
     '\\\\server\\share',
     '\\\\server\\share\\',
     '\\\\?\\UNC\\server\\share',
-    '//server/share',
+    '\\\\wsl$\\Ubuntu',
+    '\\\\wsl.localhost\\Ubuntu',
+    '\\\\?\\C:\\',
     '--root=\\\\server\\share',
   ];
   for (const root of roots) {
@@ -373,10 +375,21 @@ test('mcp/broad-filesystem-root flags a whole UNC share in real JSON', async (t)
 test('mcp/broad-filesystem-root allows folders inside a share and non-path arguments', async (t) => {
   const roots = [
     '\\\\server\\share\\project',
-    '//server/share/project',
     '--root=\\\\server\\share\\project',
     'https://host/x',
     '// comment',
+    '//server/share',
+    '//server/share/project',
+    '//tmp/project',
+    '//home/alice',
+    '--registry=//npm.example/x',
+    '\\\\.\\pipe',
+    '\\\\?\\pipe',
+    '\\\\\\server\\share',
+    '\\\\server name\\x',
+    `\\\\server${String.fromCharCode(1)}\\x`,
+    '\\\\server\\share\nproject',
+    `\\\\server\\share${String.fromCharCode(1)}x`,
   ];
   for (const root of roots) {
     const server = `      "command": "npx",

@@ -6,8 +6,8 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Fixed
 
-- Natural GitLab CI and Terraform files are read with the other security files before ordinary files, and one over `maxFileSize` makes the scan incomplete instead of being skipped silently. A scan that used to be complete only because such a file was skipped can now exit 4.
-- `mcp/broad-filesystem-root` reports a whole UNC share, including `\\server\share`, `\\?\UNC\server\share` and the `//server/share` spelling, but not a folder inside the share.
+- Natural GitLab CI and Terraform files are read with the other security files before ordinary files, and one over `maxFileSize` makes the scan incomplete instead of being skipped silently. A scan that used to be complete only because such a file was skipped can now exit 4. At `maxFiles` or the text limit these files now take the places of ordinary files (such a scan was and stays incomplete), and links to these files and unusual bytes in them are handled as for other security files.
+- `mcp/broad-filesystem-root` reports a whole UNC share in the backslash spelling, including `\\server\share` and `\\?\UNC\server\share`, but not a folder inside the share.
 - `mcp/shell-command-wrapper` covers the documented `.exe` and `.cmd` suffixes for `sh`, `bash`, `zsh`, `cmd`, `powershell` and `pwsh`.
 - The README, command help and documentation now match the implemented cross-file evidence, plugin network boundary, incomplete-scan exit codes, report caps, file lists, SARIF rule list and step summary.
 
@@ -159,7 +159,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Added
 
-- `sentinel-lint pin` looks up the commit behind the tag of each action that `actions/unpinned-action` reports and shows the change as a diff, as in `uses: owner/repo@<commit> # v4.2.2`. `--write` changes the files, `--branches` pins branches such as `main` too, and `--format json` gives a list for programs. It is the only command that uses the network: it asks `api.github.com`, or the server in `GITHUB_API_URL`, about the owner, repository and ref of each action and sends nothing else from the files. `GITHUB_TOKEN` or `GH_TOKEN` is optional. The built-in rules never use the network.
+- `sentinel-lint pin` looks up the commit behind the tag of each action that `actions/unpinned-action` reports and shows the change as a diff, as in `uses: owner/repo@<commit> # v4.2.2`. `--write` changes the files, `--branches` pins branches such as `main` too, and `--format json` gives a list for programs. It is the only built-in command that uses the network. It asks `api.github.com`, or the server in `GITHUB_API_URL`, about the owner, repository and ref of each action and sends nothing else from the files. `GITHUB_TOKEN` or `GH_TOKEN` is optional. The built-in rules never use the network.
 - `--format agent` names the exact `sentinel-lint pin` and `--fix` commands when they may repair findings in the report.
 
 ### Changed
@@ -567,7 +567,7 @@ A security release. Update if you use sentinel-lint to block pull requests.
 
 ### Upgrade impact
 
-- No runtime dependency was added. Schema validation and fuzz helpers remain development-only dependencies. The scanner remains offline and deterministic.
+- No runtime dependency was added. Schema validation and fuzz helpers remain development-only dependencies. Built-in scanning remains offline and deterministic.
 - Node.js 18.18 or newer is still required.
 - New agent, container, workflow, MCP and correlation rules can produce findings in repositories that were clean under 0.2.0. Use the documented rule configuration only after reviewing the new findings.
 - Repositories with both workflow risk evidence and agent or MCP risk evidence may see new critical correlation findings. Review `chain/ci-to-agent-escalation` first, then disable or tune individual rules only with a documented reason.

@@ -198,8 +198,9 @@ A scan is incomplete when a finding could be missing:
   folders in total, or folders deeper than 32 levels
 - more text or more findings than fit into the memory, see below
 - a file or folder that cannot be read
-- a workflow, action, Dockerfile, Compose file, Kubernetes manifest, CircleCI or GitLab CI
-  config, Terraform file, agent instruction file, MCP manifest, `package.json` or `.npmrc` that is larger than `maxFileSize`
+- a file larger than `maxFileSize` when it is a workflow, action, Dockerfile, Compose file,
+  Kubernetes manifest, CircleCI or GitLab CI config, Terraform file, agent instruction file,
+  MCP manifest, `package.json` or `.npmrc`, or any file given a kind through `fileTypes`
 - one of those names as a symbolic link to a file that the scan did not read
 - a rule or plugin that failed, or a file that is too large or too deeply nested for a rule
 - a file with more findings of one rule than the rule lists. That is 50 for tokens and hidden characters and 100 for some other rules

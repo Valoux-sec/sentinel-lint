@@ -41,6 +41,8 @@ test('--help prints usage and exit codes', async (t) => {
   assert.match(result.stdout, /--terminal\s+Shorthand for --format terminal/);
   assert.match(result.stdout, /off or none/);
   assert.match(result.stdout, /exits 0 after a complete\s+scan, otherwise 4/);
+  assert.match(result.stdout, /The only built-in command\s+that uses the network\. It asks api\.github\.com/);
+  assert.match(result.stdout, /--fail-on off or none exits 0 whatever a scan finds or misses; usage and internal errors still fail/);
 });
 
 test('the help subcommand prints usage', async (t) => {

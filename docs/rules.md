@@ -2281,8 +2281,8 @@ File `.mcp.json`, safe:
 - Files: MCP manifests
 
 Flags a filesystem server argument that resolves to `/`, `~`, a drive root or a
-UNC share, in both positional and `--root=/` form. A server rooted at `/` can
-read SSH keys, browser profiles and every other repository on the machine.
+UNC share in the two-backslash spelling, in both positional and `--root=/` form.
+A server rooted at `/` can read SSH keys, browser profiles and every other repository on the machine.
 
 File `.mcp.json`, finding:
 

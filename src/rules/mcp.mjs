@@ -400,15 +400,15 @@ const broadFilesystemRoot = defineRule({
 });
 
 const isPathSlash = (char) => char === '/' || char === '\\';
+const CONTROL_CHARACTER = /\p{Cc}/u;
+const SERVER_FORBIDDEN = /[\s\p{Cc}]/u;
 
-/** True for a server and share name alone, with at most trailing slashes behind them. */
+/** True for a server and share name alone in the two-backslash spelling, with at most trailing slashes behind them. */
 function isUncShareRoot(text) {
-  if (!isPathSlash(text[0]) || !isPathSlash(text[1])) return false;
+  if (text[0] !== '\\' || text[1] !== '\\') return false;
   let rest = text.slice(2);
   if (
-    text[0] === '\\'
-    && text[1] === '\\'
-    && text[2] === '?'
+    text[2] === '?'
     && text[3] === '\\'
     && text.slice(4, 7).toLowerCase() === 'unc'
     && text[7] === '\\'
@@ -420,7 +420,10 @@ function isUncShareRoot(text) {
   const root = rest.slice(0, end);
   if (root.length === 0) return false;
   const parts = root.split(/[\\/]/);
-  return parts.length === 2 && parts.every((part) => part.length > 0);
+  if (parts.length !== 2 || parts.some((part) => part.length === 0)) return false;
+  const [server, share] = parts;
+  if (server === '.' || server === '?' || SERVER_FORBIDDEN.test(server)) return false;
+  return !CONTROL_CHARACTER.test(share);
 }
 
 function isBroadRootText(text) {
@@ -428,6 +431,7 @@ function isBroadRootText(text) {
   if (/^~[\\/]?\*{0,2}$/.test(text)) return true;
   if (/^[A-Za-z]:[\\/]?\*?$/.test(text)) return true;
   if (/^[\\/]+$/.test(text)) return text.length >= 2;
+  if (/^\\\\\?\\[A-Za-z]:[\\/]$/.test(text)) return true;
   return isUncShareRoot(text);
 }
 
