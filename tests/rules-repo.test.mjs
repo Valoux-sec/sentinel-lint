@@ -53,8 +53,9 @@ test('repo/hardcoded-token does not repeat a vendor token inside a git remote pa
 });
 
 test('repo/hardcoded-token flags an authorization extraheader in the root git config', async (t) => {
+  const credential = `bearer-credential-${'123'}`;
   const result = await scanTree(t, {
-    '.git/config': `[http "https://github.com/"]\n\textraheader = AUTHORIZATION: Bearer ${TOKEN}\n`,
+    '.git/config': `[http "https://github.com/"]\n\textraheader = AUTHORIZATION: Bearer ${credential}\n`,
   });
   const findings = byRule(result, 'repo/hardcoded-token');
   assert.equal(findings.length, 1);
@@ -62,7 +63,7 @@ test('repo/hardcoded-token flags an authorization extraheader in the root git co
   assert.equal(findings[0].severity, 'critical');
   assert.match(findings[0].message, /authorization header/);
   assert.match(findings[0].message, /local \.git\/config file/);
-  assert.ok(!JSON.stringify(result.findings).includes(TOKEN));
+  assert.ok(!JSON.stringify(result.findings).includes(credential));
 });
 
 test('repo/hardcoded-token makes the actions checkout header informational', async (t) => {
