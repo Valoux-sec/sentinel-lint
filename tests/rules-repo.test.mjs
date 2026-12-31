@@ -111,6 +111,9 @@ test('repo/hardcoded-token keeps vendor tokens critical inside CI shapes except 
   const cases = [
     ['gitlab vendor', `[remote "origin"]\n\turl = https://gitlab-ci-token:${personal}@example.com/owner/repo.git\n`, 'critical'],
     ['bearer vendor', `[http]\n\textraheader = AUTHORIZATION: bearer ${personal}\n`, 'critical'],
+    ['bearer vendor with realm', `[http]\n\textraheader = AUTHORIZATION: bearer ${personal} realm=x\n`, 'critical'],
+    ['bearer vendor with suffix', `[http]\n\textraheader = AUTHORIZATION: bearer ${personal}-x\n`, 'critical'],
+    ['gitlab encoded vendor', `[remote "origin"]\n\turl = https://gitlab-ci-token:${personal}%2Dx@example.com/owner/repo.git\n`, 'critical'],
     ['checkout vendor', `[http]\n\textraheader = AUTHORIZATION: basic ${personalBasic}\n`, 'critical'],
     ['checkout actions', `[http]\n\textraheader = AUTHORIZATION: basic ${actionsBasic}\n`, 'info'],
   ];
@@ -146,6 +149,9 @@ test('repo/hardcoded-token leaves safe git config shapes quiet', async (t) => {
       '\textraheader = AUTHORIZATION:',
       '\textraheader = AUTHORIZATION: basic',
       '\textraheader = AUTHORIZATION: bearer',
+      '\textraheader = AUTHORIZATION: token',
+      '\textraheader = AUTHORIZATION: Digest',
+      '\textraheader = AUTHORIZATION: Basic realm="x"',
       '\textraheader = AUTHORIZATION: basic ${GIT_TOKEN}',
       '',
     ].join('\n'),

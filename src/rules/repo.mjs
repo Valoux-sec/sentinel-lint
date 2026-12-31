@@ -331,10 +331,6 @@ function madeUpTokenValue(value, isMadeUp) {
   return findTokenMatches(value).some((match) => match.value === value && isMadeUp(match));
 }
 
-function vendorTokenValue(value) {
-  return findTokenMatches(value).some((match) => match.value === value);
-}
-
 /** Passwords in scheme://user:password@host addresses in one active config line. */
 function urlPasswordsIn(active, lineStart, isMadeUp) {
   const found = [];
@@ -350,7 +346,7 @@ function urlPasswordsIn(active, lineStart, isMadeUp) {
     found.push({
       index: lineStart + userinfoStart + separator + 1,
       length: password.length,
-      kind: isCiShape('urlUser', user) && !vendorTokenValue(decoded) ? 'ci' : 'url',
+      kind: isCiShape('urlUser', user) && findTokenMatches(decoded).length === 0 ? 'ci' : 'url',
     });
   }
   return found;
@@ -381,8 +377,9 @@ function authorizationValue(value, isMadeUp) {
   }
 
   const scheme = parts[0].toLowerCase();
-  if (parts.length === 1 && (scheme === 'basic' || scheme === 'bearer')) return null;
-  if (isCiShape('scheme', scheme)) return { ci: !vendorTokenValue(material) };
+  if (parts.length === 1) return null;
+  if (/^realm\s*=\s*(?:"(?:\\.|[^"])*"|[^\s,]+)$/i.test(material)) return null;
+  if (isCiShape('scheme', scheme)) return { ci: findTokenMatches(material).length === 0 };
 
   const basic = decodedBasicCredential(credential);
   if (basic !== null) {
@@ -390,7 +387,9 @@ function authorizationValue(value, isMadeUp) {
     const password = separator === -1 ? basic : basic.slice(separator + 1);
     if (password.length === 0 || isPlaceholderSecret(password) || madeUpTokenValue(password, isMadeUp)) return null;
     const checkoutUser = isCiShape('basicUser', basic.slice(0, separator));
-    return { ci: checkoutUser && (!vendorTokenValue(password) || password.startsWith('ghs_')) };
+    const vendorMatches = findTokenMatches(password);
+    const actionsToken = vendorMatches.length === 1 && vendorMatches[0].value.startsWith('ghs_');
+    return { ci: checkoutUser && (vendorMatches.length === 0 || actionsToken) };
   }
   return { ci: false };
 }

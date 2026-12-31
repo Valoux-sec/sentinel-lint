@@ -2462,15 +2462,16 @@ In `.git/config`, an address with a nonempty password part, as in
 `https://user:password@host/owner/repo.git`, and an active `http` `extraheader`
 with an `Authorization:` value count as credentials even when they match no
 vendor shape. SSH style `git@host:` addresses, a user name without a password,
-an empty password, `${...}` and other placeholders, a bare `basic` or `bearer`
-scheme word, and credential helper settings stay quiet. The value is never copied into a
+an empty password, `${...}` and other placeholders, a bare authorization
+scheme word, a realm-only authorization value, and credential helper settings stay quiet. The value is never copied into a
 message, JSON, SARIF, a fix diff, a diagnostic or a baseline.
 
 Three CI credential shapes are informational: an address user name that is exactly
 `gitlab-ci-token`, an `Authorization: bearer` value, and an
 `Authorization: basic` value that decodes as an `x-access-token:` credential.
-These are the shapes used by GitLab Runner, Azure Pipelines `persistCredentials`
-and `actions/checkout`. The choice is based
+These are the GitLab Runner address shape, the `Authorization: bearer` value
+that Azure Pipelines documents, and the basic checkout shape `actions/checkout`
+writes. The choice is based
 only on the shape in the file, never on environment variables or on how the line
 got there. It does not fail the default `warning` threshold. A value matching a
 vendor token pattern stays critical in these shapes, except the short lived
