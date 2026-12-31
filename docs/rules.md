@@ -2466,11 +2466,11 @@ an empty password, `${...}` and other placeholders, a bare `basic` or `bearer`
 scheme word, and credential helper settings stay quiet. The value is never copied into a
 message, JSON, SARIF, a fix diff, a diagnostic or a baseline.
 
-Four CI credential shapes are informational: an address user name that is exactly
-`gitlab-ci-token` or `x-token-auth`, an `Authorization: bearer` value, and an
+Three CI credential shapes are informational: an address user name that is exactly
+`gitlab-ci-token`, an `Authorization: bearer` value, and an
 `Authorization: basic` value that decodes as an `x-access-token:` credential.
-These are the shapes used by GitLab Runner, Bitbucket access token git addresses,
-Azure Pipelines `persistCredentials` and `actions/checkout`. The choice is based
+These are the shapes used by GitLab Runner, Azure Pipelines `persistCredentials`
+and `actions/checkout`. The choice is based
 only on the shape in the file, never on environment variables or on how the line
 got there. It does not fail the default `warning` threshold; every other
 credential here is critical. Current versions of `actions/checkout` can put the

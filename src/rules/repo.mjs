@@ -259,7 +259,7 @@ const GIT_HEADER_MESSAGE =
 const GIT_CI_MESSAGE =
   'A credential in a shape written by a CI system is stored in the local .git/config file, which is not part of the repository. It is informational so a healthy CI checkout does not fail. Remove it, rotate the credential, and use a new token when it is not temporary.';
 const CI_CREDENTIAL_SHAPES = [
-  ['urlUser', ['gitlab-ci-token', 'x-token-auth']],
+  ['urlUser', ['gitlab-ci-token']],
   ['basicUser', ['x-access-token']],
   ['scheme', ['bearer']],
 ];

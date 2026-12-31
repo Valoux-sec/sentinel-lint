@@ -42,6 +42,19 @@ test('repo/hardcoded-token flags a password in a root git remote address once', 
   assert.ok(!JSON.stringify(result.findings).includes(password));
 });
 
+test('repo/hardcoded-token keeps an unconfirmed x-token-auth remote password critical', async (t) => {
+  const password = `synthetic-password-${'123'}`;
+  const result = await scanTree(t, {
+    '.git/config': `[remote "origin"]
+	url = https://x-token-auth:${password}@bitbucket.org/workspace/repo.git
+`,
+  });
+  const findings = byRule(result, 'repo/hardcoded-token');
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].severity, 'critical');
+  assert.ok(!JSON.stringify(result.findings).includes(password));
+});
+
 test('repo/hardcoded-token does not repeat a vendor token inside a git remote password', async (t) => {
   const result = await scanTree(t, {
     '.git/config': `[remote "origin"]\n\turl = https://x-access-token:${TOKEN}@github.com/owner/repo.git\n`,
@@ -71,7 +84,6 @@ test('repo/hardcoded-token makes CI credential shapes informational with one mes
   const basic = Buffer.from(`x-access-token:${password}`, 'utf8').toString('base64');
   const cases = {
     gitlab: `[remote "origin"]\n\turl = https://gitlab-ci-token:${password}@example.com/owner/repo.git\n`,
-    bitbucket: `[remote "origin"]\n\turl = https://x-token-auth:${password}@bitbucket.org/workspace/repo.git\n`,
     azure: `[http]\n\textraheader = AUTHORIZATION: bearer ${password}\n`,
     checkout: `[http]\n\textraheader = AUTHORIZATION: basic ${basic}\n`,
   };
