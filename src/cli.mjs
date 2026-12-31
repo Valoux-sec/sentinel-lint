@@ -782,6 +782,7 @@ const STARTER_CONFIG = {
   failOn: 'warning',
   include: [],
   exclude: [],
+  fileTypes: {},
   rules: {},
   plugins: [],
   trustedActions: [],

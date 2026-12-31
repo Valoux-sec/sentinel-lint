@@ -246,8 +246,10 @@ scripts into `env:`, or quotes a variable that is already known to be one shell
 word. It leaves every case it is not sure about alone and says why.
 
 Turn rules on or off, change their severity or ignore one line with the options
-in [docs/configuration.md](docs/configuration.md). Add rules for your own team
-with a [plugin](docs/plugins.md).
+in [docs/configuration.md](docs/configuration.md). Tell the scanner what an
+unusually named workflow, Dockerfile, manifest or MCP file is with
+[`fileTypes`](docs/configuration.md#file-types-for-unusual-names). Add rules for
+your own team with a [plugin](docs/plugins.md).
 
 ### Pin actions to commits
 

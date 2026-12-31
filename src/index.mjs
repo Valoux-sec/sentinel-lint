@@ -10,6 +10,8 @@ export { VERSION } from './version.mjs';
 
 export { loadConfig, validateConfig, ConfigError, CONFIG_FILE, DEFAULT_CONFIG } from './config.mjs';
 
+export { FILE_TYPE_KINDS } from './file-types.mjs';
+
 export {
   defineRule,
   SEVERITIES,

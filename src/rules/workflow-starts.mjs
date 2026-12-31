@@ -307,15 +307,16 @@ function startsInYaml(yaml) {
 
 function startsInFile(file, models) {
   if (!mayStartWorkflow(file)) return [];
-  const isYaml = YAML_RE.test(file.path);
+  const isYaml = YAML_RE.test(file.path) || file.mappedFileTypes?.includes('workflow') === true;
   const yaml = isYaml ? (models.get(file.path)?.yaml ?? readYaml(file.text, { maxCharacters: MAX_WORKFLOW_CHARACTERS, maxLines: MAX_WORKFLOW_LINES })) : null;
   if (yaml !== null && yaml.errors.length === 0 && !yaml.truncated) return startsInYaml(yaml).map((start) => ({ ...start, file: file.path }));
   return startsIn(file.text, !isYaml).map(({ offset, ...start }) => ({ ...start, file: file.path, ...positionOf(file.text, offset) }));
 }
 
 /** True when a text can hold a start. In YAML, an escape can stand between the words. */
-export function mayStartWorkflow({ path, text }) {
-  return !DOCUMENT_RE.test(path) && (YAML_RE.test(path) ? /workflow|dispatch/i.test(text) : text.search(START_RE) !== -1);
+export function mayStartWorkflow({ path, text, mappedFileTypes = [] }) {
+  const isYaml = YAML_RE.test(path) || mappedFileTypes.includes('workflow');
+  return !DOCUMENT_RE.test(path) && (isYaml ? /workflow|dispatch/i.test(text) : text.search(START_RE) !== -1);
 }
 
 function positionOf(text, offset) {

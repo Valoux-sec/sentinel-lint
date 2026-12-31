@@ -140,7 +140,7 @@ const scriptInjection = defineRule({
     reportWorkflowDiagnostics(ctx, model);
     const findings = [];
     const seen = new Map();
-    const constrained = constrainedWorkflowInputs(model, ctx.path);
+    const constrained = constrainedWorkflowInputs(model, ctx.path, ctx.file);
     for (const { node, step, scope } of scriptsOf(model)) {
       for (const found of untrustedExpressions(node, scope)) {
         if (printsConstrainedInputs(found.described, constrained)) continue;
@@ -172,7 +172,7 @@ const githubScriptInjection = defineRule({
     reportWorkflowDiagnostics(ctx, model);
     const findings = [];
     const seen = new Map();
-    const constrained = constrainedWorkflowInputs(model, ctx.path);
+    const constrained = constrainedWorkflowInputs(model, ctx.path, ctx.file);
     for (const step of model.steps) {
       for (const node of step.githubScripts) {
         for (const found of describeScript(node, step.scope)) {
@@ -205,9 +205,9 @@ const MAX_ENV_EVIDENCE_PATHS = 64;
  * documentation does not state that every dispatch path rejects values outside
  * its options.
  */
-function constrainedWorkflowInputs(model, path) {
+function constrainedWorkflowInputs(model, path, file) {
   const safe = new Set();
-  if (!/(?:^|\/)\.github\/workflows\/[^/]+\.ya?ml$/i.test(path)) return safe;
+  if (!/(?:^|\/)\.github\/workflows\/[^/]+\.ya?ml$/i.test(path) && file?.mappedFileTypes?.includes('workflow') !== true) return safe;
   const control = model.control;
   const triggers = [...(control?.triggerNames ?? [])];
   if (triggers.length === 0 || triggers.some((name) => name !== 'workflow_dispatch' && name !== 'workflow_call')) return safe;
@@ -351,7 +351,7 @@ const expressionDataflow = defineRule({
     reportWorkflowDiagnostics(ctx, model);
     const findings = [];
     const analyzed = new Map();
-    const constrainedInputs = constrainedWorkflowInputs(model, ctx.path);
+    const constrainedInputs = constrainedWorkflowInputs(model, ctx.path, ctx.file);
     const { scopes: outputScopes } = followOutputs(model, {
       file: ctx.path,
       isClean: (value, scope) => isConstrained(value, constrainedInputs, scope),
@@ -1355,7 +1355,7 @@ const envFileInjection = defineRule({
     reportWorkflowDiagnostics(ctx, model);
     const findings = [];
     const seen = new Map();
-    const constrained = constrainedWorkflowInputs(model, ctx.path);
+    const constrained = constrainedWorkflowInputs(model, ctx.path, ctx.file);
 
     for (const { node, step, scope } of scriptsOf(model)) {
       if (!GITHUB_FILE_TARGET_RE.test(node.value)) continue;

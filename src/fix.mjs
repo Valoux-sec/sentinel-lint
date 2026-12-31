@@ -13,6 +13,7 @@ import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { DEFAULT_CONFIG } from './config.mjs';
+import { fileTypesForFile, ruleCoversFileType } from './file-types.mjs';
 import { planPosixScript, planPowerShellScript } from './fix-shell.mjs';
 import { matchesAnyGlob } from './globs.mjs';
 import { buildIgnoreMap } from './ignore.mjs';
@@ -723,12 +724,13 @@ function planDataflowStep(file, model, step, targets) {
 const CHECK_RULES = BUILTIN_RULES.filter((rule) => rule.category === 'actions' && rule.scope === 'file');
 
 /** Unsuppressed findings per actions rule, and the diagnostics of those rules. */
-function checkText(filePath, text) {
-  const file = { path: filePath, name: path.posix.basename(filePath), ext: path.posix.extname(filePath), size: text.length, text };
+function checkText(filePath, text, mappedTypes = []) {
+  const base = { path: filePath, name: path.posix.basename(filePath), ext: path.posix.extname(filePath), size: text.length, text };
+  const file = { ...base, fileTypes: fileTypesForFile(base, mappedTypes), mappedFileTypes: [...mappedTypes] };
   const ignores = buildIgnoreMap(text);
   const counts = new Map();
   for (const rule of CHECK_RULES) {
-    if (!matchesAnyGlob(filePath, rule.appliesTo)) continue;
+    if (!matchesAnyGlob(filePath, rule.appliesTo) && !mappedTypes.some((kind) => ruleCoversFileType(rule, kind))) continue;
     const seen = new Set();
     const diagnostic = (code) => counts.set(`${rule.id} ${code}`, 1);
     const ctx = {
@@ -744,11 +746,11 @@ function checkText(filePath, text) {
 }
 
 /** True when the edit took away the given findings of each rule and changed nothing for the others. */
-export function passesCheck(filePath, before, after, fixedCount, ruleId = FIXABLE_RULE) {
+export function passesCheck(filePath, before, after, fixedCount, ruleId = FIXABLE_RULE, mappedTypes = []) {
   const fixedCounts = fixedCount instanceof Map ? fixedCount : new Map([[ruleId, fixedCount]]);
-  const expected = checkText(filePath, before);
+  const expected = checkText(filePath, before, mappedTypes);
   for (const [rule, count] of fixedCounts) expected.set(rule, (expected.get(rule) ?? 0) - count);
-  const actual = checkText(filePath, after);
+  const actual = checkText(filePath, after, mappedTypes);
   return expected.size === actual.size && [...expected].every(([key, count]) => actual.get(key) === count);
 }
 
@@ -870,7 +872,7 @@ function planFile(source, findings, maxFileSize) {
   if (Buffer.byteLength(after) + 3 > maxFileSize) return skipAll(REASONS.size);
   const fixedCounts = new Map();
   for (const entry of fixed) fixedCounts.set(entry.target.finding.ruleId, (fixedCounts.get(entry.target.finding.ruleId) ?? 0) + 1);
-  if (!passesCheck(source.path, text, after, fixedCounts)) return skipAll(REASONS.verify);
+  if (!passesCheck(source.path, text, after, fixedCounts, FIXABLE_RULE, source.mappedFileTypes ?? [])) return skipAll(REASONS.verify);
   return {
     edits,
     after,
