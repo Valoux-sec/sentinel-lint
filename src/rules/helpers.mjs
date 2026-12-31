@@ -5,6 +5,7 @@
  * findings, which keeps every rule deterministic and easy to unit test.
  */
 
+import { textHasMcpServers } from '../file-types.mjs';
 import { getMembers, parseJsonDocument } from '../json-pos.mjs';
 import { noteLimit } from '../limits.mjs';
 import { MCP_NAMES } from '../surfaces.mjs';
@@ -21,18 +22,13 @@ const MCP_SNIFF_CACHE = new WeakMap();
  */
 export function isMcpConfigFile(file) {
   if (file === null || typeof file !== 'object') return false;
+  if (Array.isArray(file.fileTypes) && file.fileTypes.includes('mcp')) return true;
   const name = (file.name ?? '').toLowerCase();
   if (MCP_NAMES.has(name)) return true;
   if (!name.endsWith('.json')) return false;
   if (MCP_SNIFF_CACHE.has(file)) return MCP_SNIFF_CACHE.get(file);
   const text = String(file.text ?? '');
-  let matched = text.includes('"mcpServers"');
-  if (!matched && text.includes('\\u')) {
-    const decoded = text.replace(/\\u([0-9a-fA-F]{4})/g, (_match, hex) =>
-      String.fromCharCode(Number.parseInt(hex, 16)),
-    );
-    matched = decoded.includes('"mcpServers"');
-  }
+  const matched = textHasMcpServers(text);
   MCP_SNIFF_CACHE.set(file, matched);
   return matched;
 }

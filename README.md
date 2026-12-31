@@ -32,7 +32,7 @@ also finds committed credentials, such as cloud keys and database passwords,
 and credentials stored in the local `.git/config` of a scanned checkout. It
 tells you what is wrong, where it is and how to fix it.
 
-It ships **102 security rules**, scans offline and has no runtime dependencies.
+It ships **103 security rules**, scans offline and has no runtime dependencies.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/.github/assets/demo.png" width="820" alt="sentinel-lint scanning the bundled vulnerable example and reporting one critical, two error and one warning finding">
@@ -102,12 +102,12 @@ or drive the read only MCP server in a repository you do not trust; see
 | GitLab CI | 1 | Job images with no tag or on `latest` |
 | MCP manifests | 8 | Plaintext credentials, unpinned packages, whole-disk file access |
 | Source hygiene | 20 | Committed tokens and `.env` files, `eval`, unsafe HTML, shell injection, disabled TLS or JWT verification, Python `shell=True` |
-| Supply chain | 6 | Risky install lifecycle scripts, git/HTTP/`file:`/shorthand dependencies in `package.json`, npm without TLS verification, pip `extra-index-url`, `trusted-host` or a plain `http://` index |
+| Supply chain | 7 | Risky install lifecycle scripts, git/HTTP/`file:`/shorthand dependencies in `package.json`, npm without TLS verification, pip `extra-index-url`, `trusted-host`, a plain `http://` index or a package from a plain `http://` address |
 | Terraform | 19 | S3 buckets with a public ACL, with public ACL blocking turned off or with versioning turned off, DynamoDB tables with point-in-time recovery turned off, EBS volumes, RDS databases, DocumentDB, Neptune and Redshift clusters with encryption turned off, ElastiCache replication groups with at-rest encryption turned off, MemoryDB clusters with TLS turned off, load balancer listeners on plain HTTP, public RDS databases, Redshift clusters and DMS replication instances, security groups that open SSH, RDP or all ports to the internet, KMS keys with rotation turned off |
 | Attack chains | 1 | Weak CI combined with risky agent or MCP settings in one repository |
 
 <details>
-<summary><b>See all 102 rules</b></summary>
+<summary><b>See all 103 rules</b></summary>
 
 | Rule | Severity | Catches |
 | ---- | -------- | ------- |
@@ -193,6 +193,7 @@ or drive the read only MCP server in a repository you do not trust; see
 | [`supply-chain/npmrc-strict-ssl-off`](docs/rules.md#supply-chainnpmrc-strict-ssl-off) | error | `.npmrc` disables TLS verification or sets a registry without HTTPS |
 | [`supply-chain/pip-extra-index-url`](docs/rules.md#supply-chainpip-extra-index-url) | warning | `requirements*.txt` or `pip.conf` uses `extra-index-url` (dependency confusion risk) |
 | [`supply-chain/pip-http-index-url`](docs/rules.md#supply-chainpip-http-index-url) | warning | pip package index uses plaintext HTTP |
+| [`supply-chain/pip-http-requirement`](docs/rules.md#supply-chainpip-http-requirement) | warning | pip direct requirement downloads a package over plaintext HTTP |
 | [`supply-chain/pip-trusted-host`](docs/rules.md#supply-chainpip-trusted-host) | error | pip `trusted-host` turns off certificate checks for a package host |
 | [`terraform/public-bucket-acl`](docs/rules.md#terraformpublic-bucket-acl) | critical | S3 bucket ACL grants public access or public ACL blocking is disabled |
 | [`terraform/unencrypted-ebs-volume`](docs/rules.md#terraformunencrypted-ebs-volume) | warning | EBS volume explicitly disables encryption at rest |
@@ -246,8 +247,10 @@ scripts into `env:`, or quotes a variable that is already known to be one shell
 word. It leaves every case it is not sure about alone and says why.
 
 Turn rules on or off, change their severity or ignore one line with the options
-in [docs/configuration.md](docs/configuration.md). Add rules for your own team
-with a [plugin](docs/plugins.md).
+in [docs/configuration.md](docs/configuration.md). Tell the scanner what an
+unusually named workflow, Dockerfile, manifest or MCP file is with
+[`fileTypes`](docs/configuration.md#file-types-for-unusual-names). Add rules for
+your own team with a [plugin](docs/plugins.md).
 
 ### Pin actions to commits
 

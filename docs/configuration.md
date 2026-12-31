@@ -10,6 +10,16 @@ commas are accepted.
   "failOn": "warning",
   "include": [],
   "exclude": ["vendor/**", "tests/fixtures/**"],
+  "fileTypes": {
+    "Containerfile-*": "dockerfile",
+    ".github/workflows/*.yml.j2": "workflow",
+    "compose.staging.yml.j2": "compose",
+    "deploy.yaml.in": "kubernetes",
+    "main.tf.tmpl": "terraform",
+    "runner.py.j2": "python",
+    "scripts/*.sh.tmpl": "shell",
+    "mcp-servers.*.json": "mcp"
+  },
   "rules": {
     "repo/missing-security-policy": "off",
     "actions/unpinned-action": "error"
@@ -52,6 +62,75 @@ requires file-transfer-only content with a cross-stage copy proven through a
 numeric stage index. Named stage references are not proof because a Docker
 named build context can override them. Setting a rule
 itself to `off` remains the broad opt out.
+
+## File types for unusual names
+
+Some projects keep a security relevant file under a generated or environment
+specific name. `fileTypes` maps a repository relative glob to the kind of file
+it is:
+
+| Kind | Files it names |
+| ---- | -------------- |
+| `workflow` | A GitHub Actions workflow |
+| `compose` | A Compose YAML file |
+| `dockerfile` | A Dockerfile or compatible container build file |
+| `kubernetes` | A Kubernetes YAML manifest |
+| `terraform` | Terraform HCL |
+| `python` | Python source |
+| `shell` | POSIX shell source |
+| `mcp` | An MCP client manifest |
+
+Patterns use the same glob syntax as `include` and `exclude`. A pattern without
+a slash also matches in subfolders. More than one pattern can match one file,
+and one file can have several kinds. A natural match never goes away: when a
+real workflow is also mapped to `kubernetes`, the workflow rules and the
+Kubernetes rules both read it. A mapping cannot rename a file away from its
+natural kind, turn a rule off, loosen an exclusion or load code. `exclude` is
+still read first and always wins.
+
+The mapping is additive, so it does not give an untrusted repository a way to
+hide content from the scanner. At most it makes more files security relevant
+within the existing size, count and memory limits. The warning about plugins
+still stands because plugins are code.
+
+In a scan of a folder, patterns that match no file are reported together in
+one `unused-file-type-pattern` diagnostic. It is not an error and does not
+make the scan incomplete, so a shared configuration can name files that exist
+only in some projects. Scans of one file and `--changed` scans do not report
+it, because most repository-wide patterns normally match nothing there.
+
+For a mapped file, rule coverage is decided with one canonical probe path for
+its kind. A plugin rule narrowed to one place, such as `scripts/*.sh`, can
+therefore apply to natural shell files there without applying to a mapped file
+somewhere else. Broad format globs such as `**/*.sh` do apply.
+
+When the scan target is one file, patterns are matched against the path that
+scan uses. Outside `.github` that is often only the file's basename.
+
+`fileTypes` tells the scanner how to read the bytes that are in the repository;
+it does not render the file first. An unrendered template with `{{ ... }}` is
+not valid YAML or JSON in many cases. A mapped YAML file with template markup
+reports a `yaml-syntax` diagnostic instead of being silently accepted, whether
+or not the unrendered text happens to parse as a YAML structure. A GitHub
+`${{ ... }}` expression is workflow syntax and is not mistaken for template
+markup. Rules can still read the parts that look valid, but findings in
+generated files are about the
+unrendered text. The reliable pattern is to render the template in CI and
+scan the rendered output.
+
+Choose the kind by format, not only by purpose. Terraform rules read HCL, so a
+`.tf.json` file must not be mapped to `terraform`; sentinel-lint does not parse
+the JSON form of Terraform today. Python rules read Python source, not a Python
+bytecode or requirements file. The current built in pack has no shell-only rule,
+so `shell` is mainly useful for plugin rules whose `appliesTo` names `**/*.sh`.
+The kind is still part of the public file metadata and is ready for shell rules
+added later.
+
+Rules and plugins receive the result on each file as `file.fileTypes`, with
+natural and mapped kinds in canonical order, and as `file.mappedFileTypes`,
+with only the kinds added by this setting. Plugin `match` functions can use
+them when the built in name patterns are not enough. The fix planner uses the
+same mapping when it verifies an edit to a mapped workflow.
 
 ## Findings in tests
 
@@ -133,7 +212,10 @@ limit or put paths that you do not want to check into `exclude`. Files that
 are excluded, binary files and other large files do not make a scan incomplete.
 
 Security relevant files are read before all others, so `maxFiles` never hides
-them behind ordinary files.
+them behind ordinary files. Every file given a kind by `fileTypes` is security
+relevant to the walker, so it is read early too. Binary content in one is
+decoded leniently rather than skipped. If one is too large or is a link to an
+unread file, the scan says so instead of skipping it silently.
 
 The texts of all files stay in memory during a scan. They may take 40 percent of the
 memory that Node.js allows itself, and at most 1 GB. A character takes one byte, or two
@@ -154,12 +236,12 @@ Nothing is left out. More memory for Node.js makes such a scan fast again.
 Folders such as `node_modules`, `dist` and `vendor` are skipped. `.git` is
 skipped too, except that `config` is read when it is a regular file directly
 below the scan root. Links, `gitdir:` files, nested repository metadata and
-included git config files are not followed. In a folder named `build`
-only Dockerfiles are read, at any depth, because such a folder can hold
-source or output. Folders in it that are too deep, cannot be read or are over the
-limit for files and folders are left out and do not make a scan incomplete. Only one
-that cannot be read because too many files are open does. Put `build/**` into
-`exclude` to leave all of it out.
+included git config files are not followed. In a folder named `build` only
+Dockerfiles and files explicitly named by `fileTypes` are read, at any depth,
+because such a folder can hold source or output. Folders in it that are too
+deep, cannot be read or are over the limit for files and folders are left out
+and do not make a scan incomplete. Only one that cannot be read because too
+many files are open does. Put `build/**` into `exclude` to leave all of it out.
 
 Below `.github` only `.git` and `node_modules` are skipped, and a `build` folder is
 read in full. A `.github` inside a `build` folder is limited to Dockerfiles too.

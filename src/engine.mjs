@@ -8,6 +8,7 @@
 
 import { getHeapStatistics } from 'node:v8';
 import { DEFAULT_CONFIG, isPlainObject } from './config.mjs';
+import { ruleCoversFileType } from './file-types.mjs';
 import { matchesAnyGlob } from './globs.mjs';
 import { buildIgnoreMap, hasIgnoreMarkers } from './ignore.mjs';
 import { withLimits } from './limits.mjs';
@@ -133,6 +134,7 @@ export async function scan(options = {}) {
     exclude: Array.isArray(config.exclude) ? config.exclude : [],
     maxFileSize: config.maxFileSize ?? DEFAULT_CONFIG.maxFileSize,
     maxFiles: config.maxFiles ?? DEFAULT_CONFIG.maxFiles,
+    fileTypes: isPlainObject(config.fileTypes) ? config.fileTypes : {},
     pinned: options.pinned === true,
   });
 
@@ -497,7 +499,10 @@ export async function scan(options = {}) {
   }
 
   // Only an input of a workflow that is started by hand can come from such a script.
-  const isStartable = walked.workflowsRead && walked.files.some((file) => /^\.github\/workflows\//i.test(file.path) && file.text.includes('workflow_dispatch'));
+  const isStartable = walked.workflowsRead && walked.files.some((file) => (
+    (/^\.github\/workflows\//i.test(file.path) || file.mappedFileTypes?.includes('workflow') === true)
+    && file.text.includes('workflow_dispatch')
+  ));
   const unscanned = isStartable ? await findUnscannedStarts(walked.unscanned, { pinned: options.pinned === true }) : undefined;
 
   startWorkflowScan();
@@ -525,7 +530,10 @@ export async function scan(options = {}) {
 
     for (const file of walked.files) {
       const hasGlobs = rule.appliesTo.length > 0;
-      if (hasGlobs && !matchesAnyGlob(file.path, rule.appliesTo)) continue;
+      if (hasGlobs && !matchesAnyGlob(file.path, rule.appliesTo)) {
+        const mappedTypes = Array.isArray(file.mappedFileTypes) ? file.mappedFileTypes : [];
+        if (!mappedTypes.some((kind) => ruleCoversFileType(rule, kind))) continue;
+      }
 
       if (rule.match !== null) {
         let matched = false;
