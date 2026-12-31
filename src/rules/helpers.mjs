@@ -164,7 +164,7 @@ export function looksRandomEncoded(value) {
 }
 
 /** One repeated character after a known token prefix, as in "sk-xxxx". */
-const REPEATED_SAMPLE_RE = /^(?:sk|pk|ghp|gho|ghu|ghs|ghr|xox[baprs]?)[-_]([A-Za-z0-9])\1{2,}$/i;
+const REPEATED_SAMPLE_RE = /^(?:(?:sk|pk|ghp|gho|ghu|ghs|ghr|xox[baprs]?)[-_]|(?:[A-Za-z0-9]{1,20}-)?(?:glpat|gloas|gldt|glrt|glrtr|glptt|glft|glimt|glagent|glwt|glsoat|glffct|glhcat|glrct|gljsrt|glsat|gliamat|gliamrt|gliamac)-|GR1348941)([A-Za-z0-9])\1{2,}$/i;
 
 /** A word that describes itself as a placeholder rather than a value. */
 const SELF_DESCRIBING_RE = /^(?:(?:add|insert|put|paste|enter|use)[-_ ])?your[-_ ]|^\[your[-_ ][^\]]*\]$|^(?:replace[-_ ]with|fill[-_ ]in|change[-_ ]me)(?:[-_ ]|$)|(?:^|[-_ ])(?:placeholder|not[-_ ]a[-_ ]real)(?:[-_ ]|$)/i;

@@ -114,6 +114,8 @@ test('isPlaceholderSecret accepts environment references and obvious dummies', (
     'redacted',
     'dummy',
     'xxxxxx',
+    `glpat-${'x'.repeat(20)}`,
+    `acme-glpat-${'x'.repeat(20)}`,
   ]) {
     assert.equal(isPlaceholderSecret(value), true, value);
   }
