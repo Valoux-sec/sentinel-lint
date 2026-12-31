@@ -4,11 +4,13 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-31
+
 ### Added
 
 - Added the `fileTypes` configuration for unusually named files. A glob can mark a file as a `workflow`, `compose`, `dockerfile`, `kubernetes`, `terraform`, `python`, `shell` or `mcp` file. The mapping only adds the rules of that kind: natural matches still run, exclusions still win, an unmatched pattern is one non-fatal diagnostic in a folder scan, and mapped YAML templates report `yaml-syntax` instead of silence.
 - Added `actions/missing-timeout-minutes` (CWE-770), an informational rule that reports a workflow job with no `timeout-minutes` on the job or on every step. Reusable workflow call jobs are skipped, every explicit value counts as a choice, YAML aliases and merge keys are resolved, and there is no autofix because the right duration depends on the project. Most repositories get new findings from it. They fail a build only where the threshold is `info` (`failOn: "info"`, or `fail-on: low` in the Action); set the rule to `off` there, or give the jobs a limit.
-- Added `supply-chain/pip-http-requirement` (CWE-319), which reports a direct requirement in `requirements*.txt` or `constraints*.txt` that downloads a package over plain `http://`, such as `demo @ http://packages.example.com/demo.whl`.
+- Added `supply-chain/pip-http-requirement` (CWE-319), which reports a direct requirement in `requirements*.txt` or `constraints*.txt` that downloads a package over plain `http://`, such as `demo @ http://packages.example.com/demo.whl`. Contributed by [@felixotieno1011-art](https://github.com/felixotieno1011-art) in [#321](https://github.com/draarivpatel-ui/sentinel-lint/pull/321).
 
 ### Changed
 
@@ -557,7 +559,10 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - Repositories using external fetch or browser MCP servers beside privileged filesystem, shell or git servers may see new findings. Prefer read-only or sandboxed server configuration.
 - Safer double-quoted env references remain accepted, but unsafe unquoted, command-position, eval, source and shell `-c` uses can now fail scans at error severity.
 
-[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.22.0...HEAD
+[0.22.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.21.0...v0.22.0
+[0.21.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.20.0...v0.21.0
+[0.20.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.16.0...v0.17.0
