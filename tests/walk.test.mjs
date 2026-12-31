@@ -58,6 +58,8 @@ test('include and exclude globs govern the root git config like another file', a
   assert.deepEqual(await read({ include: ['.git/config'] }), ['.git/config']);
   assert.deepEqual(await read({ exclude: ['.git/**'] }), ['keep.txt']);
   assert.deepEqual(await read({ exclude: ['.git'] }), ['keep.txt']);
+  const excluded = await walkRepository(root, { exclude: ['.git/**'] });
+  assert.equal(excluded.unscanned.some((place) => place.relative === '.git/config'), false);
 });
 
 test('a root gitdir file is not followed', async (t) => {
@@ -70,7 +72,7 @@ test('a root gitdir file is not followed', async (t) => {
   const walked = await walkRepository(path.join(base, 'repo'));
   assert.deepEqual(
     walked.files.map((file) => file.path),
-    ['keep.txt'],
+    ['.git', 'keep.txt'],
   );
 });
 

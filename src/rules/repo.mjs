@@ -361,7 +361,7 @@ function authorizationValue(value) {
     const password = separator === -1 ? basic : basic.slice(separator + 1);
     if (password.length === 0 || isPlaceholderSecret(password)) return null;
   }
-  return { credential, checkout: basic !== null && basic.startsWith('x-access-token:') && basic.length > 'x-access-token:'.length };
+  return { checkout: basic !== null && basic.startsWith('x-access-token:') && basic.length > 'x-access-token:'.length };
 }
 
 /**
@@ -401,7 +401,7 @@ function overlaps(match, span) {
 }
 
 function gitTokenMessage(kind) {
-  return `Hardcoded ${kind} is stored in the local .git/config file, which is not part of the repository. Remove it, rotate the credential, and use a new token.`;
+  return `Hardcoded ${kind} is stored in the local .git/config file, which is not part of the repository. Remove it (for a remote address, with git remote set-url), rotate the credential, and use a new token.`;
 }
 
 const hardcodedToken = defineRule({
@@ -459,7 +459,7 @@ const hardcodedToken = defineRule({
         line,
         column,
         message: credential.kind === 'url' ? GIT_URL_MESSAGE : credential.kind === 'checkout' ? GIT_CHECKOUT_MESSAGE : GIT_HEADER_MESSAGE,
-        lesser: credential.kind === 'checkout',
+        ...(credential.kind === 'checkout' ? { lesser: true } : {}),
       });
     }
 

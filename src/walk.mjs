@@ -405,11 +405,6 @@ export async function walkRepository(root, options = {}) {
         continue;
       }
 
-      if (relativeDirectory === '' && entry.name === '.git' && entry.isFile()) {
-        stats.ignoredSkipped += 1;
-        continue;
-      }
-
       if (entry.isSymbolicLink()) {
         stats.symlinkSkipped += 1;
         if (WORKFLOW_PATH.test(relative)) workflowsRead = false;
@@ -440,7 +435,6 @@ export async function walkRepository(root, options = {}) {
                 candidates.push({ relative: configRelative, absolute: config, first: true, normalOnly: true });
               } else {
                 stats.ignoredSkipped += 1;
-                leftOut(configRelative, config);
               }
             }
           }
@@ -499,7 +493,7 @@ export async function walkRepository(root, options = {}) {
         reason = ['text-limit', `stopped after ${Math.floor(textBytes / 1e6)} MB of text in ${files.length} files`];
       }
       textBytes += size;
-    } else {
+    } else if (relative !== '.git/config') {
       leftOut(relative, absolute);
     }
     if (reason === null) continue;

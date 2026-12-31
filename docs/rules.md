@@ -2449,8 +2449,8 @@ headers. A match with a word such as `example`, `placeholder` or `your_` within
 
 A directory scan also reads `.git/config` when it is one ordinary file directly
 below the scan root. No other file under `.git` is read. A symbolic link is not
-followed, a `.git` file that points at metadata elsewhere is left unread and is
-not followed, the config of a nested repository is not read, and `include` or
+followed, a `.git` file that points at metadata elsewhere is not followed, the
+config of a nested repository is not read, and `include` or
 `includeIf` entries are not followed to other files. Credential helper files are
 outside this scan too. Include and exclude
 globs apply to `.git/config` as they do to other files. Asking for that file as
