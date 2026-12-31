@@ -316,9 +316,6 @@ export async function walkRepository(root, options = {}) {
       const decoded = decodeText(bytes, surface !== null);
       if (decoded === null) {
         stats.binarySkipped += 1;
-        if (mappedTypes.length > 0) {
-          notRead('security-file-binary', `${relative} was not read: it is binary`);
-        }
         return false;
       }
       const name = path.basename(absolute);

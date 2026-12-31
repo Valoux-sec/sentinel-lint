@@ -225,6 +225,15 @@ test('terraform python and shell mappings are read before ordinary files', async
   }
 });
 
+test('binary content in a mapped file is read leniently', async (t) => {
+  for (const kind of ['terraform', 'python', 'shell']) {
+    const result = await scanTree(t, { 'zzz-template': 'aa\0bb\0cc\0dd\0\n' }, {
+      config: configFor({ 'zzz-template': kind }),
+    });
+    assert.deepEqual(result.files.map((file) => file.path), ['zzz-template'], `${kind} was skipped`);
+  }
+});
+
 test('an oversized mapped file of every kind is reported', async (t) => {
   for (const kind of ['terraform', 'python', 'shell']) {
     const result = await scanTree(t, { 'zzz-template': 'this is too large\n' }, {
