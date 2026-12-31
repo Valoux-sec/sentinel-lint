@@ -10,6 +10,7 @@ import {
   looksLikePathOrEndpoint,
   looksLikePlaceholderLine,
   positionAt,
+  safeEvidenceLabel,
   tryParseJson,
 } from '../src/rules/helpers.mjs';
 import {
@@ -232,6 +233,14 @@ test('findTokenMatches leaves the short-lived GitLab job token out', () => {
   const jwt = `eyJ${run(20)}.eyJ${run(20)}.${run(30)}`;
   assert.deepEqual(findTokenMatches(`glcbt-ci1_${run(20)}`), []);
   assert.deepEqual(findTokenMatches(`glcbt-${jwt}`), []);
+});
+
+test('safeEvidenceLabel hides a routable GitLab token whole', () => {
+  const payload = 'aB3dE6gH9jK2mN5pQ8sT1vW4yZ7';
+  const token = `glpat-${payload}.01.${['0r03g', 'xo7s'].join('')}`;
+  const label = safeEvidenceLabel(`prefix ${token} suffix`, 200);
+  assert.equal(label, 'prefix [redacted] suffix');
+  assert.ok(!label.includes(payload));
 });
 
 // Built from parts so that this file holds no whole header for the self-scan.
