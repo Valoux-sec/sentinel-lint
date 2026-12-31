@@ -239,8 +239,8 @@ export function instructionPosition(entry, offset) {
   return { line: part.line, column: part.column + offset - part.start };
 }
 
-/** Join shell continuations, keeping the position of each trimmed part. */
-export function logicalInstructionLines(text, { includeBlank = true } = {}) {
+/** Join shell continuations, keeping the position of each trimmed part. An empty line is no instruction. */
+export function logicalInstructionLines(text) {
   const lines = String(text).split('\n').map((line) => (line.endsWith('\r') ? line.slice(0, -1) : line));
   const entries = [];
   let pending = null;
@@ -253,7 +253,7 @@ export function logicalInstructionLines(text, { includeBlank = true } = {}) {
     const segment = escapedEnd ? trimmedEnd.slice(0, -1) : line;
 
     if (pending === null) {
-      if (!includeBlank && !continued && segment.trim() === '') continue;
+      if (!continued && segment.trim() === '') continue;
       pending = { line: index + 1, text: segment };
     } else {
       pending.continuations ??= [];
@@ -343,7 +343,7 @@ const shellOverrideInstruction = defineRule({
   match: isAgentInstructionFile,
   check(ctx) {
     const findings = [];
-    for (const entry of logicalInstructionLines(ctx.text, { includeBlank: false })) {
+    for (const entry of logicalInstructionLines(ctx.text)) {
       const found = overrideInstruction(entry.text);
       if (found === null) continue;
       if (found.type === 'remote-shell') {
@@ -727,7 +727,7 @@ const exfiltrationInstruction = defineRule({
   match: isAgentInstructionFile,
   check(ctx) {
     const findings = [];
-    for (const entry of logicalInstructionLines(ctx.text, { includeBlank: false })) {
+    for (const entry of logicalInstructionLines(ctx.text)) {
       const index = exfiltrationInstructionIndex(entry.text);
       if (index === -1) continue;
       findings.push({

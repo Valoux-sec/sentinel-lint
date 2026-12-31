@@ -244,12 +244,11 @@ test('node options are read as before', () => {
   }
 });
 
-test('blank physical lines are no logical instructions when skipped', () => {
-  const text = 'first\n\n   \nsecond\n';
-  assert.equal(logicalInstructionLines(text).length, 5);
+test('an empty line is no instruction', () => {
+  const text = 'first\n\n   \nsecond \\\n\nthird\n';
   assert.deepEqual(
-    logicalInstructionLines(text, { includeBlank: false }).map((entry) => [entry.line, entry.text]),
-    [[1, 'first'], [4, 'second']],
+    logicalInstructionLines(text).map((entry) => [entry.line, entry.text]),
+    [[1, 'first'], [4, 'second  '], [6, 'third']],
   );
 });
 
