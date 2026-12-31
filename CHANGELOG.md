@@ -6,7 +6,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Fixed
 
-- `repo/hardcoded-token` runs only the token shapes whose markers are in the file. Since 0.22.0 one marker made a file pay for every GitLab shape, and scans of large projects took about half as long again. They are back at the time of 0.21.0, with the same findings.
+- `repo/hardcoded-token` runs only the token shapes whose markers are in the file. Since 0.22.0 one marker made a file pay for every GitLab shape, and four large projects took 37 to 154% longer to scan. They take as long as before again, with the same findings.
 - A GitLab token of small letters only that holds a word such as `token` or `example` counts as made up.
 
 ## [0.22.0] - 2026-12-31
