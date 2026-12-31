@@ -8,6 +8,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 - `repo/hardcoded-token` runs only the token shapes whose markers are in the file. Since 0.22.0 one marker made a file pay for every GitLab shape, and four large projects took 37 to 154% longer to scan. They take as long as before again, with the same findings.
 - A GitLab token of small letters only that holds a word such as `token` or `example` counts as made up.
+- Three files could keep a scan busy for a long time: an agent instruction file with a million empty lines, a `package.json` install command with a very long row of `node -`, and a configuration pattern with many `**/` in a row. They now scan in well under a second, with the same findings.
 
 ## [0.22.0] - 2026-12-31
 
