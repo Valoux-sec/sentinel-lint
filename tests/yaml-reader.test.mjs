@@ -77,18 +77,17 @@ test('a GitHub YAML file that template markup breaks is named as not read', asyn
     id: 'demo/read-yaml',
     title: 'Read YAML',
     severity: 'info',
-    appliesTo: ['.github/dependabot.yml', '.github/workflows/*.yml', 'k8s/*.yaml'],
+    appliesTo: ['.github/workflows/*.yml', 'k8s/*.yaml'],
     check(ctx) {
       readYamlFile(ctx);
       return [];
     },
   });
   const result = await scanTree(t, {
-    '.github/dependabot.yml': 'version: 2\nbroken: {{ item\n',
     '.github/workflows/bad.yml': 'on: push\nbroken: {{ item\n',
     'k8s/a.yaml': 'apiVersion: v1\nbroken: {{ item\n',
   }, { rules: [yamlRule] });
-  assert.deepEqual(result.incomplete.map((entry) => [entry.code, entry.message.startsWith('.github/')]), [['security-file-unread', true], ['security-file-unread', true]]);
+  assert.deepEqual(result.incomplete.map((entry) => entry.code), ['security-file-unread']);
   assert.equal(result.diagnostics.some((entry) => entry.code === 'yaml-syntax' && entry.message.startsWith('k8s/')), false);
 });
 
@@ -101,6 +100,7 @@ test('text behind an end marker is reported and still read', async (t) => {
   const { documents, errors } = readYaml('a: 1\n... # done\n---\nb: 2\n...\n');
   assert.deepEqual([documents.length, errors], [2, []]);
 });
+
 
 test('an escaped single quote is valid in double quoted YAML', async (t) => {
   const quotedRun = String.raw`      - run: "echo \'hello\'"`;

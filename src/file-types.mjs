@@ -84,13 +84,11 @@ export function isWorkflowPath(filePath) {
   return matchesAnyGlob(normalizePath(filePath), WORKFLOW_GLOBS);
 }
 
-const DEPENDABOT_PATHS = new Set(['.github/dependabot.yml', '.github/dependabot.yaml']);
-
 /** A YAML file GitHub reads from its exact path, never through a template engine. */
 export function isGithubYamlPath(filePath) {
   const normalized = normalizePath(filePath);
+  if (isWorkflowPath(normalized)) return true;
   const name = normalized.slice(normalized.lastIndexOf('/') + 1);
-  if (isWorkflowPath(normalized) || DEPENDABOT_PATHS.has(normalized)) return true;
   return (name === 'action.yml' || name === 'action.yaml')
     && (normalized === name || normalized.startsWith('.github/'));
 }
