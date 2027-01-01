@@ -481,7 +481,7 @@ test('parseArgv rejects an invalid fail-on value', () => {
 
 test('parseArgv rejects a missing option value', () => {
   assert.throws(() => parseArgv(['scan', '--format']), UsageError);
-  assert.throws(() => parseArgv(['scan', '--output', '--json']), /option "--output" needs a value/);
+  assert.throws(() => parseArgv(['scan', '--output', '--json']), /option "--output" needs a value; write --output=--json if that is the value/);
   assert.throws(() => parseArgv(['scan', '-o', '--', 'target']), /option "--output" needs a value/);
 });
 

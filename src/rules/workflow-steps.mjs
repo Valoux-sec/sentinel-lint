@@ -689,7 +689,8 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
       message: 'workflow parser input limit reached; later workflow content was not analyzed',
     });
   }
-  for (const error of yaml.errors.slice(0, 1)) {
+  // A reader limit has its own diagnostic above and is no syntax error.
+  for (const error of yaml.truncated ? [] : yaml.errors.slice(0, 1)) {
     diagnostics.push({ code: 'yaml-syntax', message: `not valid YAML at line ${error.line}, column ${error.column}: ${error.message}; the rest was still read` });
   }
   for (const step of steps) {

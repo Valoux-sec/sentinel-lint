@@ -91,3 +91,10 @@ test('a Dependabot reader limit is a work limit, not a syntax error', async (t) 
   });
   assert.deepEqual(result.incomplete.map((entry) => entry.code), ['yaml-work-limit']);
 });
+
+test('a workflow past the reader depth is a work limit, not a syntax error', async (t) => {
+  const result = await scanTree(t, {
+    '.github/workflows/deep.yml': `x: ${'['.repeat(3000)}${']'.repeat(3000)}\non: push\njobs: {}\n`,
+  });
+  assert.deepEqual([...new Set(result.incomplete.map((entry) => entry.code))], ['workflow-parser-work-limit']);
+});

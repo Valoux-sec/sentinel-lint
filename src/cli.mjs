@@ -252,7 +252,8 @@ export function parseArgv(argv) {
     if (value === null) {
       value = argv[index];
       if (value === undefined || (value !== '-' && value.startsWith('-'))) {
-        throw new UsageError(`option "--${name}" needs a value`);
+        const hint = value === undefined ? '' : `; write --${name}=${value} if that is the value`;
+        throw new UsageError(`option "--${name}" needs a value${hint}`);
       }
       index += 1;
     }
