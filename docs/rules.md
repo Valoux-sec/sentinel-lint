@@ -570,8 +570,8 @@ maintainer account takeover followed by a retag.
 ```
 
 `sentinel-lint pin` looks up the commits and shows the change as a diff, and
-`sentinel-lint pin --write` makes it. It asks `api.github.com`, while a scan never uses
-the network. See [pinning actions](configuration.md#pinning-actions).
+`sentinel-lint pin --write` makes it. It asks `api.github.com`, while a scan without plugins
+never uses the network. See [pinning actions](configuration.md#pinning-actions).
 
 First-party `actions/*` and `github/*` references, workspace-local `./path`
 actions, self-repository `$/path` actions and `docker://` references are exempt.
@@ -2098,7 +2098,7 @@ spec:
 
 - Severity: warning
 - CWE: CWE-1357
-- Files: `.circleci/config.yml`, `.circleci/config.yaml`
+- Files: `**/.circleci/config.yml`, `**/.circleci/config.yaml`
 
 Reports an entry in the top-level `orbs:` mapping that is `volatile`, pins only a
 major version such as `@1`, or has no version. A new orb release can then change
@@ -2123,7 +2123,7 @@ be written in any YAML form, also through an alias or a `<<` merge key.
 
 - Severity: warning
 - CWE: CWE-1357
-- Files: `.gitlab-ci.yml`, `.gitlab/ci/*.yml`
+- Files: `.gitlab-ci.yml`, `**/.gitlab-ci.yml`, `**/.gitlab/ci/*.yml`
 
 Reports an `image:` entry in a GitLab CI configuration whose reference has no
 tag or uses the `latest` tag. A new image build can then change what the
@@ -2327,8 +2327,8 @@ File `.mcp.json`, safe:
 - Files: MCP manifests
 
 Flags a filesystem server argument that resolves to `/`, `~`, a drive root or a
-UNC share, in both positional and `--root=/` form. A server rooted at `/` can
-read SSH keys, browser profiles and every other repository on the machine.
+UNC share in the two-backslash spelling, in both positional and `--root=/` form.
+A server rooted at `/` can read SSH keys, browser profiles and every other repository on the machine.
 
 File `.mcp.json`, finding:
 

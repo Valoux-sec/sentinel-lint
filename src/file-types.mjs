@@ -84,6 +84,19 @@ export function isWorkflowPath(filePath) {
   return matchesAnyGlob(normalizePath(filePath), WORKFLOW_GLOBS);
 }
 
+/**
+ * Workflow files, and action files where a template or test file is unlikely:
+ * at the scan root or below .github. GitHub also reads actions in other folders;
+ * they are left out on purpose.
+ */
+export function isGithubYamlPath(filePath) {
+  const normalized = normalizePath(filePath);
+  if (isWorkflowPath(normalized)) return true;
+  const name = normalized.slice(normalized.lastIndexOf('/') + 1);
+  return (name === 'action.yml' || name === 'action.yaml')
+    && (normalized === name || normalized.startsWith('.github/'));
+}
+
 /** True for the text shape that names an MCP manifest in a renamed JSON file. */
 export function textHasMcpServers(text) {
   const source = String(text ?? '');

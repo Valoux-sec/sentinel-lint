@@ -38,6 +38,11 @@ test('--help prints usage and exit codes', async (t) => {
   assert.equal(result.code, EXIT_CODES.ok);
   assert.match(result.stdout, /Usage: sentinel-lint/);
   assert.match(result.stdout, /Exit codes: 0 clean/);
+  assert.match(result.stdout, /--terminal\s+Shorthand for --format terminal/);
+  assert.match(result.stdout, /off or none/);
+  assert.match(result.stdout, /exits 0 after a complete\s+scan, otherwise 4/);
+  assert.match(result.stdout, /The only built-in command that uses the network\. It asks api\.github\.com/);
+  assert.match(result.stdout, /--fail-on off or none exits 0 whatever a scan finds or misses; usage and internal errors still fail/);
 });
 
 test('the help subcommand prints usage', async (t) => {
@@ -84,6 +89,19 @@ test('--fail-on off never fails the build', async (t) => {
   assert.equal((await runCli(['scan', '.', '--fail-on', 'off'], root)).code, EXIT_CODES.ok);
 });
 
+test('--fail-on none is an alias of off', async (t) => {
+  const root = await makeTree(t, DIRTY_TREE);
+  assert.equal((await runCli(['scan', '.', '--fail-on', 'none'], root)).code, EXIT_CODES.ok);
+});
+
+test('--terminal is a shorthand for the terminal reporter', async (t) => {
+  const root = await makeTree(t, DIRTY_TREE);
+  const result = await runCli(['scan', '.', '--terminal'], root);
+  assert.equal(result.code, EXIT_CODES.findings);
+  assert.match(result.stdout, /repo\/dangerous-eval/);
+  assert.equal(result.stdout.trimStart().startsWith('{'), false);
+});
+
 test('--format json writes a parseable report and a stderr summary', async (t) => {
   const root = await makeTree(t, DIRTY_TREE);
   const result = await runCli(['scan', '.', '--format', 'json'], root);
@@ -107,7 +125,6 @@ test('--sarif writes a SARIF 2.1.0 log', async (t) => {
   assert.equal(log.runs.length, 1);
   assert.equal(log.runs[0].results.length, 1);
 });
-
 
 test('a git config credential stays out of reports, fixes and baselines', async (t) => {
   const password = `synthetic-password-${'123'}`;
@@ -509,4 +526,30 @@ test('a mistyped command in front of a path is named', async (t) => {
   assert.match(result.stderr, /^sentinel-lint: unexpected extra argument "\.": "scna" is not a command, so it was read as the path/);
   const twoPaths = await runCli(['scan', 'src', 'tests'], root);
   assert.match(twoPaths.stderr, /^sentinel-lint: unexpected extra argument "tests"\n/);
+});
+
+
+test('action.yml names outside .github do not make a scan incomplete', async (t) => {
+  const cases = [
+    ['charts/app/templates/action.yaml', 'name: demo\nbroken: {{ item\n'],
+    ['{{cookiecutter.slug}}/action.yml', 'name: demo\nbroken: {% if\n'],
+    ['template/action.yml', 'name: demo\nbroken: {{ copier\n'],
+    ['tests/fixtures/broken/action.yml', 'name: [broken\n'],
+    ['game/quests/action.yml', 'name: [broken\n'],
+  ];
+  for (const [file, text] of cases) {
+    const root = await makeTree(t, { 'SECURITY.md': '# Policy\n', [file]: text });
+    const result = await runCli(['scan', '.'], root);
+    assert.equal(result.code, 0, `${file}: ${result.stderr}\n${result.stdout}`);
+    assert.equal(result.stdout.includes('INCOMPLETE SCAN'), false, file);
+  }
+});
+
+test('root and .github action files with invalid YAML are incomplete', async (t) => {
+  for (const file of ['action.yml', '.github/actions/demo/action.yaml']) {
+    const root = await makeTree(t, { 'SECURITY.md': '# Policy\n', [file]: 'name: [broken\n' });
+    const result = await runCli(['scan', '.'], root);
+    assert.equal(result.code, 4, `${file}: ${result.stderr}\n${result.stdout}`);
+    assert.match(result.stdout, /could not be read in full: not valid YAML/);
+  }
 });

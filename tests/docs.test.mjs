@@ -40,6 +40,25 @@ test('the README states the current rule count and a test count', async () => {
   assert.ok(Number(tests[1]) >= 1000);
 });
 
+test('the fileTypes docs name files that mappings cannot reach', async () => {
+  const docs = await read('docs/configuration.md');
+  assert.match(docs, /never enters outside `\.github`/);
+  assert.match(docs, /a file directly in `\.github\/workflows`/);
+  assert.match(docs, /action file in another folder only gets a diagnostic/);
+  assert.match(docs, /tooLargeSkipped/);
+  assert.match(docs, /sizeLimitMessage/);
+  assert.match(docs, /runs\[0\]\.invocations\[0\]\.properties/);
+  const changelog = await read('CHANGELOG.md');
+  assert.match(changelog, /YAML syntax error that the reader finds in a file directly in `\.github\/workflows`/);
+  assert.match(changelog, /unless a finding reaches the threshold or `fail-on` is none/);
+  assert.match(changelog, /action files in other folders it stays a diagnostic/);
+  assert.match(changelog, /link to a security relevant file that cannot be followed/);
+  assert.match(changelog, /Before, it was called a link to a missing file/);
+  assert.match(changelog, /some switched off settings are found for the first time/);
+  assert.match(docs, /case sensitive/);
+  assert.match(docs, /lowercase `\.github\/workflows`/);
+});
+
 test('the community files are present', async () => {
   for (const relative of [
     'CONTRIBUTING.md',

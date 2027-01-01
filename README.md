@@ -32,7 +32,7 @@ also finds committed credentials, such as cloud keys and database passwords,
 and credentials stored in the local `.git/config` of a scanned checkout. It
 tells you what is wrong, where it is and how to fix it.
 
-It ships **103 security rules**, scans offline and has no runtime dependencies.
+It ships **103 security rules**, has no runtime dependencies, and its built-in scan rules run offline.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/.github/assets/demo.png" width="820" alt="sentinel-lint scanning the bundled vulnerable example and reporting one critical, two error and one warning finding">
@@ -270,7 +270,7 @@ sentinel-lint: would pin 1 place in 1 file, left 0, 1 request to api.github.com.
 ```
 
 Nothing else on the line changes, and Dependabot and Renovate can update this form.
-This is the **only command that uses the network**. It asks `api.github.com` about
+This is the **only built-in command that uses the network**. It asks `api.github.com` about
 the owner, the repository and the ref of each action, and sends nothing else from
 your files. It works without a token, and `GITHUB_TOKEN` or `GH_TOKEN` raises the
 request limit.
@@ -279,18 +279,19 @@ codes and what is left alone.
 
 ## How it works
 
-- **Offline.** A scan and its built-in rules never use the network. Only `sentinel-lint pin`
-  does, when you start it.
+- **Offline.** Without plugins, a scan and its built-in rules never use the network.
+  Only `sentinel-lint pin` does, when you start it.
 - **Predictable.** The same input gives the same findings in the same order.
 - **Contained.** Built-in rules receive text and never open files. One broken
   rule becomes a diagnostic and the scan continues. Plugins are ordinary code
   and are not sandboxed.
 - **Tested.** More than 3000 tests run on Linux and Windows with Node.js 18, 20, 22 and 24.
 
-The rules are high precision heuristics, not proof of safety. One rule links
-evidence from several files, but none follow data across files, resolve
-transitive dependencies or replace review. A clean scan means the enabled rules
-matched nothing in the files that were scanned.
+The rules are high precision heuristics, not proof of safety. Several rules
+correlate evidence across files, and Actions input provenance follows values
+through reusable workflows and local actions. They still do not resolve
+transitive package dependencies or replace review. A clean scan means the
+enabled rules matched nothing in the files that were scanned.
 
 ## Contributing
 
