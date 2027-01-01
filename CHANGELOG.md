@@ -4,6 +4,8 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+## [0.23.0] - 2027-01-02
+
 ### Added
 
 - Added `actions/dependabot-external-code` (CWE-829), which reports a Dependabot update that lets dependency code run while naming registries the code can reach. The warning is limited to Bundler, Mix and pip, the ecosystems for which GitHub supports the setting. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#331](https://github.com/draarivpatel-ui/sentinel-lint/pull/331).
