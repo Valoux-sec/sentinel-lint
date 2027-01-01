@@ -6,6 +6,11 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Fixed
 
+- Terraform boolean settings accept the string spellings Terraform itself accepts.
+- An escaped single quote in a double quoted YAML string is read the way the GitHub Actions runner reads it.
+- A workflow or action file that is not valid YAML now makes the scan incomplete, and the scan exits 4 unless `fail-on` is none. This applies to workflow files and to action files at the repository root or below `.github`, not to templates or fixtures elsewhere that happen to use the same file name.
+- Links whose targets are missing, circular, impossible or too long are dangling links instead of unread files. A link that cannot be resolved because of permissions or another error still makes the scan incomplete.
+- Reports say how to exclude files over the size limit or raise `maxFileSize`.
 - Natural GitLab CI and Terraform files are read with the other security files before ordinary files, and one over `maxFileSize` makes the scan incomplete instead of being skipped silently. A scan that used to be complete only because such a file was skipped can now exit 4. At `maxFiles` or the text limit these files now take the places of ordinary files (such a scan was and stays incomplete), and links to these files and unusual bytes in them are handled as for other security files.
 - `mcp/broad-filesystem-root` reports a whole UNC share in the backslash spelling, including `\\server\share` and `\\?\UNC\server\share`, but not a folder inside the share.
 - `mcp/shell-command-wrapper` covers the documented `.exe` and `.cmd` suffixes for `sh`, `bash`, `zsh`, `cmd`, `powershell` and `pwsh`.
