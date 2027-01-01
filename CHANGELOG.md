@@ -8,6 +8,8 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 - `terraform/guardduty-detector-disabled` reports explicitly disabled AWS GuardDuty detectors.
 
+## [0.22.1] - 2027-01-01
+
 ### Fixed
 
 - `repo/hardcoded-token` runs only the token shapes whose markers are in the file. Since 0.22.0 one marker made a file pay for every GitLab shape, and four large projects took 37 to 154% longer to scan. They take as long as before again, with the same findings.
@@ -569,7 +571,8 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - Repositories using external fetch or browser MCP servers beside privileged filesystem, shell or git servers may see new findings. Prefer read-only or sandboxed server configuration.
 - Safer double-quoted env references remain accepted, but unsafe unquoted, command-position, eval, source and shell `-c` uses can now fail scans at error severity.
 
-[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.22.0...HEAD
+[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.22.1...HEAD
+[0.22.1]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.22.0...v0.22.1
 [0.22.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.19.0...v0.20.0
