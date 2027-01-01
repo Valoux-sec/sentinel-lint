@@ -18,6 +18,10 @@ import { readWorkflow } from './workflow-steps.mjs';
 
 const WORKFLOW_RE = /^\.github\/workflows\/[^/]+\.ya?ml$/i;
 const ACTION_RE = /(?:^|\/)action\.ya?ml$/i;
+
+function isWorkflowInputFile(file) {
+  return WORKFLOW_RE.test(file.path) || file.mappedFileTypes?.includes('workflow') === true;
+}
 const MAX_SNIPPET = 70;
 // Events that a person without write access starts.
 const OUTSIDE_EVENTS = ['pull_request_target', 'issue_comment', 'issues', 'discussion', 'discussion_comment', 'workflow_run', 'pull_request', 'fork', 'gollum'];
@@ -82,11 +86,13 @@ function localTargets(uses, known) {
  */
 function indexInputs(files, unscanned) {
   const known = new Map();
+  const workflowFiles = new Set();
   let unread = null;
   // The rules report the limits of these files where they read them.
   withLimits(null, () => {
     for (const file of files) {
-      if (!WORKFLOW_RE.test(file.path) && !ACTION_RE.test(file.path)) continue;
+      if (!isWorkflowInputFile(file) && !ACTION_RE.test(file.path)) continue;
+      if (isWorkflowInputFile(file)) workflowFiles.add(file.path);
       const model = readWorkflow(file.text);
       if (model.limited || model.yaml.errors.length > 0) unread ??= { note: `Not known who writes this input: ${plainPath(file.path)} could not be read completely.` };
       known.set(file.path, model);
@@ -134,7 +140,7 @@ function indexInputs(files, unscanned) {
     for (const { text } of value.expressions) {
       const { outsider, inputs, unknown } = describe(text, scope);
       // An input behind a secret would need a name of its own to be followed.
-      const isUnclear = unknown || (inputs.includes(EVENT_INPUT) && !isByHand(known, file)) || (name === EVERY_INPUT && inputs.length > 0);
+      const isUnclear = unknown || (inputs.includes(EVENT_INPUT) && !isByHand(known, file, workflowFiles.has(file))) || (name === EVERY_INPUT && inputs.length > 0);
       if (outsider || isUnclear) {
         const place = { file, line: value.line, column: value.column };
         const passes = `${plainPath(file)}:${value.line} passes "\${{ ${shorten(text)} }}".`;
@@ -188,7 +194,7 @@ function indexInputs(files, unscanned) {
     drain();
   }
 
-  const startable = new Map([...known].filter(([file, model]) => WORKFLOW_RE.test(file) && model.control.triggerNames.has('workflow_dispatch')));
+  const startable = new Map([...known].filter(([file, model]) => workflowFiles.has(file) && model.control.triggerNames.has('workflow_dispatch')));
   for (const [file, { named, ...place }] of findWorkflowStarts(files, startable, known, unscanned.files)) {
     const what = named ? 'this workflow' : 'a workflow whose name is not fixed';
     feedAll(file, { note: `Not known who writes this input: ${plainPath(place.file)}:${place.line} can start ${what} with inputs.`, ...(files.some((scanned) => scanned.path === place.file) ? { place, message: 'a workflow is started with inputs here' } : {}) });
@@ -199,7 +205,7 @@ function indexInputs(files, unscanned) {
   // An action outside .github is made for other repositories, and so is
   // anything that nothing here calls.
   for (const [file, model] of known) {
-    const callable = WORKFLOW_RE.test(file) ? model.control.triggerNames.has('workflow_call') : true;
+    const callable = workflowFiles.has(file) ? model.control.triggerNames.has('workflow_call') : true;
     if (callable && !(called.has(file) && file.startsWith('.github/'))) feedAll(file, {});
   }
   return { unread, fed };
@@ -214,8 +220,8 @@ function indexFor({ files, unscanned = { files: [], complete: false } }) {
 }
 
 /** True for a workflow whose event can only be its own: nothing calls it. */
-function isByHand(models, file) {
-  if (!WORKFLOW_RE.test(file)) return false;
+function isByHand(models, file, isWorkflow = WORKFLOW_RE.test(file)) {
+  if (!isWorkflow) return false;
   const { triggerNames } = models.get(file).control;
   return triggerNames.has('workflow_dispatch') && !triggerNames.has('workflow_call');
 }
@@ -233,7 +239,7 @@ export function judgeSource(ctx, source) {
   if (source.outsider !== false || source.inputs.length === 0) return {};
   if (source.unknown !== false) return { note: MIXED_NOTE };
   if (ctx.workflowsRead !== true) return { note: UNREAD_NOTE };
-  const isWorkflow = WORKFLOW_RE.test(ctx.path);
+  const isWorkflow = WORKFLOW_RE.test(ctx.path) || ctx.file?.mappedFileTypes?.includes('workflow') === true;
   const own = readWorkflow(ctx.text);
   const { triggerNames } = own.control;
   const isCallable = !isWorkflow || triggerNames.has('workflow_call');

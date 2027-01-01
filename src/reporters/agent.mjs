@@ -107,7 +107,7 @@ function fixCommands(repairable, { recheck = {}, fixable = 0 }) {
     lines.push(pinCommand(recheck, ['--write']));
   }
   if (fixable > 0) {
-    lines.push(`# repairs script injection (${fixable} ${plural(fixable, 'finding')}), then reports what is left`);
+    lines.push(`# repairs fixable workflow findings (${fixable} ${plural(fixable, 'finding')}), then reports what is left`);
     lines.push(scanCommand(recheck, ['--fix', '--format', 'agent']));
   }
   return lines.join('\n');

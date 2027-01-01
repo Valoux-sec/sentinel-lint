@@ -16,10 +16,11 @@
  */
 
 import { isUtf8 } from 'node:buffer';
-import { promises as fs } from 'node:fs';
+import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { getHeapStatistics } from 'node:v8';
 import { DEFAULT_CONFIG } from './config.mjs';
+import { fileTypesForFile, kindsOfFileTypeMatches } from './file-types.mjs';
 import { matchesAnyGlob } from './globs.mjs';
 import { isTooManyOpen, retryOpen } from './open-files.mjs';
 import { isDockerfile, securitySurface } from './surfaces.mjs';
@@ -177,6 +178,7 @@ export async function reportFolder(target) {
  * @param {number} [options.maxDepth] Default 32.
  * @param {string[]} [options.include] Whitelist globs, empty means everything.
  * @param {string[]} [options.exclude] Extra ignore globs.
+ * @param {object} [options.fileTypes] Validated glob to file type mappings.
  * @param {string[]} [options.skipDirs] Extra directory names to skip.
  * @param {boolean} [options.pinned] Refuse the root and every file that a link leads elsewhere.
  * @returns {Promise<{root: string, files: object[], diagnostics: object[], stats: object, workflowsRead: boolean, unscanned: {relative: string, absolute: string, isDirectory: boolean}[]}>}
@@ -199,6 +201,10 @@ export async function walkRepository(root, options = {}) {
   const maxDepth = options.maxDepth ?? 32;
   const include = options.include ?? [];
   const exclude = options.exclude ?? [];
+  const fileTypeEntries = options.fileTypes !== null && typeof options.fileTypes === 'object' && !Array.isArray(options.fileTypes)
+    ? Object.entries(options.fileTypes)
+    : [];
+  const unmatchedFileTypePatterns = new Set(fileTypeEntries.map(([pattern]) => pattern));
   const extraSkipDirs = new Set(options.skipDirs ?? []);
   const skipDirs = new Set([...DEFAULT_SKIP_DIRS, ...extraSkipDirs]);
 
@@ -224,8 +230,8 @@ export async function walkRepository(root, options = {}) {
   let workflowsRead = true;
   // Everything that was left out, for the search of scripts that start one.
   const unscanned = [];
-  function leftOut(relative, absolute, isDirectory = false) {
-    if (WORKFLOW_PATH.test(relative)) workflowsRead = false;
+  function leftOut(relative, absolute, isDirectory = false, mappedTypes = []) {
+    if (WORKFLOW_PATH.test(relative) || mappedTypes.includes('workflow')) workflowsRead = false;
     unscanned.push({ relative, absolute, isDirectory });
   }
 
@@ -246,6 +252,34 @@ export async function walkRepository(root, options = {}) {
     if (matchesAnyGlob(relative, globs)) return true;
     return targetPrefix !== '' && relative.startsWith(targetPrefix) && matchesAnyGlob(relative.slice(targetPrefix.length), globs);
   }
+
+  function mappedTypesFor(relative) {
+    const matched = [];
+    for (const [pattern, kind] of fileTypeEntries) {
+      if (!matches(relative, [pattern])) continue;
+      unmatchedFileTypePatterns.delete(pattern);
+      matched.push({ pattern, kind });
+    }
+    return kindsOfFileTypeMatches(matched);
+  }
+
+  function reportUnusedFileTypePatterns() {
+    const patterns = [...unmatchedFileTypePatterns];
+    if (patterns.length === 0) return;
+    if (patterns.length === 1) {
+      diagnostics.push({
+        code: 'unused-file-type-pattern',
+        message: `fileTypes pattern ${JSON.stringify(patterns[0])} matched no file; it changed nothing`,
+      });
+      return;
+    }
+    const shown = patterns.slice(0, 10).map((pattern) => JSON.stringify(pattern)).join(', ');
+    const rest = patterns.length > 10 ? `, and ${patterns.length - 10} more` : '';
+    diagnostics.push({
+      code: 'unused-file-type-pattern',
+      message: `${patterns.length} fileTypes patterns matched no file; they changed nothing: ${shown}${rest}`,
+    });
+  }
   // Only a pattern for everything below a folder can leave the folder out unread.
   const excludeBelow = exclude.filter((glob) => /(?:^|\/)\*\*(?:\/\*)?$/.test(glob));
   const isIncluded = (relative) => !matches(relative, exclude) && (include.length === 0 || matches(relative, include));
@@ -255,7 +289,21 @@ export async function walkRepository(root, options = {}) {
   let isShort = false;
 
   /** Size and bytes of a file. Without bytes when it is too large, or larger than `most`. */
-  async function readBytes(contentPath, most = maxFileSize) {
+  async function readBytes(contentPath, most = maxFileSize, normalOnly = false) {
+    if (normalOnly) {
+      let handle;
+      try {
+        handle = await fs.open(contentPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+        const stat = await handle.stat();
+        if (!stat.isFile()) throw Object.assign(new Error('not a regular file'), { code: 'ENOTFILE' });
+        if (stat.size > maxFileSize || stat.size > most) return { size: stat.size };
+        const buffer = Buffer.alloc(stat.size);
+        const { bytesRead } = await handle.read(buffer, 0, stat.size, 0);
+        return { size: stat.size, bytes: buffer.subarray(0, bytesRead), moved: pinned && (await fs.realpath(contentPath)) !== contentPath };
+      } finally {
+        await handle?.close();
+      }
+    }
     const { size } = await fs.stat(contentPath);
     if (size > maxFileSize || size > most) return { size };
     const bytes = await fs.readFile(contentPath);
@@ -263,11 +311,11 @@ export async function walkRepository(root, options = {}) {
   }
 
   /** Read one file into the result. Returns false when nothing was added. */
-  async function load(relative, absolute, contentPath = absolute, early = {}) {
-    const surface = securitySurface(relative);
+  async function load(relative, absolute, contentPath = absolute, early = {}, mappedTypes = [], normalOnly = false) {
+    const surface = securitySurface(relative, mappedTypes);
     try {
       const isRead = early.bytes !== undefined || early.size > maxFileSize;
-      const { size, bytes, moved } = isRead ? early : await patiently(() => readBytes(contentPath));
+      const { size, bytes, moved } = isRead ? early : await patiently(() => readBytes(contentPath, maxFileSize, normalOnly));
       if (size > maxFileSize) {
         stats.tooLargeSkipped += 1;
         if (surface !== null) {
@@ -285,7 +333,12 @@ export async function walkRepository(root, options = {}) {
         return false;
       }
       const name = path.basename(absolute);
-      files.push({ path: relative, absolutePath: absolute, name, ext: path.extname(name).toLowerCase(), size, ...decoded });
+      const record = { path: relative, absolutePath: absolute, name, ext: path.extname(name).toLowerCase(), size, ...decoded };
+      files.push({
+        ...record,
+        fileTypes: fileTypesForFile(record, mappedTypes),
+        mappedFileTypes: [...mappedTypes],
+      });
       return true;
     } catch (error) {
       if (vanished(error, relative)) return false;
@@ -297,14 +350,22 @@ export async function walkRepository(root, options = {}) {
 
   if (targetStat.isFile()) {
     // Rules go by the name. Keep the one that was asked for, unless only the
-    // name behind a symbolic link is one that the rules know.
+    // name behind a symbolic link is one that the rules know or the user mapped.
     const asked = path.join(await fs.realpath(path.dirname(requested)), path.basename(requested));
-    const location = securitySurface(asked) === null && securitySurface(resolvedTarget) !== null ? resolvedTarget : asked;
-    const resolvedRoot = await reportRoot(location, false);
-    const relative = toPosix(path.relative(resolvedRoot, location));
+    const detailsOf = async (location) => {
+      const root = await reportRoot(location, false);
+      const relative = toPosix(path.relative(root, location));
+      return { root, relative, mappedTypes: mappedTypesFor(relative) };
+    };
+    const askedDetails = await detailsOf(asked);
+    const targetDetails = await detailsOf(resolvedTarget);
+    const useTarget = securitySurface(askedDetails.relative, askedDetails.mappedTypes) === null
+      && securitySurface(targetDetails.relative, targetDetails.mappedTypes) !== null;
+    const location = useTarget ? resolvedTarget : asked;
+    const { root: resolvedRoot, relative, mappedTypes } = useTarget ? targetDetails : askedDetails;
     if (relative.includes('/')) targetPrefix = relative.slice(0, relative.lastIndexOf('/') + 1);
     stats.filesVisited = 1;
-    if (isIncluded(relative)) await load(relative, location, resolvedTarget);
+    if (isIncluded(relative)) await load(relative, location, resolvedTarget, {}, mappedTypes);
     else stats.ignoredSkipped = 1;
     stats.filesScanned = files.length;
     return { root: resolvedRoot, rootType: 'file', files, diagnostics, stats, workflowsRead: false, unscanned: [] };
@@ -386,19 +447,48 @@ export async function walkRepository(root, options = {}) {
         continue;
       }
 
-      if (dockerfilesOnly && !entry.isDirectory() && !isDockerfile(entry)) {
+      const mappedTypes = entry.isDirectory() ? [] : mappedTypesFor(relative);
+
+      if (dockerfilesOnly && !entry.isDirectory() && !isDockerfile(entry) && mappedTypes.length === 0) {
         stats.ignoredSkipped += 1;
         continue;
       }
 
       if (entry.isSymbolicLink()) {
         stats.symlinkSkipped += 1;
-        if (WORKFLOW_PATH.test(relative)) workflowsRead = false;
-        if (securitySurface(relative) !== null && isIncluded(relative)) links.push({ relative, absolute });
+        if (WORKFLOW_PATH.test(relative) || mappedTypes.includes('workflow')) workflowsRead = false;
+        if (securitySurface(relative, mappedTypes) !== null && isIncluded(relative)) links.push({ relative, absolute, mappedTypes });
         continue;
       }
 
       if (entry.isDirectory()) {
+        if (relativeDirectory === '' && entry.name === '.git') {
+          stats.ignoredSkipped += 1;
+          leftOut(relative, absolute, true);
+          const covered = matches(relative, exclude) || matches(`${relative}/__probe__`, excludeBelow);
+          if (!covered) {
+            const config = path.join(absolute, 'config');
+            let configStat;
+            try {
+              configStat = await fs.lstat(config);
+            } catch (error) {
+              if (error.code !== 'ENOENT') {
+                stats.unreadableSkipped += 1;
+                notRead('unreadable-file', `could not read .git/config: ${error.code ?? error.message}`);
+              }
+            }
+            if (configStat?.isFile() === true) {
+              const configRelative = `${relative}/config`;
+              stats.filesVisited += 1;
+              if (isIncluded(configRelative)) {
+                candidates.push({ relative: configRelative, absolute: config, first: true, normalOnly: true });
+              } else {
+                stats.ignoredSkipped += 1;
+              }
+            }
+          }
+          continue;
+        }
         const limited = !belowGithub && entry.name === DOCKERFILE_ONLY_DIR && !extraSkipDirs.has(entry.name);
         const skipped = belowGithub ? GITHUB_SKIP_DIRS.has(entry.name) || extraSkipDirs.has(entry.name) : skipDirs.has(entry.name) && !limited;
         if (skipped || matches(relative, exclude) || matches(`${relative}/__probe__`, excludeBelow)) {
@@ -420,10 +510,10 @@ export async function walkRepository(root, options = {}) {
       stats.filesVisited += 1;
       if (!isIncluded(relative)) {
         stats.ignoredSkipped += 1;
-        if (!dockerfilesOnly) leftOut(relative, absolute);
+        if (!dockerfilesOnly) leftOut(relative, absolute, false, mappedTypes);
         continue;
       }
-      candidates.push({ relative, absolute, first: securitySurface(relative) !== null || POLICY_FILE.test(relative) });
+      candidates.push({ relative, absolute, first: securitySurface(relative, mappedTypes) !== null || POLICY_FILE.test(relative), mappedTypes });
     }
   }
 
@@ -436,24 +526,24 @@ export async function walkRepository(root, options = {}) {
   // list, so the result does not depend on which one is done first.
   const started = [];
   for (let index = 0; index < candidates.length; index += 1) {
-    const { relative, absolute } = candidates[index];
+    const { relative, absolute, mappedTypes = [], normalOnly = false } = candidates[index];
     const end = Math.min(candidates.length, index + (isShort ? 1 : READ_AHEAD_FILES), index + maxFiles - files.length);
-    for (let next = index + started.length; next < end; next += 1) started.push(settle(readBytes(candidates[next].absolute, READ_AHEAD_BYTES)));
+    for (let next = index + started.length; next < end; next += 1) started.push(settle(readBytes(candidates[next].absolute, READ_AHEAD_BYTES, candidates[next].normalOnly === true)));
     const early = await started.shift();
     isShort ||= isTooManyOpen(early?.error);
     if (early !== undefined && early.bytes === undefined) await Promise.all(started);
     let reason = null;
     if (files.length >= maxFiles) {
       reason = ['file-limit', `stopped after ${maxFiles} files`];
-    } else if (await load(relative, absolute, absolute, early)) {
+    } else if (await load(relative, absolute, absolute, early, mappedTypes, normalOnly)) {
       const size = memorySize(files.at(-1).text);
       if (textBytes + size > maxText) {
         files.pop();
         reason = ['text-limit', `stopped after ${Math.floor(textBytes / 1e6)} MB of text in ${files.length} files`];
       }
       textBytes += size;
-    } else {
-      leftOut(relative, absolute);
+    } else if (relative !== '.git/config') {
+      leftOut(relative, absolute, false, mappedTypes);
     }
     if (reason === null) continue;
     stats.limitReached = true;
@@ -469,7 +559,7 @@ export async function walkRepository(root, options = {}) {
 
   if (links.length > 0) {
     const read = new Map(files.map((file) => [file.absolutePath, file]));
-    for (const { relative, absolute } of links.sort((left, right) => compareStrings(left.relative, right.relative))) {
+    for (const { relative, absolute, mappedTypes = [] } of links.sort((left, right) => compareStrings(left.relative, right.relative))) {
       let target;
       try {
         target = await fs.realpath(absolute);
@@ -480,9 +570,13 @@ export async function walkRepository(root, options = {}) {
       }
       const file = read.get(target);
       if (file !== undefined) {
-        if (securitySurface(file.path) === securitySurface(relative)) continue;
         const name = path.basename(absolute);
-        files.push({ ...file, path: relative, absolutePath: absolute, name, ext: path.extname(name).toLowerCase(), linkTarget: file.path });
+        const linked = { ...file, path: relative, absolutePath: absolute, name, ext: path.extname(name).toLowerCase(), linkTarget: file.path };
+        const linkedTypes = fileTypesForFile(linked, mappedTypes);
+        const targetMapped = Array.isArray(file.mappedFileTypes) ? file.mappedFileTypes : [];
+        const sameMappedTypes = targetMapped.join('\u0000') === mappedTypes.join('\u0000');
+        if (securitySurface(file.path, targetMapped) === securitySurface(relative, mappedTypes) && sameMappedTypes) continue;
+        files.push({ ...linked, fileTypes: linkedTypes, mappedFileTypes: [...mappedTypes] });
         continue;
       }
       if (inside(resolvedRoot, target) && !isIncluded(toPosix(path.relative(resolvedRoot, target)))) continue;
@@ -492,6 +586,7 @@ export async function walkRepository(root, options = {}) {
 
   files.sort((left, right) => compareStrings(left.path, right.path));
   stats.filesScanned = files.length;
+  reportUnusedFileTypePatterns();
 
   return { root: resolvedRoot, rootType: 'directory', files, diagnostics, stats, workflowsRead, unscanned };
 }

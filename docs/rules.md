@@ -9,7 +9,7 @@ Severity meanings:
 - `critical`: direct path to secret disclosure or code execution, fail the build
 - `error`: a real weakness that needs a human decision, fail the build
 - `warning`: supply chain or disclosure hygiene, fail the build by default
-- `info`: reserved for plugin rules that annotate without blocking
+- `info`: guidance that annotates without blocking the build by default
 
 ## Who can write an input
 
@@ -202,6 +202,10 @@ as `actions/script-injection` and reads the same spellings of an expression and
 of the YAML around it, including `env.NAME` with an untrusted value. An
 expression that can only be fixed text, true or false is not reported here
 either.
+
+[`--fix`](configuration.md#fixing-findings) can repair an expression that is
+the whole contents of one JavaScript string in a plain value position, when the
+script compiles before and after the edit and cannot change `process.env`.
 
 ## actions/expression-dataflow
 
@@ -540,6 +544,12 @@ text run by `eval`, `bash -c` or `trap`, keys that are not known, artifacts and
 caches, and exact control flow. A conditional write is treated as able to have
 happened, and a conditional fixed write is never trusted as the only overwrite.
 
+[`--fix`](configuration.md#fixing-findings) can quote the unsafe uses of a
+step env value that is exactly a pull request branch reference, when the
+workflow cannot run outside `pull_request` or `pull_request_target`, no copy
+or dangerous reader is involved, and the script and its env do not name `IFS` or
+enable shell options such as `extglob`.
+
 The rule is deterministic. It does not model job or workflow env propagation,
 matrix, artifact or cache handoff beyond the env file values above, the full shell grammar or control flow, or
 cross-step file dataflow. Direct
@@ -755,6 +765,58 @@ permissions:
 The rule is a warning rather than a proof of exploitability: repository token
 defaults differ, and some repositories intentionally set them read only. The
 finding still matters because those defaults can change without a code review.
+
+## actions/missing-timeout-minutes
+
+- Severity: info
+- CWE: CWE-770
+- Files: `.github/workflows/*.yml`, `.github/workflows/*.yaml`
+
+Flags a job that has no `timeout-minutes` on itself and does not have one on
+every step. Without such a limit a hung step can keep the job alive for the
+platform default, 360 minutes on GitHub-hosted runners.
+
+File `.github/workflows/ci.yml`:
+
+```yaml
+# finding
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: npm test
+
+# safe
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - run: npm test
+```
+
+A job whose steps all have their own `timeout-minutes` is covered without a
+job level value. If one step lacks one, the job is reported. A job that calls
+a reusable workflow is skipped because it cannot have `timeout-minutes` or
+`steps` here. A job without steps is skipped because the platform rejects it
+before it can run.
+
+The rule checks presence, not the right duration. An expression counts as an
+explicit choice because the scanner does not evaluate it. A number above 360
+counts too: self-hosted runners and other systems that read these files have
+their own execution limits. Choosing the number needs the run time of the
+project, so there is no autofix.
+
+Composite action metadata is not a workflow job and is not scanned. A step
+that uses a composite action can still carry `timeout-minutes` in the workflow.
+YAML aliases and `<<` merge keys are resolved before coverage is judged. A job
+definition repeated through a YAML alias is reported once at its first use,
+because one edit there covers every use.
+
+The severity is `info` because most public workflows have no such limit
+today. It does not fail a build by default. To enforce it, set
+`"actions/missing-timeout-minutes": "warning"` or a higher severity in the
+configuration.
 
 ## actions/env-file-injection
 
@@ -2394,11 +2456,62 @@ messages or evidence.
   `mcp/plaintext-secret` does not report
 
 Finds vendor credential shapes for AWS access key ids, GitHub tokens (classic
-and fine grained), Slack tokens, Stripe live keys, Google API keys, npm tokens,
-Anthropic and OpenAI keys, Hugging Face tokens, Neon API keys, Neon
-database passwords (also inside a connection string) and PEM private key
-headers. A match with a word such as `example`, `placeholder` or `your_` within
-120 characters on the same line is skipped.
+and fine grained), GitLab tokens, Slack tokens, Stripe live keys, Google API
+keys, npm tokens, Anthropic and OpenAI keys, Hugging Face tokens, Neon API
+keys, Neon database passwords (also inside a connection string) and PEM
+private key headers. A match with a word such as `example`, `placeholder` or
+`your_` within 120 characters on the same line is skipped.
+
+The GitLab shapes are the documented prefixes: personal, project, group and
+impersonation tokens (`glpat-`), OAuth secrets (`gloas-`), deploy tokens
+(`gldt-`), runner tokens (`glrt-`, `glrtr-`, `GR1348941`, `glrct-` and
+`gljsrt-`), and tokens for triggers (`glptt-`), feeds (`glft-`), incoming mail
+(`glimt-`), Kubernetes agents (`glagent-`), workspaces (`glwt-`), SCIM
+(`glsoat-`), feature flags (`glffct-`), health checks (`glhcat-`), stateless
+access (`glsat-`) and IAM (`gliamat-`, `gliamrt-` and `gliamac-`). Most of them
+are also found behind an instance prefix, as in `example-glpat-`. The
+`glcbt-` job token is left out because it is valid only while its job runs.
+Forms without one of these token prefixes, such as `feed_token=`, are not known.
+
+A directory scan also reads `.git/config` when it is one ordinary file directly
+below the scan root. No other file under `.git` is read. A symbolic link is not
+followed, a `.git` file that points at metadata elsewhere is not followed, the
+config of a nested repository is not read, and `include` or
+`includeIf` entries are not followed to other files. Credential helper files are
+outside this scan too. Include and exclude
+globs apply to `.git/config` as they do to other files. The same checks apply
+when that file itself is the scan target. A `--changed` report never keeps
+`.git/config` findings because git does not list that file as changed.
+
+In `.git/config`, an address with a nonempty password part, as in
+`https://user:password@host/owner/repo.git`, and an active `http` `extraheader`
+with an `Authorization:` value count as credentials even when they match no
+vendor shape. SSH style `git@host:` addresses, a user name without a password,
+an empty password, `${...}` and other placeholders, a bare authorization
+scheme word and a realm-only authorization value stay quiet. The value is never
+copied into a message, JSON, SARIF, a fix diff, a diagnostic or a baseline.
+
+Four CI credential shapes are informational: an address user name that is exactly
+`gitlab-ci-token`, an address with `x-access-token` and a short lived `ghs_` app
+token, an `Authorization: bearer` value, and an `Authorization: basic` value that
+decodes as an `x-access-token:` credential. These are the GitLab Runner address
+shape, the address that GitHub documents for its apps, the `Authorization: bearer`
+value that Azure Pipelines documents, and the basic checkout shape that
+`actions/checkout` before version 6 writes. The choice is based
+only on the shape in the file, never on environment variables or on how the line
+got there. It does not fail the default `warning` threshold. A value matching a
+vendor token pattern stays critical in these shapes, except the `ghs_` token in the
+address and any GitHub token in the checkout basic shape, because a workflow can
+give `actions/checkout` a personal token. Every other credential here is
+critical. Current versions of `actions/checkout` can put the
+real header in a separate included credentials file outside the repository and
+leave only `includeIf` entries in `.git/config`. Those entries are deliberately
+not followed, so that separate file is not covered.
+
+The git config reader understands active single line settings, quoted section
+names and comments. It is not a complete git config parser: a continuation
+line, unusual quoting or escaping can hide a credential, and URLs in included
+files are outside the scan.
 
 A token is also skipped when its own shape shows that nobody was given it:
 
@@ -3196,6 +3309,27 @@ protect downloads from on-path tampering.
 Localhost and IPv4 and IPv6 loopback indexes stay clean. Finding messages omit
 URLs, which may contain credentials. Findings are capped at 100 per file.
 
+## supply-chain/pip-http-requirement
+
+- Severity: warning
+- CWE: CWE-319
+- Files: `**/requirements*.txt`, `**/constraints*.txt`
+
+Reports a direct requirement that downloads a package over plaintext `http://`,
+such as `demo @ http://packages.example.com/demo.whl`. Use the HTTPS address
+to protect downloads from on-path tampering.
+
+```text
+# finding
+demo @ http://packages.example.com/demo-1.0.0-py3-none-any.whl
+
+# safe
+demo @ https://packages.example.com/demo-1.0.0-py3-none-any.whl
+```
+
+Localhost and IPv4 and IPv6 loopback URLs stay clean. Finding messages omit
+URLs, which may contain credentials. Findings are capped at 100 per file.
+
 ## supply-chain/pip-trusted-host
 
 This pip configuration tells pip to skip certificate verification for a
@@ -3241,6 +3375,7 @@ Flags Terraform S3 bucket ACLs set to `public-read`, `public-read-write` or
 `authenticated-read`, which grants read access to every AWS account, not only
 the users of the bucket owner's account. It also flags `aws_s3_bucket_public_access_block` resources that
 set `block_public_acls = false`, disabling the protection against public ACLs.
+Terraform reads the quoted string `"false"` as false for this boolean setting.
 
 ```hcl
 # finding: public bucket ACL
@@ -3738,32 +3873,44 @@ file.
 
 Severity: `warning` | CWE: CWE-311 | Applies to: `**/*.tf`
 
-Flags an `aws_elasticache_replication_group` resource that explicitly sets
-`at_rest_encryption_enabled = false`. Cached data and backups are then stored
-unencrypted on disk, which can expose sensitive data if the storage or a backup
-is accessed without authorization.
+Flags an `aws_elasticache_replication_group` resource that sets
+`at_rest_encryption_enabled = false`, or that sets `engine = "redis"` and leaves
+`at_rest_encryption_enabled` out. For `redis` the AWS provider uses `false` when
+the setting is left out, so cached data and backups are stored unencrypted on
+disk. That can expose sensitive data if the storage or a backup is accessed
+without authorization. For `valkey` the default is `true`. A finding for a
+written `false` stands at the setting, and a finding for a left out setting
+stands at the resource line.
+
+File `main.tf`:
 
 ```hcl
 # finding
 resource "aws_elasticache_replication_group" "cache" {
-  replication_group_id       = "cache"
-  at_rest_encryption_enabled = false
+  replication_group_id = "cache"
+  description          = "cache"
+  engine               = "redis"
 }
 
-# clean
+# safe
 resource "aws_elasticache_replication_group" "cache" {
   replication_group_id       = "cache"
+  description                = "cache"
+  engine                     = "redis"
   at_rest_encryption_enabled = true
 }
 ```
 
-Set `at_rest_encryption_enabled = true`. The default of a left out setting
-depends on the engine: the AWS provider uses `false` for `redis` and `true` for
-`valkey`. This rule only reads a written `false`, and it does not report a left
-out setting. The string `"false"` counts too, because Terraform reads it as
-`false`. Comments, strings and heredoc text are skipped. Other resource types,
-`data` and `module` blocks do not match. Variables and expressions are not
-resolved. Findings are capped at 100 per file.
+Set `at_rest_encryption_enabled = true`. The string `"false"` counts as
+`false`, because Terraform reads it that way. The rule reports nothing when
+`engine` is left out, is a variable or another expression, or is not the plain
+written string `"redis"`. It also reports nothing when
+`at_rest_encryption_enabled` is there with a value it cannot read, such as a
+variable, or when `global_replication_group_id` is set, because the global
+replication group decides then. Comments, strings and heredoc text are skipped.
+Other resource types, such as `aws_elasticache_cluster`, `data` and `module`
+blocks do not match. Variables and expressions are not resolved. Findings are
+capped at 100 per file.
 
 ## terraform/memorydb-tls-disabled
 
@@ -3797,6 +3944,54 @@ applying the change.
 The rule checks only direct assignments on MemoryDB cluster resources. It
 skips variables, comments, string contents and heredocs. Findings are capped
 at 100 per file.
+
+## terraform/lb-listener-http
+
+Severity: `warning` | CWE: CWE-319 | Applies to: `**/*.tf`
+
+Flags an `aws_lb_listener` resource that sets `protocol = "HTTP"` unless its
+`default_action` contains a `redirect` block with `protocol = "HTTPS"`. An HTTP
+listener accepts cleartext traffic, exposing credentials and data in transit.
+
+File `main.tf`:
+
+```hcl
+# finding
+resource "aws_lb_listener" "public" {
+  load_balancer_arn = aws_lb.example.arn
+  port              = 80
+  protocol          = "HTTP"
+}
+
+# safe (redirect to HTTPS)
+resource "aws_lb_listener" "redirect" {
+  port     = 80
+  protocol = "HTTP"
+  default_action {
+    type = "redirect"
+    redirect {
+      port        = "443"
+      protocol    = "HTTPS"
+      status_code = "HTTP_301"
+    }
+  }
+}
+
+# safe
+resource "aws_lb_listener" "secure" {
+  protocol = "HTTPS"
+}
+```
+
+Set `protocol = "HTTPS"` on the listener, or configure a `default_action`
+`redirect` block with `protocol = "HTTPS"`.
+
+The rule checks only explicit `"HTTP"` assignments on `aws_lb_listener`
+resources. It skips missing settings, variables, comments, string contents,
+heredocs, and other resource types such as `aws_lb_target_group`. A redirect
+whose `protocol` is a variable stays quiet, because it can be `HTTPS`. One
+without `protocol`, or with `"#{protocol}"`, keeps HTTP and is reported.
+Redirects in `dynamic` blocks are read too. Findings are capped at 100 per file.
 
 ## Adding a rule
 

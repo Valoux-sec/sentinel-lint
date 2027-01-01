@@ -31,6 +31,7 @@ function textLines(text) {
 
 /** True for compose YAML files such as compose.yml or docker-compose.yaml. */
 export function isComposeFile(file) {
+  if (Array.isArray(file?.fileTypes) && file.fileTypes.includes('compose')) return true;
   const name = String(file?.name ?? '').toLowerCase();
   return name.includes('compose') && (name.endsWith('.yml') || name.endsWith('.yaml'));
 }

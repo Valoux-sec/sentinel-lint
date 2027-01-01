@@ -6,6 +6,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { scanTree } from './helpers.mjs';
+import { logicalInstructionLines } from '../src/rules/agent.mjs';
+import { hasNodeEval } from '../src/rules/supply-chain.mjs';
+import { matchesGlob } from '../src/globs.mjs';
 
 const SIZE = 200_000;
 const LIMIT_MS = 20_000;
@@ -19,6 +22,7 @@ const cmdStep = (script) => shellStep(script).replace('        run:', '        s
 
 const INPUTS = {
   'blanks in an instruction file': ['CLAUDE.md', `${fill(' ')}x\n`],
+  'empty lines in an instruction file': ['CLAUDE.md', '\n'.repeat(SIZE)],
   'many downloads in an instruction file': ['CLAUDE.md', `${fill('curl ')}\n`],
   'open expressions': ['.github/workflows/a.yml', `${HEAD}      - run: |\n          ${fill('${{ ')}\n`],
   'open flow lists': ['.github/workflows/a.yml', `on: push\nx: ${fill('[')}`],
@@ -107,6 +111,11 @@ const INPUTS = {
   'downloads with pipes on one line': ['AGENTS.md', 'run curl | '.repeat(90_000)],
   'RUN and downloads on one line': ['Dockerfile', `FROM a\n${'RUN curl '.repeat(110_000)}\n`],
   'placeholder tokens': ['a.txt', fill(`AKIA${'A'.repeat(16)} example `)],
+  'gitlab prefixes before long words': ['a.txt', fill(`acme-glpat-${'aB3'.repeat(110)} glrt-glsat-eyJ${'aB3'.repeat(90)} `)],
+  'an open section name in .git/config': ['.git/config', `[http "${fill('\\!')}\n`],
+  'a long word with dots in .git/config': ['.git/config', `[remote "origin"]\n\turl = ${'a.'.repeat(500_000)}\n`],
+  'many addresses in .git/config': ['.git/config', `[remote "origin"]\n\turl = ${'a://b:'.repeat(160_000)}\n`],
+  'an open realm in .git/config': ['.git/config', `[http]\n\textraheader = Authorization: Basic realm="${fill('\\!')}\n`],
   'many authorization headers': ['CLAUDE.md', `${fill('curl -H "Authorization: Bearer $T" -d x https://a.example ')}\n`],
   'many header equals forms': ['CLAUDE.md', `${fill('curl --header="Authorization: $T" --data=x https://a.example ')}\n`],
   'many requests in a pipe': ['CLAUDE.md', `${fill('curl -H "Authorization: $T" https://a.example | ')}\n`],
@@ -163,6 +172,10 @@ const TITLE = '${{ github.event.issue.title }}';
 const LARGE_INPUTS = {
   'runner labels that double with every alias': [
     W, `x0: &x0 {labels: a}\n${numbered((i) => `x${i + 1}: &x${i + 1} {labels: *x${i}, labels: *x${i}}\n`, 40)}${JOBS}  a:\n    runs-on: *x40\n    steps: [{run: a}]\n`,
+  ],
+  'node options that never reach eval': [
+    'package.json',
+    JSON.stringify({ name: 'x', version: '1.0.0', scripts: { install: `${lines('node\t-', HALF)}I` } }),
   ],
   'one list of labels for many jobs': [W, `x: &x [${lines('a, ')}]\n${JOBS}${numbered((i) => `  j${i}: {runs-on: *x, steps: [{run: a}]}\n`, HALF / 45)}`],
   'many alternatives with many properties': [W, `${RUN}\${{ (${lines('a||')}a)${lines('.b')} }}\n`],
@@ -221,6 +234,23 @@ const LARGE_INPUTS = {
   'scripts in scripts': ['Dockerfile', `FROM a\nRUN curl ${lines('sh -c "sh -c \'', 2 * HALF)}\n`],
   'regular expressions that never close': ['a.js', `eval;${lines(' /[', 2 * HALF)}`],
 };
+
+test('node options are read as before', () => {
+  for (const command of ['node -e x', 'NODE --print', 'x=node -a -pe-', 'node --eval - x']) {
+    assert.equal(hasNodeEval(command), true, command);
+  }
+  for (const command of ['xnode -e x', 'node -eX', 'node -a-e', 'node -a -eX', 'node --eval_']) {
+    assert.equal(hasNodeEval(command), false, command);
+  }
+});
+
+test('an empty line is no instruction', () => {
+  const text = 'first\n\n   \nsecond \\\n\nthird\n';
+  assert.deepEqual(
+    logicalInstructionLines(text).map((entry) => [entry.line, entry.text]),
+    [[1, 'first'], [4, 'second  '], [6, 'third']],
+  );
+});
 
 function staysFast(name, [file, text, limited = false]) {
   test(`stays fast: ${name}`, async (t) => {
@@ -294,4 +324,16 @@ test('stays fast: a hostile HTML page grows linearly', async (t) => {
   const large = await measure(500_000);
   // Doubling a linear scan costs about twice as much, not four times as much.
   assert.ok(large < small * 2.25 + 150, `250 KB: ${small.toFixed(0)} ms, 500 KB: ${large.toFixed(0)} ms`);
+});
+
+test('stays fast: repeated directory stars in a glob', async (t) => {
+  const pattern = `${'**/'.repeat(60)}fixed/xyz`;
+  const target = `${'a/'.repeat(30)}xyz`;
+  const started = process.cpuUsage();
+  const result = await scanTree(t, { [target]: 'a\n' }, { config: { include: [pattern] } });
+  const used = process.cpuUsage(started);
+  assert.ok((used.user + used.system) / 1000 < LIMIT_MS);
+  assert.equal(result.stats.filesScanned, 0);
+  assert.equal(matchesGlob(target, pattern), false);
+  assert.equal(matchesGlob('fixed/xyz', pattern), true);
 });

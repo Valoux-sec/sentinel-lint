@@ -10,6 +10,7 @@ import {
   looksLikePathOrEndpoint,
   looksLikePlaceholderLine,
   positionAt,
+  safeEvidenceLabel,
   tryParseJson,
 } from '../src/rules/helpers.mjs';
 import {
@@ -114,6 +115,10 @@ test('isPlaceholderSecret accepts environment references and obvious dummies', (
     'redacted',
     'dummy',
     'xxxxxx',
+    `glpat-${'x'.repeat(20)}`,
+    `acme-glpat-${'x'.repeat(20)}`,
+    `glpat-${'1234567890'.repeat(2)}`,
+    `glpat-${'a'.repeat(27)}.00.${'0'.repeat(9)}`,
   ]) {
     assert.equal(isPlaceholderSecret(value), true, value);
   }
@@ -169,10 +174,35 @@ test('findTokenMatches detects private key blocks', () => {
 
 test('findTokenMatches finds every kind in a text with nothing else', () => {
   const run = (length) => 'aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF'.repeat(2).slice(0, length);
+  const lowerRun = (length) => run(length).toLowerCase();
+  const suffix = ['0r03g', 'xo7s'].join('');
+  const routable = `${run(27)}.01.${suffix}`;
+  const routableUnversioned = `${run(27)}.${suffix}`;
+  const jwt = `eyJ${run(20)}.eyJ${run(20)}.${run(30)}`;
+  const iamPair = `${run(43)}.${run(43)}`;
   const samples = {
     'AWS access key id': [`AKIA${'B'.repeat(16)}`],
     'GitHub token': ['p', 'o', 'u', 's', 'r'].map((letter) => `gh${letter}_${run(36)}`),
     'GitHub fine grained token': [`github_pat_${run(22)}`],
+    'GitLab personal access token': [`glpat-${run(20)}`, `glpat-${routable}`, `glpat-${routableUnversioned}`, `acme-glpat-${run(20)}`],
+    'GitLab OAuth application secret': [`gloas-${run(64)}`],
+    'GitLab deploy token': [`gldt-${run(20)}`, `gldt-${routable}`],
+    'GitLab runner authentication token': [`glrt-${run(20)}`, `glrt-t1_${run(20)}`, `glrtr-${run(20)}`, `glrt-${routable}`],
+    'GitLab runner registration token': [`GR1348941${run(20)}`],
+    'GitLab pipeline trigger token': [`glptt-${run(20)}`, `glptt-${run(40)}`],
+    'GitLab feed token': [`glft-${run(20)}`, `glft-${'a1b2c3d4'.repeat(8)}-12345`],
+    'GitLab incoming mail token': [`glimt-${lowerRun(20)}`, `glimt-${lowerRun(25)}`],
+    'GitLab agent for Kubernetes token': [`glagent-${run(50)}`, `glagent-${routable}`],
+    'GitLab workspace token': [`glwt-${routable}`],
+    'GitLab SCIM token': [`glsoat-${run(20)}`],
+    'GitLab feature flags client token': [`glffct-${run(20)}`],
+    'GitLab health check access token': [`glhcat-${routable}`],
+    'GitLab runner controller token': [`glrct-${run(20)}`, `glrct-${routable}`],
+    'GitLab job-scoped runner token': [`gljsrt-${jwt}`],
+    'GitLab stateless access token': [`glsat-${jwt}`, `acme-glsat-${jwt}`],
+    'GitLab IAM access token': [`gliamat-${jwt}`],
+    'GitLab IAM refresh token': [`gliamrt-${iamPair}`],
+    'GitLab IAM authorization code': [`gliamac-${iamPair}`],
     'Slack token': ['b', 'a', 'p', 'r', 's'].map((letter) => `xox${letter}-${run(10)}`),
     'Stripe live key': ['sk', 'rk'].map((start) => `${start}_live_${run(16)}`),
     'Google API key': [`AIza${run(35)}`, `AIza${run(34)}-`],
@@ -188,6 +218,29 @@ test('findTokenMatches finds every kind in a text with nothing else', () => {
   for (const [kind, texts] of Object.entries(samples)) {
     for (const text of texts) assert.deepEqual(findTokenMatches(text).map((match) => match.kind), [kind], text);
   }
+});
+
+test('findTokenMatches keeps a routable GitLab token whole', () => {
+  const payload = 'aB3dE6gH9jK2mN5pQ8sT1vW4yZ7';
+  const token = `glpat-${payload}.01.${['0r03g', 'xo7s'].join('')}`;
+  const matches = findTokenMatches(`${token};`);
+  assert.equal(matches.length, 1);
+  assert.equal(matches[0].value, token);
+});
+
+test('findTokenMatches leaves the short-lived GitLab job token out', () => {
+  const run = (length) => 'aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF'.repeat(2).slice(0, length);
+  const jwt = `eyJ${run(20)}.eyJ${run(20)}.${run(30)}`;
+  assert.deepEqual(findTokenMatches(`glcbt-ci1_${run(20)}`), []);
+  assert.deepEqual(findTokenMatches(`glcbt-${jwt}`), []);
+});
+
+test('safeEvidenceLabel hides a routable GitLab token whole', () => {
+  const payload = 'aB3dE6gH9jK2mN5pQ8sT1vW4yZ7';
+  const token = `glpat-${payload}.01.${['0r03g', 'xo7s'].join('')}`;
+  const label = safeEvidenceLabel(`prefix ${token} suffix`, 200);
+  assert.equal(label, 'prefix [redacted] suffix');
+  assert.ok(!label.includes(payload));
 });
 
 // Built from parts so that this file holds no whole header for the self-scan.

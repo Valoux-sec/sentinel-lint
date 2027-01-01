@@ -4,18 +4,45 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+## [0.22.1] - 2027-01-01
+
+### Fixed
+
+- `repo/hardcoded-token` runs only the token shapes whose markers are in the file. Since 0.22.0 one marker made a file pay for every GitLab shape, and four large projects took 37 to 154% longer to scan. They take as long as before again, with the same findings.
+- A GitLab token of small letters only that holds a word such as `token` or `example` counts as made up.
+- Three files could keep a scan busy for a long time: an agent instruction file with a million empty lines, a `package.json` install command with a very long row of `node -`, and a configuration pattern with many `**/` in a row. They now scan in well under a second, with the same findings.
+
+## [0.22.0] - 2026-12-31
+
 ### Added
 
+- Added the `fileTypes` configuration for unusually named files. A glob can mark a file as a `workflow`, `compose`, `dockerfile`, `kubernetes`, `terraform`, `python`, `shell` or `mcp` file. The mapping only adds the rules of that kind: natural matches still run, exclusions still win, an unmatched pattern is one non-fatal diagnostic in a folder scan, and mapped YAML templates report `yaml-syntax` instead of silence.
+- Added `actions/missing-timeout-minutes` (CWE-770), an informational rule that reports a workflow job with no `timeout-minutes` on the job or on every step. Reusable workflow call jobs are skipped, every explicit value counts as a choice, YAML aliases and merge keys are resolved, and there is no autofix because the right duration depends on the project. Most repositories get new findings from it. They fail a build only where the threshold is `info` (`failOn: "info"`, or `fail-on: low` in the Action); set the rule to `off` there, or give the jobs a limit.
+- Added `supply-chain/pip-http-requirement` (CWE-319), which reports a direct requirement in `requirements*.txt` or `constraints*.txt` that downloads a package over plain `http://`, such as `demo @ http://packages.example.com/demo.whl`. Contributed by [@felixotieno1011-art](https://github.com/felixotieno1011-art) in [#321](https://github.com/draarivpatel-ui/sentinel-lint/pull/321).
+
+### Changed
+
+- `--fix` also repairs two conservative workflow shapes: an `actions/github-script` expression that is the whole contents of one JavaScript string in a plain value position becomes a `process.env` read with the expression in step `env:`, and an unquoted use of a step env variable that is exactly a nonempty pull request branch reference is quoted. Copies, dangerous readers, unclear JavaScript, scripts that can change `process.env`, `IFS`, shell glob options, other shells and any value that can split or disappear are still left alone.
+- `repo/hardcoded-token` now also reads the root `.git/config`: URL passwords and authorization headers are reported without repeating the value; shapes that CI systems write by themselves are informational, so a healthy build stays green.
+- `repo/hardcoded-token` knows GitLab's documented token prefixes in classic and routable forms, most of them also behind an instance prefix. The short-lived CI job token is left out, and obvious made-up examples stay quiet.
+
+## [0.21.0] - 2026-12-30
+
+### Added
+
+- Added `terraform/lb-listener-http` (CWE-319), which reports an `aws_lb_listener` with `protocol = "HTTP"` unless its `default_action` redirects to `protocol = "HTTPS"`. Contributed by [@badrisatyam1-ctrl](https://github.com/badrisatyam1-ctrl) in [#308](https://github.com/draarivpatel-ui/sentinel-lint/pull/308).
 - Added `terraform/memorydb-tls-disabled` (CWE-319), which reports an `aws_memorydb_cluster` with `tls_enabled = false`. Contributed by [@sam2900](https://github.com/sam2900) in [#304](https://github.com/draarivpatel-ui/sentinel-lint/pull/304).
 - Added `terraform/elasticache-at-rest-encryption-disabled` (CWE-311), which reports an `aws_elasticache_replication_group` with `at_rest_encryption_enabled = false`. Contributed by [@Valoux-sec](https://github.com/Valoux-sec) in [#291](https://github.com/draarivpatel-ui/sentinel-lint/pull/291).
 - Added `repo/python-insecure-yaml-load` (CWE-502), which reports `yaml.load()` and `yaml.load_all()` without a loader or with `Loader`, `CLoader`, `UnsafeLoader` or `CUnsafeLoader`, also under another name, and `yaml.unsafe_load()` and `yaml.unsafe_load_all()`. Thanks to @avantikaab1507.
 
 ### Changed
 
+- `terraform/elasticache-at-rest-encryption-disabled` also reports a replication group with `engine = "redis"` that leaves `at_rest_encryption_enabled` out, because the AWS provider then uses `false`. Contributed by [@Valoux-sec](https://github.com/Valoux-sec) in [#307](https://github.com/draarivpatel-ui/sentinel-lint/pull/307).
 - `terraform/public-bucket-acl` now reports the `authenticated-read` ACL, which every AWS account can read, and no longer reports `website`, which is not a canned S3 ACL.
 
 ### Fixed
 
+- `terraform/public-bucket-acl` reports `block_public_acls = "false"` like `false`. Terraform reads both the same way, and the quoted form was missed.
 - The type declarations compile in a strict TypeScript project. `SarifLog` was declared twice with different fields, and the stream types needed `@types/node`. Streams now use the small `InputStream` and `OutputStream` types, which every Node.js stream fits, and `SarifRun.results` is a list of `SarifResult`.
 - `mcp/unpinned-npx-package` knows which npm options take a value. Before, the value of an option such as `--token` was taken for the package and repeated in the finding, and the package behind it was not looked at.
 - `actions/expression-dataflow` reads the options of `jq`, `jaq`, `gojq` and `yq` before deciding where the filter comes from. Forms such as `jq -nf /dev/stdin`, `jq -f --arg a b /dev/stdin`, `yq --from-file=/dev/stdin` and a variable file name are now understood, and `yq -f extract` and `yq -f process` are read as front matter.
@@ -540,7 +567,11 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - Repositories using external fetch or browser MCP servers beside privileged filesystem, shell or git servers may see new findings. Prefer read-only or sandboxed server configuration.
 - Safer double-quoted env references remain accepted, but unsafe unquoted, command-position, eval, source and shell `-c` uses can now fail scans at error severity.
 
-[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.22.1...HEAD
+[0.22.1]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.22.0...v0.22.1
+[0.22.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.21.0...v0.22.0
+[0.21.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.20.0...v0.21.0
+[0.20.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.19.0...v0.20.0
 [0.19.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.16.0...v0.17.0

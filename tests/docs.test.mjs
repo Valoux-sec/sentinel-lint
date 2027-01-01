@@ -32,12 +32,12 @@ test('docs/rules.md has an anchor for every built in rule', async () => {
   }
 });
 
-test('the README states the current rule count and test count', async () => {
+test('the README states the current rule count and a test count', async () => {
   const readme = await read('README.md');
   assert.match(readme, new RegExp(`\\b${RULE_COUNT}\\b security rules`));
-  const tests = /(\d{3}) tests/.exec(readme);
-  assert.ok(tests !== null, 'README.md must state the exact test count');
-  assert.ok(Number(tests[1]) >= 120);
+  const tests = /More than (\d+) tests/.exec(readme);
+  assert.ok(tests !== null, 'README.md must state how many tests there are');
+  assert.ok(Number(tests[1]) >= 1000);
 });
 
 test('the community files are present', async () => {

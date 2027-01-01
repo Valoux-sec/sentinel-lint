@@ -22,8 +22,14 @@ const OWASP_INTEGRITY = 'A08:2021-Software and Data Integrity Failures';
 
 const SHELL_PIPE_PATTERN = /(?<!\|)\|(?!\|)/;
 const FETCH_TOOL_PATTERN = /\b(?:curl|wget)\b/i;
-const NODE_EVAL_PATTERN = /\bnode\s+(?:-[A-Za-z0-9-]+\s+)*(?:-e|--eval|-p|--print|-pe)\b/i;
+const NODE_OPTIONS_PATTERN = /\bnode(?:\s+-[A-Za-z0-9-]+(?=\s))*\s+-[A-Za-z0-9-]+_?/gi;
+const NODE_EVAL_PATTERN = /\s(?:-e|--eval|-p|--print|-pe)\b/i;
 const EXTERNAL_SCRIPT_PATTERN = /(?:^|[\s;&"'`])(?:\.\.\/|\/(?:tmp|var|opt|etc|usr|home|root)\/|~\/|https?:\/\/)/i;
+
+/** Take each run of options once: many `node -` in a row would otherwise be read again from every start. */
+export function hasNodeEval(command) {
+  return (command.match(NODE_OPTIONS_PATTERN) ?? []).some((options) => NODE_EVAL_PATTERN.test(options));
+}
 
 function classifyLifecycleRisk(command) {
   if (FETCH_TOOL_PATTERN.test(command) && SHELL_PIPE_PATTERN.test(command)) {
@@ -32,7 +38,7 @@ function classifyLifecycleRisk(command) {
   if (FETCH_TOOL_PATTERN.test(command)) {
     return 'invokes curl or wget during package installation';
   }
-  if (NODE_EVAL_PATTERN.test(command)) {
+  if (hasNodeEval(command)) {
     return 'runs inline JavaScript via node -e or node --eval';
   }
   if (SHELL_PIPE_PATTERN.test(command)) {
@@ -495,6 +501,40 @@ export const pipHttpIndexUrlRule = defineRule({
   },
 });
 
+export const pipHttpRequirementRule = defineRule({
+  id: 'supply-chain/pip-http-requirement',
+  title: 'pip requirement uses direct plaintext HTTP URL',
+  category: 'supply-chain',
+  severity: 'warning',
+  cwe: 'CWE-319',
+  owasp: [OWASP_INTEGRITY],
+  docsUrl: `${DOCS}supply-chainpip-http-requirement`,
+  rationale: 'Plaintext HTTP leaves the package download open to on-path tampering.',
+  fix: 'Use the HTTPS address of the package.',
+  appliesTo: ['**/requirements*.txt', '**/constraints*.txt'],
+  check(ctx) {
+    const { lines, starts } = splitAnyLines(ctx.text);
+    const tokens = requirementTokens(lines);
+    const findings = [];
+    let options = false;
+    for (const { value, line, column } of tokens) {
+      if (value === '\n') options = false;
+      // An option ends the requirement. The other pip rules read the options.
+      else if (value.startsWith('-')) options = true;
+      if (options) continue;
+      const url = /^(?:[^@:/]*@)?(http:\/\/.*)$/i.exec(value)?.[1];
+      if (url === undefined || !isRemoteHttpIndex(url)) continue;
+      if (findings.length >= MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      const offset = value.length - url.length;
+      findings.push({ ...positionAt(ctx.text, starts[line - 1] + column - 1 + offset), message: 'pip requirement uses direct plaintext HTTP URL. Use the HTTPS address of the package.' });
+    }
+    return findings;
+  },
+});
+
 export const pipTrustedHostRule = defineRule({
   id: 'supply-chain/pip-trusted-host',
   title: 'pip configuration disables package host certificate verification',
@@ -535,5 +575,6 @@ export const supplyChainRules = Object.freeze([
   npmrcStrictSslOffRule,
   pipExtraIndexUrlRule,
   pipHttpIndexUrlRule,
+  pipHttpRequirementRule,
   pipTrustedHostRule,
 ]);

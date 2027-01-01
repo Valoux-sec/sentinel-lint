@@ -167,7 +167,7 @@ test('the next command fits the findings', () => {
 
 const TREE = {
   'SECURITY.md': '# Security\n',
-  '.git/config': '[core]\n\tbare = false\n[remote "origin"]\n\turl = https://name:secret@github.com/Our/App.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n',
+  '.git/config': '[core]\n\tbare = false\n[remote "origin"]\n\turl = https://gitlab-ci-token:left-by-the-runner@github.com/Our/App.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n',
   '.github/workflows/a.yml': `on: issues\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n${'      - uses: some/tool@v1\n'.repeat(30)}      - uses: our/app/x@main\n      - run: echo "\${{ github.event.issue.title }}"\n`,
 };
 
@@ -184,7 +184,7 @@ test('the command line names its own flags, finds a repair and reads the git rem
   const { overview } = split(text);
   assert.ok(overview.includes('                 1 place with actions of the owner of this repository'));
   assert.deepEqual(overview.slice(-3, -1), ['Next, see how --fix would repair 1 critical or error finding:', "  sentinel-lint scan . --fix-dry-run --exclude 'x/**'"]);
-  assert.equal(text.includes('secret'), false);
+  assert.equal(text.includes('left-by-the-runner'), false);
   const command = overview.at(-2).trim().split(' ').slice(1).map((part) => part.replaceAll("'", ''));
   assert.match((await cli(command, root)).text, /^\+.*ISSUE_TITLE/m);
 
