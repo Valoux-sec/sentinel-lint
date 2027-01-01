@@ -368,9 +368,21 @@ test('--changed reports only findings in files changed against HEAD', async (t) 
   assert.match(result.stdout, /src\/other\.js:1/);
   assert.doesNotMatch(result.stdout, /src\/app\.js:1/);
   assert.doesNotMatch(result.stdout, /workflows\/ci\.yml:10/);
-  assert.match(result.stdout, /2 findings in files that are unchanged or that git ignores are not shown/);
+  assert.match(result.stdout, /3 findings in files that are unchanged or that git ignores are not shown/);
   // The command to check again names the commit, not HEAD, which moves.
   assert.match(result.stdout, /--changed=[0-9a-f]{40}/);
+});
+
+test('--changed keeps git metadata credentials out of the changed file list', async (t) => {
+  const password = `synthetic-password-${'123'}`;
+  const root = await makeRepo(t);
+  await appendFile(path.join(root, '.git', 'config'), `\n[remote "origin"]\n\turl = https://user:${password}@example.com/owner/repo.git\n`);
+  const result = await runCli(['scan', '.', '--format', 'json', '--changed=HEAD'], root);
+  assert.equal(result.code, EXIT_CODES.ok);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.summary.omittedUnchanged, 4);
+  assert.equal(report.findings.some((finding) => finding.file === '.git/config'), false);
+  assert.equal(result.stdout.includes(password) || result.stderr.includes(password), false);
 });
 
 test('--changed counts staged and unstaged modifications', async (t) => {
@@ -479,7 +491,7 @@ test('--changed on the .github folder or a workflow reports changed workflows', 
   for (const target of ['.', '.github', '.github/workflows', '.github/workflows/ci.yml']) {
     const result = await runCli(['scan', target, '--format', 'json', '--changed'], root);
     const files = JSON.parse(result.stdout).findings.map((finding) => finding.file);
-    assert.equal(files.filter((file) => file === '.github/workflows/ci.yml').length, 2, target);
+    assert.equal(files.filter((file) => file === '.github/workflows/ci.yml').length, 3, target);
   }
 });
 
@@ -719,7 +731,7 @@ test('the json report carries omittedUnchanged in the summary', async (t) => {
   await writeFile(path.join(root, 'src', 'other.js'), 'eval(more);\n');
   const result = await runCli(['scan', root, '--format', 'json', '--changed'], root);
   const report = JSON.parse(result.stdout);
-  assert.equal(report.summary.omittedUnchanged, 2);
+  assert.equal(report.summary.omittedUnchanged, 3);
   assert.equal(report.summary.omittedRepository, 0);
   assert.equal(report.summary.findings, 1);
 });
@@ -743,11 +755,11 @@ test('--changed distinguishes repository-wide omissions from unchanged files', a
   const json = JSON.parse((await scan('--json')).stdout);
   const sarif = JSON.parse((await scan('--format', 'sarif')).stdout);
   for (const counts of [json.summary, sarif.runs[0].properties]) {
-    assert.equal(counts.omittedUnchanged, 3);
+    assert.equal(counts.omittedUnchanged, 4);
     assert.equal(counts.omittedRepository, 1);
   }
   const terminal = await scan('--quiet');
-  assert.match(terminal.stdout, /2 in unchanged or ignored files/);
+  assert.match(terminal.stdout, /3 in unchanged or ignored files/);
   assert.match(terminal.stdout, /1 repository-wide/);
   const dryRun = await scan('--fix-dry-run');
   assert.match(dryRun.stderr, /1 repository-wide/);

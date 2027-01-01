@@ -25,7 +25,7 @@ import { formatReport, REPORTER_NAMES } from './reporters/index.mjs';
 import { BASELINE_NAME, firstFindings, nextStep } from './reporters/overview.mjs';
 import { formatOmissions, needsOverview } from './reporters/terminal.mjs';
 import { readRepositoryName } from './repository-name.mjs';
-import { applyFixes, byPosition, FIXABLE_RULE, formatFixDiff, formatFixSummary, planFixes } from './fix.mjs';
+import { applyFixes, byPosition, FIXABLE_RULES, formatFixDiff, formatFixSummary, planFixes } from './fix.mjs';
 import { ApiSettingsError, createLookup, readApiSettings } from './github-refs.mjs';
 import { formatPinJson, formatPinSummary, isPinComplete, planPins, scanUnpinned } from './pin.mjs';
 import { PluginError, loadPluginRules } from './plugins.mjs';
@@ -418,7 +418,7 @@ export function incompleteNotice(result, limit = 10) {
  * link stays as it is.
  */
 async function planScanFixes(target, scanned, wanted, config) {
-  let findings = wanted.filter((finding) => finding.ruleId === FIXABLE_RULE);
+  let findings = wanted.filter((finding) => FIXABLE_RULES.includes(finding.ruleId));
   const held = [];
   let plan;
   for (;;) {
@@ -569,7 +569,7 @@ async function commandScan(options, io) {
       if (plan.files.length > 0) scanned = await scan({ root: target, config, rules });
     }
     write(io.stderr, formatFixSummary(plan, { dryRun: options.fixDryRun, quiet: options.quiet }));
-    write(io.stderr, knownLeftNotice(before, wanted, FIXABLE_RULE, 'fix').text);
+    write(io.stderr, FIXABLE_RULES.map((rule) => knownLeftNotice(before, wanted, rule, 'fix').text).join(''));
   }
   const fullResult = compare(scanned);
   const result = limit(fullResult);
@@ -782,6 +782,7 @@ const STARTER_CONFIG = {
   failOn: 'warning',
   include: [],
   exclude: [],
+  fileTypes: {},
   rules: {},
   plugins: [],
   trustedActions: [],

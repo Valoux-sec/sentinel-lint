@@ -108,6 +108,47 @@ test('--sarif writes a SARIF 2.1.0 log', async (t) => {
   assert.equal(log.runs[0].results.length, 1);
 });
 
+
+test('a git config credential stays out of reports, fixes and baselines', async (t) => {
+  const password = `synthetic-password-${'123'}`;
+  const config = `# sentinel-ignore-file mistyped\n[remote "origin"]\n\turl = https://user:${password}@example.com/owner/repo.git\n`;
+  const root = await makeTree(t, {
+    ...CLEAN_TREE,
+    '.git/config': config,
+  });
+
+  const text = await runCli(['scan', '.'], root);
+  assert.equal(text.code, EXIT_CODES.findings);
+  assert.match(text.stdout, /local \.git\/config file/);
+  assert.match(text.stdout, /git remote set-url/);
+
+  const json = await runCli(['scan', '.', '--json'], root);
+  assert.equal(json.code, EXIT_CODES.findings);
+  const report = JSON.parse(json.stdout);
+  assert.equal(report.findings.length, 1);
+  assert.equal(report.findings[0].file, '.git/config');
+  assert.equal(report.findings[0].ruleId, 'repo/hardcoded-token');
+  assert.ok(report.diagnostics.some((diagnostic) => diagnostic.code === 'ignore-without-rule'));
+
+  const sarif = await runCli(['scan', '.', '--sarif'], root);
+  assert.equal(sarif.code, EXIT_CODES.findings);
+  const [run] = JSON.parse(sarif.stdout).runs;
+  assert.equal(run.results.length, 1);
+  assert.equal(run.results[0].locations[0].physicalLocation.artifactLocation.uri, '.git/config');
+
+  const fix = await runCli(['scan', '.', '--fix'], root);
+  assert.equal(fix.code, EXIT_CODES.findings);
+  assert.equal(await readFile(path.join(root, '.git', 'config'), 'utf8'), config);
+
+  const baseline = await runCli(['scan', '.', '--write-baseline', 'baseline.json'], root);
+  assert.equal(baseline.code, EXIT_CODES.ok);
+  const baselineText = await readFile(path.join(root, 'baseline.json'), 'utf8');
+  assert.match(baselineText, /"file": "\.git\/config"/);
+
+  const everything = [text, json, sarif, fix, baseline].map((result) => result.stdout + result.stderr).join('\n') + baselineText;
+  assert.equal(everything.includes(password), false);
+});
+
 test('--output writes the report to a file', async (t) => {
   const root = await makeTree(t, DIRTY_TREE);
   const result = await runCli(['scan', '.', '--sarif', '--output', 'report.sarif'], root);

@@ -5,9 +5,11 @@
  * findings, which keeps every rule deterministic and easy to unit test.
  */
 
+import { textHasMcpServers } from '../file-types.mjs';
 import { getMembers, parseJsonDocument } from '../json-pos.mjs';
 import { noteLimit } from '../limits.mjs';
 import { MCP_NAMES } from '../surfaces.mjs';
+import { madeUpTokenCheck } from './made-up-tokens.mjs';
 
 const MCP_SNIFF_CACHE = new WeakMap();
 
@@ -20,18 +22,13 @@ const MCP_SNIFF_CACHE = new WeakMap();
  */
 export function isMcpConfigFile(file) {
   if (file === null || typeof file !== 'object') return false;
+  if (Array.isArray(file.fileTypes) && file.fileTypes.includes('mcp')) return true;
   const name = (file.name ?? '').toLowerCase();
   if (MCP_NAMES.has(name)) return true;
   if (!name.endsWith('.json')) return false;
   if (MCP_SNIFF_CACHE.has(file)) return MCP_SNIFF_CACHE.get(file);
   const text = String(file.text ?? '');
-  let matched = text.includes('"mcpServers"');
-  if (!matched && text.includes('\\u')) {
-    const decoded = text.replace(/\\u([0-9a-fA-F]{4})/g, (_match, hex) =>
-      String.fromCharCode(Number.parseInt(hex, 16)),
-    );
-    matched = decoded.includes('"mcpServers"');
-  }
+  const matched = textHasMcpServers(text);
   MCP_SNIFF_CACHE.set(file, matched);
   return matched;
 }
@@ -192,7 +189,9 @@ export function isObviousNonSecret(value) {
   if (/^(?:true|false)$/i.test(trimmed)) return true;
   if (AWS_DOCUMENTED_EXAMPLES.has(trimmed)) return true;
   if (REPEATED_SAMPLE_RE.test(trimmed)) return true;
-  if (findTokenMatches(trimmed).length > 0 || looksRandomEncoded(trimmed)) return false;
+  const tokens = findTokenMatches(trimmed);
+  if (tokens.length === 1 && tokens[0].value === trimmed && madeUpTokenCheck(trimmed)(tokens[0])) return true;
+  if (tokens.length > 0 || looksRandomEncoded(trimmed)) return false;
   return isSelfDescribingPlaceholder(trimmed) || LOCAL_ADDRESS_RE.test(trimmed);
 }
 
@@ -263,6 +262,21 @@ export function safeEvidenceLabel(value, limit = 48, fallback = '(unnamed)') {
 
 const PRIVATE_KEY_KIND = 'private key block';
 
+// GitLab's classic bodies and its routable bodies differ only in length and
+// suffix. The suffix is not checked here because the matcher stays a regex.
+const GL_INSTANCE_PREFIX = /(?:[A-Za-z0-9]{1,20}-)?/.source;
+const GL_20 = /[A-Za-z0-9_-]{20}/.source;
+const GL_ROUTABLE_27 = /[A-Za-z0-9_-]{27,300}[.][0-9a-z]{2}[.][0-9a-z]{2}[0-9a-z]{7}/.source;
+const GL_ROUTABLE_UNVERSIONED = /[A-Za-z0-9_-]{27,300}[.][0-9a-z]{2}[0-9a-z]{7}/.source;
+const GL_ROUTABLE_23 = /[A-Za-z0-9_-]{23,300}[.][0-9a-z]{2}[.][0-9a-z]{2}[0-9a-z]{7}/.source;
+const GL_JWT = /eyJ[A-Za-z0-9_-]{10,1000}[.]eyJ[A-Za-z0-9_-]{10,1000}[.][A-Za-z0-9_-]{20,1000}/.source;
+const GL_IAM_PAIR = /[A-Za-z0-9_-]{43}[.][A-Za-z0-9_-]{43}/.source;
+
+function gitlabTokenRegex(prefix, body, instance = true) {
+  const start = instance ? GL_INSTANCE_PREFIX : '';
+  return new RegExp(`(?<![A-Za-z0-9_])${start}${prefix}(?:${body})(?![A-Za-z0-9_-])`, 'g');
+}
+
 /**
  * Vendor token shapes. These are regexes over synthetic formats only; no real
  * credential is embedded anywhere in this package.
@@ -283,6 +297,101 @@ const TOKEN_PATTERNS = Object.freeze([
     kind: 'GitHub fine grained token',
     part: 'github_pat_',
     regex: /\bgithub_pat_[A-Za-z0-9_]{22,}\b/g,
+  },
+  {
+    kind: 'GitLab personal access token',
+    part: 'glpat-',
+    regex: gitlabTokenRegex('glpat-', `${GL_ROUTABLE_27}|${GL_ROUTABLE_UNVERSIONED}|${GL_20}`),
+  },
+  {
+    kind: 'GitLab OAuth application secret',
+    part: 'gloas-',
+    regex: gitlabTokenRegex('gloas-', '[A-Za-z0-9_-]{64}'),
+  },
+  {
+    kind: 'GitLab deploy token',
+    part: 'gldt-',
+    regex: gitlabTokenRegex('gldt-', `${GL_ROUTABLE_27}|${GL_20}`),
+  },
+  {
+    kind: 'GitLab runner authentication token',
+    part: 'glrt',
+    regex: gitlabTokenRegex('glrtr?-', `${GL_ROUTABLE_27}|(?:t[1-3]_)?${GL_20}`),
+  },
+  {
+    kind: 'GitLab runner registration token',
+    part: 'GR1348941',
+    regex: /(?<![A-Za-z0-9_])GR1348941[A-Za-z0-9_-]{20}(?![A-Za-z0-9_-])/g,
+  },
+  {
+    kind: 'GitLab pipeline trigger token',
+    part: 'glptt-',
+    regex: gitlabTokenRegex('glptt-', '[A-Za-z0-9_-]{40}|[A-Za-z0-9_-]{20}'),
+  },
+  {
+    kind: 'GitLab feed token',
+    part: 'glft-',
+    regex: gitlabTokenRegex('glft-', `[0-9a-f]{64}-[0-9]{1,20}|${GL_20}`),
+  },
+  {
+    kind: 'GitLab incoming mail token',
+    part: 'glimt-',
+    regex: gitlabTokenRegex('glimt-', '[0-9a-z]{20,25}'),
+  },
+  {
+    kind: 'GitLab agent for Kubernetes token',
+    part: 'glagent-',
+    regex: gitlabTokenRegex('glagent-', `${GL_ROUTABLE_27}|[A-Za-z0-9_-]{50}`),
+  },
+  {
+    kind: 'GitLab workspace token',
+    part: 'glwt-',
+    regex: gitlabTokenRegex('glwt-', GL_ROUTABLE_27),
+  },
+  {
+    kind: 'GitLab SCIM token',
+    part: 'glsoat-',
+    regex: gitlabTokenRegex('glsoat-', GL_20),
+  },
+  {
+    kind: 'GitLab feature flags client token',
+    part: 'glffct-',
+    regex: gitlabTokenRegex('glffct-', GL_20),
+  },
+  {
+    kind: 'GitLab health check access token',
+    part: 'glhcat-',
+    regex: gitlabTokenRegex('glhcat-', GL_ROUTABLE_23),
+  },
+  {
+    kind: 'GitLab runner controller token',
+    part: 'glrct-',
+    regex: gitlabTokenRegex('glrct-', `${GL_ROUTABLE_23}|${GL_20}`),
+  },
+  {
+    kind: 'GitLab job-scoped runner token',
+    part: 'gljsrt-',
+    regex: gitlabTokenRegex('gljsrt-', GL_JWT),
+  },
+  {
+    kind: 'GitLab stateless access token',
+    part: 'glsat-',
+    regex: gitlabTokenRegex('glsat-', GL_JWT),
+  },
+  {
+    kind: 'GitLab IAM access token',
+    part: 'gliamat-',
+    regex: gitlabTokenRegex('gliamat-', GL_JWT, false),
+  },
+  {
+    kind: 'GitLab IAM refresh token',
+    part: 'gliamrt-',
+    regex: gitlabTokenRegex('gliamrt-', GL_IAM_PAIR, false),
+  },
+  {
+    kind: 'GitLab IAM authorization code',
+    part: 'gliamac-',
+    regex: gitlabTokenRegex('gliamac-', GL_IAM_PAIR, false),
   },
   {
     kind: 'Slack token',
@@ -347,7 +456,28 @@ const TOKEN_PATTERNS = Object.freeze([
 ]);
 
 // One look for all parts, because nearly every text has none of them.
-const ANY_TOKEN_RE = new RegExp([...new Set(TOKEN_PATTERNS.map(({ part }) => part))].join('|'));
+const TOKEN_PARTS = Object.freeze([...new Set(TOKEN_PATTERNS.map(({ part }) => part))]);
+const TOKEN_PART_INDEX = new Map(TOKEN_PARTS.map((part, index) => [part, index]));
+const ANY_TOKEN_RE = new RegExp(TOKEN_PARTS.join('|'));
+const TOKEN_MARKER_RE = new RegExp(TOKEN_PARTS.map((part) => `(${part})`).join('|'), 'g');
+
+/**
+ * The token parts that a text holds. A file with one marker used to pay for
+ * every detailed token regex. Finding the markers first lets the detailed
+ * scan run only for the shapes that can be there.
+ */
+function tokenPartsIn(text) {
+  const parts = new Set();
+  TOKEN_MARKER_RE.lastIndex = 0;
+  let match = TOKEN_MARKER_RE.exec(text);
+  while (match !== null) {
+    const index = match.slice(1).findIndex((part) => part !== undefined);
+    if (index !== -1) parts.add(index);
+    if (parts.size === TOKEN_PARTS.length) break;
+    match = TOKEN_MARKER_RE.exec(text);
+  }
+  return parts;
+}
 
 /**
  * True when a source line is clearly a documentation placeholder rather than
@@ -453,8 +583,10 @@ function isBareKeyHeader(text, start, end, tail) {
 export function findTokenMatches(text) {
   const matches = [];
   if (!ANY_TOKEN_RE.test(text)) return matches;
+  const parts = tokenPartsIn(text);
   let tail = null;
-  for (const { kind, regex } of TOKEN_PATTERNS) {
+  for (const { kind, part, regex } of TOKEN_PATTERNS) {
+    if (!parts.has(TOKEN_PART_INDEX.get(part))) continue;
     regex.lastIndex = 0;
     let match = regex.exec(text);
     while (match !== null) {

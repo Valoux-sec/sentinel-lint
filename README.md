@@ -28,10 +28,11 @@
 sentinel-lint finds the security mistakes that hide in configuration: GitHub
 Actions and GitLab CI pipelines, MCP manifests, AI agent instruction files,
 Dockerfiles, Compose files, Kubernetes manifests, Helm charts and Terraform. It
-also finds committed credentials, such as cloud keys and database passwords. It
+also finds committed credentials, such as cloud keys and database passwords,
+and credentials stored in the local `.git/config` of a scanned checkout. It
 tells you what is wrong, where it is and how to fix it.
 
-It ships **101 security rules**, scans offline and has no runtime dependencies.
+It ships **103 security rules**, scans offline and has no runtime dependencies.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/.github/assets/demo.png" width="820" alt="sentinel-lint scanning the bundled vulnerable example and reporting one critical, two error and one warning finding">
@@ -69,9 +70,10 @@ permissions:
 jobs:
   sentinel-lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
-      - uses: draarivpatel-ui/sentinel-lint@v0.20.0
+      - uses: draarivpatel-ui/sentinel-lint@v0.22.1
         with:
           fail-on: high
 ```
@@ -92,7 +94,7 @@ or drive the read only MCP server in a repository you do not trust; see
 
 | Area | Rules | Examples |
 | ---- | ----- | -------- |
-| GitHub Actions | 11 | Script injection, unpinned actions, `write-all` tokens, fork code in `pull_request_target`, self-hosted runners on PRs |
+| GitHub Actions | 12 | Script injection, unpinned actions, `write-all` tokens, fork code in `pull_request_target`, self-hosted runners on PRs |
 | AI agent instructions | 5 | Hidden Unicode, remote shell installers, instructions that leak keys |
 | Containers | 15 | Root users, privileged mode, host PID/IPC, dangerous `cap_add` capabilities, mounted Docker sockets, secrets in image layers, `curl` piped to a shell |
 | Kubernetes | 14 | Privileged containers, root users, privilege escalation, unmasked `/proc`, dangerous capabilities, seccomp turned off, host namespaces and `hostPath` volumes in manifests and Helm charts |
@@ -100,12 +102,12 @@ or drive the read only MCP server in a repository you do not trust; see
 | GitLab CI | 1 | Job images with no tag or on `latest` |
 | MCP manifests | 8 | Plaintext credentials, unpinned packages, whole-disk file access |
 | Source hygiene | 20 | Committed tokens and `.env` files, `eval`, unsafe HTML, shell injection, disabled TLS or JWT verification, Python `shell=True` |
-| Supply chain | 6 | Risky install lifecycle scripts, git/HTTP/`file:`/shorthand dependencies in `package.json`, npm without TLS verification, pip `extra-index-url`, `trusted-host` or a plain `http://` index |
+| Supply chain | 7 | Risky install lifecycle scripts, git/HTTP/`file:`/shorthand dependencies in `package.json`, npm without TLS verification, pip `extra-index-url`, `trusted-host`, a plain `http://` index or a package from a plain `http://` address |
 | Terraform | 19 | S3 buckets with a public ACL, with public ACL blocking turned off or with versioning turned off, DynamoDB tables with point-in-time recovery turned off, EBS volumes, RDS databases, DocumentDB, Neptune and Redshift clusters with encryption turned off, ElastiCache replication groups with at-rest encryption turned off, MemoryDB clusters with TLS turned off, load balancer listeners on plain HTTP, public RDS databases, Redshift clusters and DMS replication instances, security groups that open SSH, RDP or all ports to the internet, KMS keys with rotation turned off |
 | Attack chains | 1 | Weak CI combined with risky agent or MCP settings in one repository |
 
 <details>
-<summary><b>See all 101 rules</b></summary>
+<summary><b>See all 103 rules</b></summary>
 
 | Rule | Severity | Catches |
 | ---- | -------- | ------- |
@@ -118,6 +120,7 @@ or drive the read only MCP server in a repository you do not trust; see
 | [`actions/write-all-permissions`](docs/rules.md#actionswrite-all-permissions) | error | Workflow grants `write-all` token permissions |
 | [`actions/pull-request-target-checkout`](docs/rules.md#actionspull-request-target-checkout) | critical | `pull_request_target` checks out fork code |
 | [`actions/missing-permissions`](docs/rules.md#actionsmissing-permissions) | warning | Job not covered by explicit token permissions |
+| [`actions/missing-timeout-minutes`](docs/rules.md#actionsmissing-timeout-minutes) | info | Job has no timeout on itself or on every step |
 | [`actions/env-file-injection`](docs/rules.md#actionsenv-file-injection) | critical | Untrusted context written to `GITHUB_ENV` or `GITHUB_PATH` |
 | [`actions/self-hosted-runner-on-pr`](docs/rules.md#actionsself-hosted-runner-on-pr) | warning | `pull_request` or `pull_request_target` job runs on `self-hosted` |
 | [`agent/bidi-unicode-override`](docs/rules.md#agentbidi-unicode-override) | critical | Trojan Source bidirectional Unicode in agent instructions |
@@ -165,7 +168,7 @@ or drive the read only MCP server in a repository you do not trust; see
 | [`mcp/insecure-remote-url`](docs/rules.md#mcpinsecure-remote-url) | error | Remote MCP endpoint over plain HTTP |
 | [`mcp/invalid-config`](docs/rules.md#mcpinvalid-config) | warning | Manifest that is not valid JSON |
 | [`chain/ci-to-agent-escalation`](docs/rules.md#chainci-to-agent-escalation) | critical | Correlated CI evidence with either agent or MCP evidence across the same repository |
-| [`repo/hardcoded-token`](docs/rules.md#repohardcoded-token) | critical | Vendor credential shape committed to source |
+| [`repo/hardcoded-token`](docs/rules.md#repohardcoded-token) | critical | Credential committed to source or stored in local git config |
 | [`repo/dangerous-eval`](docs/rules.md#repodangerous-eval) | error | `eval` and `new Function` sinks |
 | [`repo/dangerous-html-sink`](docs/rules.md#repodangerous-html-sink) | error | `innerHTML`, `document.write`, `dangerouslySetInnerHTML` |
 | [`repo/child-process-injection`](docs/rules.md#repochild-process-injection) | error | `exec` command built from interpolated data |
@@ -190,6 +193,7 @@ or drive the read only MCP server in a repository you do not trust; see
 | [`supply-chain/npmrc-strict-ssl-off`](docs/rules.md#supply-chainnpmrc-strict-ssl-off) | error | `.npmrc` disables TLS verification or sets a registry without HTTPS |
 | [`supply-chain/pip-extra-index-url`](docs/rules.md#supply-chainpip-extra-index-url) | warning | `requirements*.txt` or `pip.conf` uses `extra-index-url` (dependency confusion risk) |
 | [`supply-chain/pip-http-index-url`](docs/rules.md#supply-chainpip-http-index-url) | warning | pip package index uses plaintext HTTP |
+| [`supply-chain/pip-http-requirement`](docs/rules.md#supply-chainpip-http-requirement) | warning | pip direct requirement downloads a package over plaintext HTTP |
 | [`supply-chain/pip-trusted-host`](docs/rules.md#supply-chainpip-trusted-host) | error | pip `trusted-host` turns off certificate checks for a package host |
 | [`terraform/public-bucket-acl`](docs/rules.md#terraformpublic-bucket-acl) | critical | S3 bucket ACL grants public access or public ACL blocking is disabled |
 | [`terraform/unencrypted-ebs-volume`](docs/rules.md#terraformunencrypted-ebs-volume) | warning | EBS volume explicitly disables encryption at rest |
@@ -207,7 +211,7 @@ or drive the read only MCP server in a repository you do not trust; see
 | [`terraform/dynamodb-pitr-disabled`](docs/rules.md#terraformdynamodb-pitr-disabled) | warning | DynamoDB table explicitly disables point-in-time recovery |
 | [`terraform/s3-bucket-versioning-disabled`](docs/rules.md#terraforms3-bucket-versioning-disabled) | warning | S3 bucket versioning is explicitly disabled |
 | [`terraform/imds-v1-allowed`](docs/rules.md#terraformimds-v1-allowed) | error | EC2 instance, launch template, launch configuration or spot request allows IMDSv1 |
-| [`terraform/elasticache-at-rest-encryption-disabled`](docs/rules.md#terraformelasticache-at-rest-encryption-disabled) | warning | ElastiCache replication group explicitly disables at-rest encryption |
+| [`terraform/elasticache-at-rest-encryption-disabled`](docs/rules.md#terraformelasticache-at-rest-encryption-disabled) | warning | ElastiCache replication group disables at-rest encryption, or leaves it out for `redis` |
 | [`terraform/memorydb-tls-disabled`](docs/rules.md#terraformmemorydb-tls-disabled) | warning | MemoryDB cluster explicitly disables TLS |
 | [`terraform/lb-listener-http`](docs/rules.md#terraformlb-listener-http) | warning | Load balancer listener uses cleartext HTTP without an HTTPS redirect |
 
@@ -226,7 +230,7 @@ sentinel-lint scan . --fail-on error                   # tolerate warnings in CI
 sentinel-lint scan . --quiet                           # one summary line
 sentinel-lint scan . --write-baseline sentinel-baseline.json  # record old findings
 sentinel-lint scan . --baseline sentinel-baseline.json        # fail only on new ones
-sentinel-lint scan . --fix-dry-run                     # show repairs for script injection
+sentinel-lint scan . --fix-dry-run                     # show safe workflow repairs
 sentinel-lint scan . --fix                             # write them
 sentinel-lint pin .                                    # show actions pinned to commits
 sentinel-lint pin . --write                            # write them
@@ -239,12 +243,14 @@ without fixing every old finding first. A pull request can edit a baseline
 that sits inside the scanned folder, so review changes to it.
 
 [`--fix`](docs/configuration.md#fixing-findings) moves untrusted expressions in
-`run:` scripts into `env:`. It leaves every case it is not sure about alone and
-says why.
+scripts into `env:`, or quotes a variable that is already known to be one shell
+word. It leaves every case it is not sure about alone and says why.
 
 Turn rules on or off, change their severity or ignore one line with the options
-in [docs/configuration.md](docs/configuration.md). Add rules for your own team
-with a [plugin](docs/plugins.md).
+in [docs/configuration.md](docs/configuration.md). Tell the scanner what an
+unusually named workflow, Dockerfile, manifest or MCP file is with
+[`fileTypes`](docs/configuration.md#file-types-for-unusual-names). Add rules for
+your own team with a [plugin](docs/plugins.md).
 
 ### Pin actions to commits
 
@@ -277,7 +283,7 @@ codes and what is left alone.
 - **Contained.** Built-in rules receive text and never open files. One broken
   rule becomes a diagnostic and the scan continues. Plugins are ordinary code
   and are not sandboxed.
-- **Tested.** More than 1900 tests run on Linux and Windows with Node.js 18, 20, 22 and 24.
+- **Tested.** More than 3000 tests run on Linux and Windows with Node.js 18, 20, 22 and 24.
 
 The rules are high precision heuristics, not proof of safety. One rule links
 evidence from several files, but none follow data across files, resolve

@@ -5,37 +5,32 @@
  * them could not be read. The list follows the matchers of the built in rules.
  */
 
-const AGENT_NAMES = new Set(['.cursorrules', 'claude.md', 'agents.md', 'skill.md', 't3.json']);
-export const MCP_NAMES = new Set(['mcp.json', '.mcp.json', 'claude_desktop_config.json', 'mcp-config.json', 'mcp_servers.json']);
+import { isDockerfileName, MCP_NAMES } from './file-types.mjs';
 
-/** Extensions that make a lower case dockerfile.* name source code, not a Dockerfile. */
-const SOURCE_CODE_EXTENSIONS = new Set([
-  '.py', '.pyi', '.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx',
-  '.go', '.rb', '.rs', '.java', '.kt', '.php', '.cs', '.sh',
-]);
+export { MCP_NAMES } from './file-types.mjs';
+
+const AGENT_NAMES = new Set(['.cursorrules', 'claude.md', 'agents.md', 'skill.md', 't3.json']);
 
 /**
  * True for Dockerfile, Dockerfile.prod, Web.Dockerfile and any name ending in
- * .dockerfile. Not a Dockerfile: a name that starts with dockerfile. in any
+ * .dockerfile, or for a file the user mapped to the dockerfile kind.
+ * Not a Dockerfile: a name that starts with dockerfile. in any
  * case and ends in .md, or one that starts with exactly lower case dockerfile.
  * and ends in a source code extension, such as dockerfile.py or
  * dockerfile.test.ts. Dockerfile.go and Dockerfile.py keep the capital D, so
  * they stay Dockerfiles.
  */
 export function isDockerfile(file) {
-  const name = String(file?.name ?? '');
-  const lower = name.toLowerCase();
-  if (lower === 'dockerfile' || lower.endsWith('.dockerfile')) return true;
-  if (!lower.startsWith('dockerfile.') || lower.endsWith('.md')) return false;
-  if (!name.startsWith('dockerfile.')) return true;
-  return !SOURCE_CODE_EXTENSIONS.has(name.slice(name.lastIndexOf('.')));
+  if (Array.isArray(file?.fileTypes) && file.fileTypes.includes('dockerfile')) return true;
+  return isDockerfileName(file?.name);
 }
 
 /**
  * @param {string} filePath Repository relative path with forward slashes.
- * @returns {'actions' | 'agent' | 'container' | 'compose' | 'mcp' | 'package' | 'kubernetes' | 'circleci' | null}
+ * @param {string[]} [mappedTypes] Configured file types for the same path.
+ * @returns {'actions' | 'agent' | 'container' | 'compose' | 'mcp' | 'package' | 'kubernetes' | 'circleci' | 'terraform' | 'python' | 'shell' | null}
  */
-export function securitySurface(filePath) {
+export function securitySurface(filePath, mappedTypes = []) {
   const normalized = String(filePath).toLowerCase();
   const name = normalized.slice(normalized.lastIndexOf('/') + 1);
   const yaml = name.endsWith('.yml') || name.endsWith('.yaml');
@@ -47,5 +42,15 @@ export function securitySurface(filePath) {
   if (name === 'package.json' || name === '.npmrc') return 'package';
   if (yaml && /(?:^|\/)(?:k8s|manifests|deploy|charts)\//.test(normalized)) return 'kubernetes';
   if (/(?:^|\/)\.circleci\/config\.ya?ml$/.test(normalized)) return 'circleci';
+
+  const mapped = new Set(mappedTypes);
+  if (mapped.has('workflow')) return 'actions';
+  if (mapped.has('dockerfile')) return 'container';
+  if (mapped.has('compose')) return 'compose';
+  if (mapped.has('mcp')) return 'mcp';
+  if (mapped.has('kubernetes')) return 'kubernetes';
+  if (mapped.has('terraform')) return 'terraform';
+  if (mapped.has('python')) return 'python';
+  if (mapped.has('shell')) return 'shell';
   return null;
 }

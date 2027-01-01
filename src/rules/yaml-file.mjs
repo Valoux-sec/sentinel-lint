@@ -1,6 +1,8 @@
 /** YAML files other than workflows, read once and shared by their rules. */
 
 import { getHeapStatistics } from 'node:v8';
+import { templateMarkupOffset } from '../file-types.mjs';
+import { positionAt } from './helpers.mjs';
 import { readYaml } from './yaml-reader.mjs';
 
 // YAML 1.1 has more than one word for true and false. Compose and Kubernetes accept them.
@@ -46,7 +48,15 @@ export function readYamlFile(ctx) {
     ctx.diagnostic?.('yaml-work-limit', `${ctx.path}: YAML reader limit reached; later content was not analyzed`);
   }
   // A Helm template is not YAML before it is rendered, so that is no news.
-  if (yaml.errors.length > 0 && !ctx.text.includes('{{') && !syntaxReported.has(ctx.file)) {
+  // A template the user explicitly mapped is read as that kind, so its markup
+  // must not silently hide that the scanner saw source before rendering.
+  const mapped = Array.isArray(ctx.file?.mappedFileTypes) && ctx.file.mappedFileTypes.length > 0;
+  const templateOffset = mapped ? templateMarkupOffset(ctx.text) : -1;
+  if (templateOffset !== -1 && !syntaxReported.has(ctx.file)) {
+    syntaxReported.add(ctx.file);
+    const { line, column } = positionAt(ctx.text, templateOffset);
+    ctx.diagnostic?.('yaml-syntax', `${ctx.path}: unrendered template markup at line ${line}, column ${column}; the text was read as written, not as rendered YAML`);
+  } else if (yaml.errors.length > 0 && !ctx.text.includes('{{') && !syntaxReported.has(ctx.file)) {
     syntaxReported.add(ctx.file);
     const [error] = yaml.errors;
     ctx.diagnostic?.('yaml-syntax', `${ctx.path}: not valid YAML at line ${error.line}, column ${error.column}: ${error.message}; the rest was still read`);

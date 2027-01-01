@@ -239,7 +239,7 @@ export function instructionPosition(entry, offset) {
   return { line: part.line, column: part.column + offset - part.start };
 }
 
-/** Join shell continuations, keeping the position of each trimmed part. */
+/** Join shell continuations, keeping the position of each trimmed part. An empty line is no instruction. */
 export function logicalInstructionLines(text) {
   const lines = String(text).split('\n').map((line) => (line.endsWith('\r') ? line.slice(0, -1) : line));
   const entries = [];
@@ -253,6 +253,7 @@ export function logicalInstructionLines(text) {
     const segment = escapedEnd ? trimmedEnd.slice(0, -1) : line;
 
     if (pending === null) {
+      if (!continued && segment.trim() === '') continue;
       pending = { line: index + 1, text: segment };
     } else {
       pending.continuations ??= [];

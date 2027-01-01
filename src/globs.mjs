@@ -47,7 +47,8 @@ function compileGlobBody(source, pattern) {
       if (source[index + 1] === '*') {
         if (source[index + 2] === '/') {
           out += '(?:[^/]+/)*';
-          index += 3;
+          // More of them in a row mean the same and would make the expression very slow.
+          while (source.startsWith('**/', index)) index += 3;
         } else {
           out += '.*';
           index += 2;

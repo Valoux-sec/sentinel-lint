@@ -355,6 +355,7 @@ export function filterChanged(result, paths) {
   const clone = {
     ...result,
     findings: kept,
+    diagnostics: (result.diagnostics ?? []).filter((entry) => entry.code !== 'unused-file-type-pattern'),
     summary: {
       ...result.summary,
       findings: kept.length,

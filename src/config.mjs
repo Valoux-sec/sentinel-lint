@@ -8,6 +8,7 @@
 
 import { promises as fs, realpathSync } from 'node:fs';
 import path from 'node:path';
+import { FILE_TYPE_KINDS, isFileTypeKind } from './file-types.mjs';
 import { assertValidGlob } from './globs.mjs';
 import { isValidImageRepositoryPrefix } from './image-ref.mjs';
 import { jsonToValue, parseJsonDocument, JsonDocumentError } from './json-pos.mjs';
@@ -19,6 +20,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   failOn: 'warning',
   include: Object.freeze([]),
   exclude: Object.freeze([]),
+  fileTypes: Object.freeze({}),
   rules: Object.freeze({}),
   plugins: Object.freeze([]),
   trustedActions: Object.freeze([]),
@@ -35,6 +37,7 @@ const KNOWN_KEYS = new Set([
   'failOn',
   'include',
   'exclude',
+  'fileTypes',
   'rules',
   'plugins',
   'trustedActions',
@@ -71,6 +74,35 @@ function validateGlobArray(value, key) {
     }
   }
   return [...value];
+}
+
+function validateFileTypes(value) {
+  if (value === undefined) return {};
+  if (!isPlainObject(value)) {
+    throw new ConfigError('"fileTypes" must be an object mapping globs to file types');
+  }
+  const mappings = {};
+  for (const [pattern, kind] of Object.entries(value)) {
+    if (typeof pattern !== 'string' || pattern.length === 0) {
+      throw new ConfigError('"fileTypes" contains an empty glob');
+    }
+    try {
+      assertValidGlob(pattern);
+    } catch (error) {
+      throw new ConfigError(`"fileTypes" contains an invalid glob for "${pattern}": ${error.message}`);
+    }
+    if (typeof kind !== 'string' || !isFileTypeKind(kind)) {
+      throw new ConfigError(`fileTypes["${pattern}"] has unknown file type "${kind}"; expected one of ${FILE_TYPE_KINDS.join(', ')}`);
+    }
+    // Object literal assignment treats "__proto__" specially; keep it a normal key.
+    Object.defineProperty(mappings, pattern, {
+      value: kind,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  }
+  return mappings;
 }
 
 function validateTrustedActions(value) {
@@ -224,6 +256,7 @@ export function validateConfig(raw) {
     failOn,
     include,
     exclude,
+    fileTypes: validateFileTypes(raw.fileTypes),
     rules,
     plugins,
     trustedActions: validateTrustedActions(raw.trustedActions),
@@ -302,6 +335,7 @@ export async function loadConfig(options = {}) {
         ...DEFAULT_CONFIG,
         include: [],
         exclude: [],
+        fileTypes: {},
         rules: {},
         plugins: [],
         trustedActions: [],

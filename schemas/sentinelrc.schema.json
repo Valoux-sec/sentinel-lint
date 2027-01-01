@@ -26,6 +26,15 @@
       "items": { "type": "string", "minLength": 1 },
       "default": []
     },
+    "fileTypes": {
+      "description": "Glob patterns mapped to file types for unusually named files. A mapping only adds the rules of that kind; natural matches and exclusions still apply.",
+      "type": "object",
+      "propertyNames": { "minLength": 1 },
+      "additionalProperties": {
+        "enum": ["workflow", "compose", "dockerfile", "kubernetes", "terraform", "python", "shell", "mcp"]
+      },
+      "default": {}
+    },
     "rules": {
       "description": "Per rule severity overrides. The value off disables the rule.",
       "type": "object",
