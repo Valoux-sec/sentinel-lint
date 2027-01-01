@@ -493,7 +493,7 @@ test('impossible symbolic links are dangling while access errors stay unreadable
     if (String(file).endsWith('alias.tf')) throw Object.assign(new Error(code), { code });
     return realpath(file, ...rest);
   });
-  for (const dangling of ['ENOENT', 'ELOOP', 'ENOTDIR', 'ENAMETOOLONG']) {
+  for (const dangling of ['ENOENT', 'ELOOP', 'ENOTDIR']) {
     code = dangling;
     const result = await scan({ root });
     assert.equal(result.complete, true, dangling);
@@ -503,4 +503,21 @@ test('impossible symbolic links are dangling while access errors stay unreadable
   const unread = await scan({ root });
   assert.equal(unread.complete, false);
   assert.deepEqual(unread.incomplete.map((entry) => entry.code), ['unreadable-file']);
+});
+
+
+test('ENAMETOOLONG checks whether a link target exists before calling it dangling', async (t) => {
+  const root = await makeTree(t, { 'SECURITY.md': '# Policy\n', 'plain.txt': 'plain\n' });
+  if (!(await link(t, 'plain.txt', path.join(root, 'alias.tf')))) return;
+  if (!(await link(t, 'missing-target.txt', path.join(root, 'missing.tf')))) return;
+  const { realpath } = promises;
+  t.mock.method(promises, 'realpath', async (file, ...rest) => {
+    if (String(file).endsWith('alias.tf') || String(file).endsWith('missing.tf')) {
+      throw Object.assign(new Error('name too long'), { code: 'ENAMETOOLONG' });
+    }
+    return realpath(file, ...rest);
+  });
+  const result = await scan({ root });
+  assert.deepEqual(result.incomplete.map((entry) => entry.code), ['unreadable-file']);
+  assert.ok(result.diagnostics.some((entry) => entry.code === 'dangling-link' && entry.message === 'missing.tf is a symbolic link that leads to no file'));
 });
