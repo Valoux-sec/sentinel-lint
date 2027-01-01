@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { defineRule } from '../src/rule-api.mjs';
+import { parseActionsLock } from '../src/rules/actions.mjs';
 import { readWorkflow } from '../src/rules/workflow-steps.mjs';
 import { readYamlFile } from '../src/rules/yaml-file.mjs';
 import { planFixes } from '../src/fix.mjs';
@@ -100,3 +101,44 @@ test('text behind an end marker is reported and still read', async (t) => {
   const { documents, errors } = readYaml('a: 1\n... # done\n---\nb: 2\n...\n');
   assert.deepEqual([documents.length, errors], [2, []]);
 });
+
+test('an escaped single quote is valid in double quoted YAML', async (t) => {
+  const quotedRun = String.raw`      - run: "echo \'hello\'"`;
+  const workflow = [
+    'name: quote',
+    'on: push',
+    'permissions:',
+    '  contents: read',
+    'jobs:',
+    '  test:',
+    '    runs-on: ubuntu-latest',
+    '    timeout-minutes: 5',
+    '    steps:',
+    quotedRun,
+    '',
+  ].join('\n');
+  const model = readWorkflow(workflow);
+  assert.deepEqual(model.yaml.errors, []);
+  assert.equal(model.steps[0].runNodes[0].value, "echo 'hello'");
+  const result = await scanTree(t, { 'SECURITY.md': '# Policy\n', '.github/workflows/quote.yml': workflow });
+  assert.equal(result.complete, true);
+});
+
+test('the actions lock YAML reader accepts an escaped single quote', () => {
+  const key = ".github/workflows/ci'x.yml";
+  const lock = parseActionsLock([
+    'version: v0.0.3',
+    'workflows:',
+    String.raw`  ".github/workflows/ci\'x.yml": [owner/repo@v1]`,
+    'dependencies:',
+    '  owner/repo@v1:',
+    '    ref: v1',
+    '    commit: sha1-0123456789abcdef0123456789abcdef01234567',
+    '    owner_id: 1',
+    '    repo_id: 2',
+    '',
+  ].join('\n'));
+  assert.equal(lock.valid, true);
+  assert.deepEqual([...lock.workflows.keys()], [key]);
+});
+
