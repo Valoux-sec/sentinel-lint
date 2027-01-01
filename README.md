@@ -122,6 +122,7 @@ or drive the read only MCP server in a repository you do not trust; see
 | [`actions/missing-permissions`](docs/rules.md#actionsmissing-permissions) | warning | Job not covered by explicit token permissions |
 | [`actions/missing-timeout-minutes`](docs/rules.md#actionsmissing-timeout-minutes) | info | Job has no timeout on itself or on every step |
 | [`actions/env-file-injection`](docs/rules.md#actionsenv-file-injection) | critical | Untrusted context written to `GITHUB_ENV` or `GITHUB_PATH` |
+| [`actions/dependabot-external-code`](docs/rules.md#actionsdependabot-external-code) | warning | Dependabot allows dependency code to access configured registries |
 | [`actions/self-hosted-runner-on-pr`](docs/rules.md#actionsself-hosted-runner-on-pr) | warning | `pull_request` or `pull_request_target` job runs on `self-hosted` |
 | [`agent/bidi-unicode-override`](docs/rules.md#agentbidi-unicode-override) | critical | Trojan Source bidirectional Unicode in agent instructions |
 | [`agent/invisible-zero-width-unicode`](docs/rules.md#agentinvisible-zero-width-unicode) | error | Zero width, BOM and tag characters in agent instructions |

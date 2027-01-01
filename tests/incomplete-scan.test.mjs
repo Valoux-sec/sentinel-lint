@@ -356,12 +356,13 @@ const LIMITED = {
   compose: { 'compose.yml': `x: ${'['.repeat(3000)}${']'.repeat(3000)}\nservices: {a: {privileged: true}}\n` },
   kubernetes: { 'k8s/a.yaml': `x: ${'['.repeat(3000)}${']'.repeat(3000)}\nsecurityContext: {privileged: true}\n` },
   'Helm template': { 'k8s/a.yaml': `{{ if a }}x: ${'['.repeat(3000)}${']'.repeat(3000)}{{ end }}\nsecurityContext: {privileged: true}\n` },
+  dependabot: { '.github/dependabot.yml': `x: ${'['.repeat(3000)}${']'.repeat(3000)}\nupdates: []\n` },
   circleci: { '.circleci/config.yml': `x: ${'['.repeat(3000)}${']'.repeat(3000)}\norbs: {a: b/c@1}\n` },
   mcp: { 'mcp.json': DEEP_JSON },
   npm: { 'package.json': DEEP_JSON },
 };
 const RULE_IDS = loadBuiltinRules().map((rule) => rule.id);
-const WORKFLOW_RULES = /^(?:actions|chain)\//;
+const WORKFLOW_RULES = /^(?:actions|chain)\/(?!dependabot-external-code$)/;
 const COMPOSE_RULES = /^container\/(?:privileged-mode|host-network|docker-socket-mount|compose-cap-add-dangerous|compose-pid-ipc-host)$/;
 const READ_BY = {
   workflow: WORKFLOW_RULES,
@@ -369,6 +370,7 @@ const READ_BY = {
   compose: COMPOSE_RULES,
   kubernetes: /^k8s\//,
   'Helm template': /^k8s\//,
+  dependabot: /^actions\/dependabot-external-code$/,
   circleci: /^circleci\//,
   mcp: /^mcp\//,
   npm: /^supply-chain\/(?:lifecycle-script|git-url-dependency)$/,
