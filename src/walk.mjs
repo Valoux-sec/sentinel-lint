@@ -565,12 +565,13 @@ export async function walkRepository(root, options = {}) {
         target = await fs.realpath(absolute);
       } catch (error) {
         // A name that is not valid UTF-8 comes back with U+FFFD and cannot be opened again.
-        if (error?.code !== 'ENOENT' || relative.includes('\ufffd')) {
+        const unreadable = relative.includes('\ufffd') || !['ENOENT', 'ELOOP', 'ENOTDIR', 'ENAMETOOLONG'].includes(error?.code);
+        if (unreadable) {
           stats.unreadableSkipped += 1;
           notRead('unreadable-file', `could not read ${relative}: ${error?.code ?? error?.message ?? 'unknown error'}`);
           continue;
         }
-        // No program can read a dangling link, so nothing is missing.
+        // No program can read a link whose target is missing or impossible, so nothing is missing.
         diagnostics.push({ code: 'dangling-link', message: `${relative} is a symbolic link to a missing file` });
         continue;
       }

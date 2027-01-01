@@ -482,3 +482,25 @@ test('the trees of many manifests do not fill the memory', async (t) => {
   assert.deepEqual(incomplete, []);
   assert.equal(status, EXIT_CODES.ok);
 });
+
+
+test('impossible symbolic links are dangling while access errors stay unreadable', async (t) => {
+  const root = await makeTree(t, { 'SECURITY.md': '# Policy\n', 'plain.txt': 'plain\n' });
+  if (!(await link(t, 'plain.txt', path.join(root, 'alias.tf')))) return;
+  const { realpath } = promises;
+  let code = 'ENOENT';
+  t.mock.method(promises, 'realpath', async (file, ...rest) => {
+    if (String(file).endsWith('alias.tf')) throw Object.assign(new Error(code), { code });
+    return realpath(file, ...rest);
+  });
+  for (const dangling of ['ENOENT', 'ELOOP', 'ENOTDIR', 'ENAMETOOLONG']) {
+    code = dangling;
+    const result = await scan({ root });
+    assert.equal(result.complete, true, dangling);
+    assert.ok(result.diagnostics.some((entry) => entry.code === 'dangling-link'), dangling);
+  }
+  code = 'EACCES';
+  const unread = await scan({ root });
+  assert.equal(unread.complete, false);
+  assert.deepEqual(unread.incomplete.map((entry) => entry.code), ['unreadable-file']);
+});
