@@ -53,14 +53,13 @@ export function readYamlFile(ctx) {
   const mapped = Array.isArray(ctx.file?.mappedFileTypes) && ctx.file.mappedFileTypes.length > 0;
   const templateOffset = mapped ? templateMarkupOffset(ctx.text) : -1;
   const githubYaml = isGithubYamlPath(ctx.path);
-  if (yaml.errors.length > 0 && githubYaml && claimYamlDiagnostic(ctx)) {
-    const [error] = yaml.errors;
+  const [error] = yaml.truncated ? [] : yaml.errors;
+  if (error !== undefined && githubYaml && claimYamlDiagnostic(ctx)) {
     ctx.diagnostic('security-file-unread', `${ctx.path} could not be read in full: not valid YAML at line ${error.line}, column ${error.column}: ${error.message}`);
   } else if (templateOffset !== -1 && claimYamlDiagnostic(ctx, 'template')) {
     const { line, column } = positionAt(ctx.text, templateOffset);
     ctx.diagnostic('yaml-syntax', `${ctx.path}: unrendered template markup at line ${line}, column ${column}; the text was read as written, not as rendered YAML`);
-  } else if (yaml.errors.length > 0 && !ctx.text.includes('{{') && claimYamlDiagnostic(ctx)) {
-    const [error] = yaml.errors;
+  } else if (error !== undefined && !ctx.text.includes('{{') && claimYamlDiagnostic(ctx)) {
     ctx.diagnostic('yaml-syntax', `${ctx.path}: not valid YAML at line ${error.line}, column ${error.column}: ${error.message}; the rest was still read`);
   }
   return yaml;

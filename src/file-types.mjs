@@ -85,13 +85,14 @@ export function isWorkflowPath(filePath) {
 }
 
 /**
- * Workflow files, and action files where a template or test file is unlikely:
- * at the scan root or below .github. GitHub also reads actions in other folders;
- * they are left out on purpose.
+ * Workflow and Dependabot files, and action files where a template or test
+ * file is unlikely: at the scan root or below .github. GitHub also reads
+ * actions in other folders; they are left out on purpose.
  */
 export function isGithubYamlPath(filePath) {
   const normalized = normalizePath(filePath);
   if (isWorkflowPath(normalized)) return true;
+  if (normalized === '.github/dependabot.yml' || normalized === '.github/dependabot.yaml') return true;
   const name = normalized.slice(normalized.lastIndexOf('/') + 1);
   return (name === 'action.yml' || name === 'action.yaml')
     && (normalized === name || normalized.startsWith('.github/'));

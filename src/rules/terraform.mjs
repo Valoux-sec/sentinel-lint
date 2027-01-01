@@ -787,7 +787,7 @@ const guarddutyDetectorDisabled = defineRule({
   check(ctx) {
     const findings = [];
     for (const { text, word, block, offset } of settingsOf(ctx, GUARDDUTY_ENABLE_NAMES)) {
-      if ((word ?? text) !== 'false' || block?.type !== 'resource' || block.labels[0] !== 'aws_guardduty_detector') {
+      if (terraformBoolean(word, text) !== false || block?.type !== 'resource' || block.labels[0] !== 'aws_guardduty_detector') {
         continue;
       }
       if (findings.length === MAX_FINDINGS_PER_FILE) {

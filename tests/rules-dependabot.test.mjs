@@ -84,3 +84,10 @@ test('Dependabot skips unsupported ecosystems and keeps findings for unknown eco
   });
   assert.deepEqual(byRule(result, RULE).map(({ line }) => line), [4, 7, 10, 16]);
 });
+
+test('a Dependabot reader limit is a work limit, not a syntax error', async (t) => {
+  const result = await scanTree(t, {
+    '.github/dependabot.yml': `x: ${'['.repeat(300)}${']'.repeat(300)}\nupdates: []\n`,
+  });
+  assert.deepEqual(result.incomplete.map((entry) => entry.code), ['yaml-work-limit']);
+});

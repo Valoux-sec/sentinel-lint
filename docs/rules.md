@@ -3722,9 +3722,13 @@ where these attributes are configured by a variable or non-literal value.
 
 ## terraform/guardduty-detector-disabled
 
+Severity: `warning` | CWE: CWE-778 | Applies to: `**/*.tf`
+
 A disabled GuardDuty detector stops analyzing account activity and generating
 threat findings. Set `enable = true` on the detector to keep monitoring active.
-The rule reports explicit `false` and `"false"` values.
+The rule reports explicit `false`, `"false"`, `"0"` and `"${false}"` values.
+Only the direct `enable` attribute of the resource is read, not an `enable`
+inside a nested block.
 
 File `main.tf` with a finding:
 

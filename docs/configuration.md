@@ -211,10 +211,11 @@ A scan is incomplete when a finding could be missing:
   folders in total, or folders deeper than 32 levels
 - more text or more findings than fit into the memory, see below
 - a file or folder that cannot be read
-- a file directly in `.github/workflows`, or an `action.yml` or `action.yaml`
+- a file directly in `.github/workflows`, `.github/dependabot.yml` or
+  `.github/dependabot.yaml`, or an `action.yml` or `action.yaml`
   at the root of the scan or below `.github`, in which the reader finds a YAML
   syntax error. An action file in another folder only gets a diagnostic
-- a file larger than `maxFileSize` when it is a workflow, action, Dockerfile, Compose file,
+- a file larger than `maxFileSize` when it is a workflow, Dependabot config, action, Dockerfile, Compose file,
   Kubernetes manifest, CircleCI or GitLab CI config, Terraform file, agent instruction file,
   MCP manifest, `package.json` or `.npmrc`, or any file given a kind through `fileTypes`
 - one of those names as a symbolic link to a file that the scan did not read

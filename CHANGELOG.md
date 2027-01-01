@@ -6,15 +6,21 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Added
 
-- `terraform/guardduty-detector-disabled` reports explicitly disabled AWS GuardDuty detectors.
+- Added `actions/dependabot-external-code` (CWE-829), which reports a Dependabot update that lets dependency code run while naming registries the code can reach. The warning is limited to Bundler, Mix and pip, the ecosystems for which GitHub supports the setting. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#331](https://github.com/draarivpatel-ui/sentinel-lint/pull/331).
+- Added `terraform/guardduty-detector-disabled` (CWE-778), which reports an AWS GuardDuty detector explicitly disabled with `enable = false` or a string Terraform reads as false. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#332](https://github.com/draarivpatel-ui/sentinel-lint/pull/332).
 
 ### Fixed
 
+- An option that needs a value no longer reads the next flag as that value. `--output --json` and `--format --json` are usage errors; write a dash-starting value in the equals form, such as `--output=--report.json`. A single `-` still means standard output for `--output`. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#329](https://github.com/draarivpatel-ui/sentinel-lint/pull/329).
+- Reporter names are looked up only among the registry's own names, so `constructor`, `toString` and `__proto__` are unknown reporters. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#330](https://github.com/draarivpatel-ui/sentinel-lint/pull/330).
 - Terraform values written as "0", "1", "${false}" or "${true}" are read as the boolean Terraform makes of them, so some switched off settings are found for the first time.
 - An escaped single quote in a double quoted YAML string is read the way the GitHub Actions runner reads it.
-- A YAML syntax error that the reader finds in a file directly in `.github/workflows`, or in an `action.yml` or `action.yaml` at the root of the scan or below `.github`, now makes the scan incomplete. Such a scan exits 4 unless a finding reaches the threshold or `fail-on` is none. In action files in other folders it stays a diagnostic, also when the action is a real one.
-- A link to a security relevant file that cannot be followed because of missing rights or another error now makes the scan incomplete. Before, it was called a link to a missing file. Links to missing targets and circular links are still only a diagnostic.
+- A YAML syntax error that the reader finds in a file directly in `.github/workflows`, in `.github/dependabot.yml` or `.github/dependabot.yaml`, or in an `action.yml` or `action.yaml` at the root of the scan or below `.github`, now makes the scan incomplete. Such a scan exits 4 unless a finding reaches the threshold or `fail-on` is none. In action files in other folders it stays a diagnostic, also when the action is a real one.
+- Template markup in a security relevant GitHub YAML file no longer hides a YAML syntax error: the unrendered markup and the unreadable file can both be reported.
+- A YAML file that reaches the reader's depth or work limit makes the scan incomplete as a work limit, not as a YAML syntax error.
+- A link to a security relevant file that cannot be followed because of missing rights or another error now makes the scan incomplete. Before, it was called a link to a missing file. Links to missing targets and circular links are still only a diagnostic. A long link target is checked before the link is called missing.
 - Reports say how to exclude files over the size limit or raise `maxFileSize`.
+- `--quiet` no longer adds a line for ordinary files over `maxFileSize`; a security relevant file over the limit still makes the scan incomplete.
 - Natural GitLab CI and Terraform files are read with the other security files before ordinary files, and one over `maxFileSize` makes the scan incomplete instead of being skipped silently. A scan that used to be complete only because such a file was skipped can now exit 4. At `maxFiles` or the text limit these files now take the places of ordinary files (such a scan was and stays incomplete), and links to these files and unusual bytes in them are handled as for other security files.
 - `mcp/broad-filesystem-root` reports a whole UNC share in the backslash spelling, including `\\server\share` and `\\?\UNC\server\share`, but not a folder inside the share.
 - `mcp/shell-command-wrapper` covers the documented `.exe` and `.cmd` suffixes for `sh`, `bash`, `zsh`, `cmd`, `powershell` and `pwsh`.

@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { readFile, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { EXIT_CODES, UsageError, parseArgv, run } from '../src/cli.mjs';
+import { formatReport } from '../src/reporters/index.mjs';
 import { RULE_COUNT } from '../src/rules/index.mjs';
 import { VERSION } from '../src/version.mjs';
-import { CLEAN_TREE, captureStream, makeTempDir, makeTree } from './helpers.mjs';
+import { CLEAN_TREE, captureStream, makeResult, makeTempDir, makeTree } from './helpers.mjs';
 
 const API_URL = new URL('../src/rule-api.mjs', import.meta.url).href;
 
@@ -489,6 +490,13 @@ test('parseArgv accepts stdout and explicit dash-prefixed output paths', () => {
   assert.equal(parseArgv(['scan', '--output=--report.json']).output, '--report.json');
 });
 
+test('option values and reporter names keep their separate promises', () => {
+  assert.throws(() => parseArgv(['scan', '--format', '--json']), /option "--format" needs a value/);
+  assert.throws(() => formatReport('constructor', {}), /unknown reporter "constructor"/);
+  const options = parseArgv(['scan', '--format=json']);
+  assert.ok(formatReport(options.format, makeResult()).startsWith('{'));
+});
+
 test('a config plugin that escapes its directory is a usage error', async (t) => {
   const root = await makeTree(t, {
     'project/.sentinelrc.json': '{"plugins": ["../outside.mjs"]}\n',
@@ -552,4 +560,11 @@ test('root and .github action files with invalid YAML are incomplete', async (t)
     assert.equal(result.code, 4, `${file}: ${result.stderr}\n${result.stdout}`);
     assert.match(result.stdout, /could not be read in full: not valid YAML/);
   }
+});
+
+test('a Dependabot file with invalid YAML is incomplete', async (t) => {
+  const root = await makeTree(t, { 'SECURITY.md': '# Policy\n', '.github/dependabot.yml': 'updates: [\n' });
+  const result = await runCli(['scan', '.'], root);
+  assert.equal(result.code, 4, `${result.stderr}\n${result.stdout}`);
+  assert.match(result.stdout, /\.github\/dependabot\.yml could not be read in full: not valid YAML/);
 });

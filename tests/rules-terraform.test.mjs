@@ -2151,3 +2151,23 @@ resource "aws_other" "unrelated" { enable = false }
   });
   assert.deepEqual(byRule(result, GUARDDUTY_RULE_ID), []);
 });
+
+test('GuardDuty reads Terraform boolean spellings and ignores nested blocks', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': [
+      'resource "aws_guardduty_detector" "nested" {',
+      '  nested {',
+      '    enable = false',
+      '  }',
+      '}',
+      'resource "aws_guardduty_detector" "zero" {',
+      '  enable = "0"',
+      '}',
+      'resource "aws_guardduty_detector" "template" {',
+      '  enable = "${false}"',
+      '}',
+      '',
+    ].join('\n'),
+  });
+  assert.deepEqual(byRule(result, GUARDDUTY_RULE_ID).map(({ line, column }) => [line, column]), [[7, 3], [10, 3]]);
+});
