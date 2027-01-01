@@ -42,7 +42,11 @@ test('the README states the current rule count and a test count', async () => {
 
 test('the fileTypes docs name files that mappings cannot reach', async () => {
   const docs = await read('docs/configuration.md');
-  assert.match(docs, /never enters/);
+  assert.match(docs, /never enters outside `\.github`/);
+  assert.match(docs, /workflow or action file that is not valid YAML/);
+  const changelog = await read('CHANGELOG.md');
+  assert.match(changelog, /not valid YAML now makes the scan incomplete/);
+  assert.match(changelog, /exits 4 unless `fail-on` is none/);
   assert.match(docs, /case sensitive/);
   assert.match(docs, /lowercase `\.github\/workflows`/);
 });

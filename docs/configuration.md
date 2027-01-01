@@ -89,7 +89,7 @@ natural kind, turn a rule off, loosen an exclusion or load code. `exclude` is
 still read first and always wins.
 
 `fileTypes` is matched only when the walk reaches the file. It cannot reopen a
-directory the walker never enters, such as `node_modules`, `dist`, `out`,
+directory the walker never enters outside `.github`, such as `node_modules`, `dist`, `out`,
 `target`, `vendor`, `.terraform` or the VCS and cache folders, and it cannot
 make a file pass `include`, `exclude`, `maxFiles`, `maxFileSize` or a symbolic
 link rule. Inside a `build` directory the walk still reads Dockerfiles and
@@ -211,6 +211,7 @@ A scan is incomplete when a finding could be missing:
   folders in total, or folders deeper than 32 levels
 - more text or more findings than fit into the memory, see below
 - a file or folder that cannot be read
+- a workflow or action file that is not valid YAML, so it cannot be read in full
 - a file larger than `maxFileSize` when it is a workflow, action, Dockerfile, Compose file,
   Kubernetes manifest, CircleCI or GitLab CI config, Terraform file, agent instruction file,
   MCP manifest, `package.json` or `.npmrc`, or any file given a kind through `fileTypes`
