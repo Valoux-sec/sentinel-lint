@@ -12,7 +12,7 @@ import {
   analyzeShellTaint, assignmentInfo, assignmentValueWord, catCopiesStdin, chargeAnalysisWork, commandBlocks, commandOutputKind, fileInputUse, fileKey, filterEffect,
   isHereStringTarget, outputTargets, printsItsText, readEscapes, redirectionFdBefore, staticWordText, strongestUse, teeTargets,
 } from './expression-taint.mjs';
-import { ANY_INPUT, EMPTY_SCOPE, describeExpression, findExpressions, joinSources, nestScope, withEnvValues, withJobOutputs, withOutputs } from './expressions.mjs';
+import { ANY_INPUT, EMPTY_SCOPE, EVENT_INPUT, describeExpression, findExpressions, joinSources, nestScope, withEnvValues, withJobOutputs, withOutputs } from './expressions.mjs';
 import { localWorkflowTarget } from './input-sources.mjs';
 import { withLimits } from '../limits.mjs';
 import { collectPowerShellEnvWrites } from './powershell-taint.mjs';
@@ -822,6 +822,25 @@ function localCalls(model) {
   return found;
 }
 
+/** Untrusted defaults of the `on: workflow_call` inputs of a called workflow. */
+function callDefaults(model) {
+  const defaults = new Map();
+  if (!model.control.triggerNames.has('workflow_call')) return defaults;
+  for (const value of model.inputDefaults) {
+    let source = null;
+    for (const { text } of value.expressions) {
+      const described = describeExpression(text, EMPTY_SCOPE);
+      if (!described.prints) continue;
+      source ??= { outsider: false, inputs: [], unknown: false };
+      source.outsider ||= described.outsider === true;
+      source.unknown ||= described.unknown === true;
+      for (const input of described.inputs) if (!source.inputs.includes(input)) source.inputs.push(input);
+    }
+    if (source !== null) defaults.set(value.name.toLowerCase(), source);
+  }
+  return defaults;
+}
+
 /**
  * The `on: workflow_call` outputs of a called workflow that surely hold
  * untrusted text. `stack` holds the workflows on the way down to it.
@@ -865,9 +884,9 @@ function calledOutputs(target, stack, settings) {
     repository.outputs.set(target, null);
     return null;
   }
-  const outputs = result.callOutputs;
-  if (repository.depthHits === before) repository.outputs.set(target, outputs);
-  return outputs;
+  const resolved = { outputs: result.callOutputs, defaults: callDefaults(targetModel) };
+  if (repository.depthHits === before) repository.outputs.set(target, resolved);
+  return resolved;
 }
 
 /**
@@ -932,19 +951,24 @@ function callSources(values, scope) {
  * The text of an output of a called workflow at one call. A fixed `with:`
  * value leaves a conditional output quiet. Null means the output is safe here.
  */
-function applyCallOutput(output, sources) {
+function applyCallOutput(output, sources, dispatch = false) {
   if (output.outsider === true) return output.described;
   let outsider = false;
   let unknown = output.unknown === true;
   const inputs = [];
+  const add = (name) => { if (!inputs.includes(name)) inputs.push(name); };
   for (const name of output.inputs) {
+    if (name === EVENT_INPUT) {
+      if (dispatch) add(EVENT_INPUT);
+      continue;
+    }
     const names = name === ANY_INPUT ? [...sources.keys()] : [name.toLowerCase()];
     for (const input of names) {
       const source = sources.get(input);
       if (source === undefined) continue;
       if (source.outsider) outsider = true;
       unknown ||= source.unknown === true;
-      for (const from of source.inputs) if (!inputs.includes(from)) inputs.push(from);
+      for (const from of source.inputs) add(from);
     }
   }
   if (!outsider && inputs.length === 0) return null;
@@ -1144,14 +1168,22 @@ function analyzeOutputs(model, { file, isClean, shellOf, report, resolveCalled }
 
   if (resolveCalled !== null) {
     const wanted = new Set(model.flows.flatMap((flow) => flow.needs));
+    const dispatch = model.control.triggerNames.has('workflow_dispatch');
     for (const [key, call] of calls) {
       if (!wanted.has(key) || needed.has(key)) continue;
-      const outputs = resolveCalled(call.target);
-      if (outputs === null || outputs === undefined || outputs.size === 0) continue;
+      const called = resolveCalled(call.target);
+      if (called === null || called === undefined || called.outputs.size === 0) continue;
       const sources = callSources(call.with, call.scope);
+      const passed = new Set(call.with.map((value) => value.name.toLowerCase()));
+      for (const [name, source] of called.defaults) {
+        if (passed.has(name)) continue;
+        const inputs = source.inputs.filter((input) => input !== EVENT_INPUT || dispatch);
+        if (!source.outsider && inputs.length === 0) continue;
+        sources.set(name, { outsider: source.outsider, inputs, unknown: source.unknown });
+      }
       const records = new Map();
-      for (const [name, output] of outputs) {
-        const described = applyCallOutput(output, sources);
+      for (const [name, output] of called.outputs) {
+        const described = applyCallOutput(output, sources, dispatch);
         if (described === null) continue;
         const record = {
           ...joinSources([described]),

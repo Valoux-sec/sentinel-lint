@@ -467,9 +467,12 @@ when their `value:` surely holds untrusted text: a field of the event such as
 `github.event.pull_request.title`, or `jobs.JOB.outputs.NAME`, also inside
 `format`, `||` or `toJSON`. The message names the called file and the line of
 that output. An output that reads `inputs` counts when the call passes text that
-is untrusted in the calling file through `with:`. A call that passes a fixed
-string or a fixed context keeps it quiet, and a value that comes from an input
-of the calling workflow stays with that input and follows the calls above it. A
+is untrusted in the calling file through `with:`. An input that the call leaves
+out counts with its `default:` in the called workflow. `github.event.inputs.NAME`
+in the called workflow counts when the calling workflow runs on
+`workflow_dispatch`. A call that passes a fixed string or a fixed context keeps
+it quiet, and a value that comes from an input of the calling workflow stays with
+that input and follows the calls above it. A
 called workflow that was not read, a call to another repository and a call to a
 file that does not exist stay quiet. Calls are followed up to ten levels: the
 calling workflow and up to nine called ones. Workflows that call each other in a

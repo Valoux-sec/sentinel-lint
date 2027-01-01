@@ -320,3 +320,82 @@ test('actions/expression-dataflow stays quiet for inputs of a missing workflow, 
   assert.equal(byRule(looped, RULE).length, 0);
   assert.equal(looped.diagnostics.filter((entry) => entry.code === 'workflow-call-circle').length, 1);
 });
+
+test('actions/expression-dataflow follows the default of an input that the call leaves out', async (t) => {
+  const callee = [
+    'on:',
+    '  workflow_call:',
+    '    inputs:',
+    '      value:',
+    '        type: string',
+    '        default: ${{ github.event.pull_request.title }}',
+    '    outputs:',
+    '      value:',
+    '        value: ${{ inputs.value }}',
+    'permissions: {}',
+    '',
+  ].join('\n');
+  const caller = [
+    'on: pull_request_target',
+    'permissions: {}',
+    'jobs:',
+    '  info:',
+    '    uses: ./.github/workflows/info.yml',
+    '  use:',
+    '    needs: info',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      - run: echo "${{ needs.info.outputs.value }}"',
+    '',
+  ].join('\n');
+  const findings = byRule(await scanTree(t, { [CALLEE]: callee, [CALLER]: caller }), RULE);
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].file, CALLER);
+  assert.equal(findings[0].line, 10);
+  assert.match(findings[0].message, /needs\.info\.outputs\.value/);
+  assert.match(findings[0].message, /line 8 of \.github\/workflows\/info\.yml/);
+
+  // A value passed by the call replaces the default, so a fixed value stays quiet.
+  const fixed = caller.replace('    uses: ./.github/workflows/info.yml', '    uses: ./.github/workflows/info.yml\n    with:\n      value: fixed');
+  assert.equal(byRule(await scanTree(t, { [CALLEE]: callee, [CALLER]: fixed }), RULE).length, 0);
+});
+
+test('actions/expression-dataflow follows github.event.inputs in a called workflow from a workflow_dispatch caller', async (t) => {
+  const callee = [
+    'on:',
+    '  workflow_call:',
+    '    outputs:',
+    '      value:',
+    '        value: ${{ github.event.inputs.title }}',
+    'permissions: {}',
+    '',
+  ].join('\n');
+  const caller = [
+    'on:',
+    '  workflow_dispatch:',
+    '    inputs:',
+    '      title:',
+    '        type: string',
+    'permissions: {}',
+    'jobs:',
+    '  info:',
+    '    uses: ./.github/workflows/info.yml',
+    '  use:',
+    '    needs: info',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      - run: echo "${{ needs.info.outputs.value }}"',
+    '',
+  ].join('\n');
+  const findings = byRule(await scanTree(t, { [CALLEE]: callee, [CALLER]: caller }), RULE);
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].file, CALLER);
+  assert.equal(findings[0].line, 14);
+  assert.equal(findings[0].severity, 'warning');
+  assert.match(findings[0].message, /needs\.info\.outputs\.value/);
+  assert.match(findings[0].message, /line 4 of \.github\/workflows\/info\.yml/);
+
+  // A caller that does not run on workflow_dispatch has no event inputs.
+  const push = caller.replace('on:\n  workflow_dispatch:\n    inputs:\n      title:\n        type: string', 'on: pull_request_target');
+  assert.equal(byRule(await scanTree(t, { [CALLEE]: callee, [CALLER]: push }), RULE).length, 0);
+});
