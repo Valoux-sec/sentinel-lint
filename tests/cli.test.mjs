@@ -520,3 +520,29 @@ test('a mistyped command in front of a path is named', async (t) => {
   const twoPaths = await runCli(['scan', 'src', 'tests'], root);
   assert.match(twoPaths.stderr, /^sentinel-lint: unexpected extra argument "tests"\n/);
 });
+
+
+test('action.yml names outside .github do not make a scan incomplete', async (t) => {
+  const cases = [
+    ['charts/app/templates/action.yaml', 'name: demo\nbroken: {{ item\n'],
+    ['{{cookiecutter.slug}}/action.yml', 'name: demo\nbroken: {% if\n'],
+    ['template/action.yml', 'name: demo\nbroken: {{ copier\n'],
+    ['tests/fixtures/broken/action.yml', 'name: [broken\n'],
+    ['game/quests/action.yml', 'name: [broken\n'],
+  ];
+  for (const [file, text] of cases) {
+    const root = await makeTree(t, { 'SECURITY.md': '# Policy\n', [file]: text });
+    const result = await runCli(['scan', '.'], root);
+    assert.equal(result.code, 0, `${file}: ${result.stderr}\n${result.stdout}`);
+    assert.equal(result.stdout.includes('INCOMPLETE SCAN'), false, file);
+  }
+});
+
+test('root and .github action files with invalid YAML are incomplete', async (t) => {
+  for (const file of ['action.yml', '.github/actions/demo/action.yaml']) {
+    const root = await makeTree(t, { 'SECURITY.md': '# Policy\n', [file]: 'name: [broken\n' });
+    const result = await runCli(['scan', '.'], root);
+    assert.equal(result.code, 4, `${file}: ${result.stderr}\n${result.stdout}`);
+    assert.match(result.stdout, /could not be read in full: not valid YAML/);
+  }
+});

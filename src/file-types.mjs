@@ -90,7 +90,9 @@ const DEPENDABOT_PATHS = new Set(['.github/dependabot.yml', '.github/dependabot.
 export function isGithubYamlPath(filePath) {
   const normalized = normalizePath(filePath);
   const name = normalized.slice(normalized.lastIndexOf('/') + 1);
-  return isWorkflowPath(normalized) || DEPENDABOT_PATHS.has(normalized) || name === 'action.yml' || name === 'action.yaml';
+  if (isWorkflowPath(normalized) || DEPENDABOT_PATHS.has(normalized)) return true;
+  return (name === 'action.yml' || name === 'action.yaml')
+    && (normalized === name || normalized.startsWith('.github/'));
 }
 
 /** True for the text shape that names an MCP manifest in a renamed JSON file. */
