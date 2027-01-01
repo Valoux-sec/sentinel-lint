@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { defineRule } from '../src/rule-api.mjs';
 import { parseActionsLock } from '../src/rules/actions.mjs';
-import { readWorkflow } from '../src/rules/workflow-steps.mjs';
+import { readWorkflow, reportWorkflowDiagnostics } from '../src/rules/workflow-steps.mjs';
 import { readYamlFile } from '../src/rules/yaml-file.mjs';
 import { planFixes } from '../src/fix.mjs';
 import { readYaml, scalarOffset } from '../src/rules/yaml-reader.mjs';
@@ -69,7 +69,7 @@ test('a broken workflow file is named as not read even with template markup', as
     [WORKFLOW]: 'on: push\nbroken: {{ item\n',
   });
   assert.deepEqual(result.incomplete.map((entry) => entry.code), ['security-file-unread']);
-  assert.match(result.incomplete[0].message, /was not read: not valid YAML/);
+  assert.match(result.incomplete[0].message, /could not be read in full: not valid YAML/);
 });
 
 test('a GitHub YAML file that template markup breaks is named as not read', async (t) => {
@@ -142,3 +142,17 @@ test('the actions lock YAML reader accepts an escaped single quote', () => {
   assert.deepEqual([...lock.workflows.keys()], [key]);
 });
 
+test('workflow diagnostics are scan local and are not consumed without a diagnostic function', () => {
+  const model = readWorkflow('name: [broken\n');
+  const silent = { path: '.github/workflows/a.yml', text: 'name: [broken\n' };
+  reportWorkflowDiagnostics(silent, model);
+  const messages = [];
+  const direct = {
+    ...silent,
+    diagnostic(code, message) { messages.push(`${code}|${message}`); },
+  };
+  reportWorkflowDiagnostics(direct, model);
+  reportWorkflowDiagnostics(direct, model);
+  assert.equal(messages.length, 2, 'direct calls outside a scan must not suppress each other');
+  assert.match(messages[0], /^security-file-unread\|\.github\/workflows\/a\.yml could not be read in full: /);
+});

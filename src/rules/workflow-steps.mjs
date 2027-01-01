@@ -9,6 +9,7 @@
  */
 
 import { isGithubYamlPath, templateMarkupOffset } from '../file-types.mjs';
+import { claimYamlDiagnostic } from './yaml-diagnostics.mjs';
 import { noteLimit } from '../limits.mjs';
 import { EMPTY_SCOPE, describeExpression, findExpressions, joinSources, nestScope, readsMore, withEnvWrites, withMatrixScope } from './expressions.mjs';
 import { MAX_YAML_DEPTH, lowerText, lowerWord, mapEntries, readYaml, resolveNode, scalarNode, scalarOffset, visitEntries } from './yaml-reader.mjs';
@@ -25,8 +26,6 @@ const REPEATED_ENTRY_COST = 40;
 // What a repeated step or job counts for besides its entries.
 const REPEATED_BLOCK_COST = 200;
 const MODEL_CACHE_SIZE = 32;
-const templateDiagnosticFiles = new WeakSet();
-const unreadDiagnosticPaths = new Set();
 // Every rule reads every workflow, so a scan keeps this many characters of them.
 const MODEL_CACHE_CHARACTERS = 4_000_000;
 
@@ -714,7 +713,6 @@ export function startWorkflowScan() {
 export function endWorkflowScan() {
   models.clear();
   latest = { text: null, model: null };
-  unreadDiagnosticPaths.clear();
   running = null;
 }
 
@@ -755,18 +753,21 @@ export function readWorkflow(input) {
 export function reportWorkflowDiagnostics(ctx, model) {
   const templateOffset = ctx.file?.mappedFileTypes?.includes('workflow') === true ? templateMarkupOffset(ctx.text) : -1;
   const file = ctx.file;
-  if (templateOffset !== -1 && file !== null && typeof file === 'object' && !templateDiagnosticFiles.has(file)) {
-    templateDiagnosticFiles.add(file);
+  if (templateOffset !== -1 && file !== null && typeof file === 'object' && claimYamlDiagnostic(ctx)) {
     const before = ctx.text.slice(0, templateOffset);
     const line = before.split('\n').length;
     const column = templateOffset - before.lastIndexOf('\n');
-    ctx.diagnostic?.('yaml-syntax', `${ctx.path}: unrendered template markup at line ${line}, column ${column}; the text was read as written, not as rendered YAML`);
+    ctx.diagnostic('yaml-syntax', `${ctx.path}: unrendered template markup at line ${line}, column ${column}; the text was read as written, not as rendered YAML`);
   }
   for (const diagnostic of model.diagnostics) {
-    if (diagnostic.code === 'yaml-syntax' && isGithubYamlPath(ctx.path)) {
-      if (unreadDiagnosticPaths.has(ctx.path)) continue;
-      unreadDiagnosticPaths.add(ctx.path);
-      ctx.diagnostic?.('security-file-unread', `${ctx.path} was not read: ${diagnostic.message}`);
+    if (diagnostic.code === 'yaml-syntax') {
+      if (!claimYamlDiagnostic(ctx)) continue;
+      if (isGithubYamlPath(ctx.path)) {
+        const message = diagnostic.message.replace(/; the rest was still read$/, '');
+        ctx.diagnostic('security-file-unread', `${ctx.path} could not be read in full: ${message}`);
+      } else {
+        ctx.diagnostic(diagnostic.code, ctx.path === null ? diagnostic.message : `${ctx.path}: ${diagnostic.message}`);
+      }
       continue;
     }
     ctx.diagnostic?.(diagnostic.code, ctx.path === null ? diagnostic.message : `${ctx.path}: ${diagnostic.message}`);
