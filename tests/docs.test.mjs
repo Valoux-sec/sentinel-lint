@@ -4,8 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { BUILTIN_RULES, RULE_COUNT } from '../src/rules/index.mjs';
 import { scanTree } from './helpers.mjs';
 
-function read(relative) {
-  return readFile(new URL(`../${relative}`, import.meta.url), 'utf8');
+async function read(relative) {
+  return (await readFile(new URL(`../${relative}`, import.meta.url), 'utf8')).replaceAll('\r\n', '\n');
 }
 
 function slugify(heading) {
