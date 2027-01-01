@@ -395,3 +395,44 @@ test('actions/expression-dataflow stays quiet for a called workflow that was not
   assert.equal(tooLarge.diagnostics.filter((entry) => entry.code === 'security-file-too-large').length, 1);
   assert.equal(tooLarge.diagnostics.some((entry) => entry.code.startsWith('workflow-call-')), false);
 });
+
+test('actions/expression-dataflow follows a call that only the workflow_call outputs of its caller read', async (t) => {
+  const mid = [
+    'on:',
+    '  workflow_call:',
+    '    outputs:',
+    '      value:',
+    '        value: ${{ jobs.inner.outputs.value }}',
+    'permissions: {}',
+    'jobs:',
+    '  inner:',
+    '    uses: ./.github/workflows/info.yml',
+    '',
+  ].join('\n');
+  const caller = [
+    'on: pull_request_target',
+    'permissions: {}',
+    'jobs:',
+    '  mid:',
+    '    uses: ./.github/workflows/mid.yml',
+    '  use:',
+    '    needs: mid',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      - run: echo "${{ needs.mid.outputs.value }}"',
+    '',
+  ].join('\n');
+  const untrusted = { '.github/workflows/mid.yml': mid, [CALLER]: caller, [CALLEE]: calleeOf('${{ github.event.pull_request.title }}', { jobs: false }) };
+  const findings = byRule(await scanTree(t, untrusted), RULE);
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].file, CALLER);
+  assert.equal(findings[0].line, 10);
+  assert.match(findings[0].message, /needs\.mid\.outputs\.value/);
+  assert.match(findings[0].message, /line 4 of \.github\/workflows\/mid\.yml/);
+
+  // A fixed value from the inner call stays quiet.
+  const fixed = { '.github/workflows/mid.yml': mid, [CALLER]: caller, [CALLEE]: calleeOf('${{ github.sha }}', { jobs: false }) };
+  const quiet = await scanTree(t, fixed);
+  assert.equal(byRule(quiet, RULE).length, 0);
+  assert.equal(quiet.diagnostics.length, 0);
+});

@@ -914,7 +914,9 @@ function analyzeOutputs(model, { file, isClean, shellOf, report, resolveCalled }
   const envInjections = [];
   const result = (callOutputs) => ({ scopes, envInjections, callOutputs });
   const calls = resolveCalled === null ? new Map() : localCalls(model);
-  const hasWantedCalls = resolveCalled !== null && model.flows.some((flow) => flow.needs.some((name) => calls.has(name)));
+  const hasWantedCalls = resolveCalled !== null
+    && (model.flows.some((flow) => flow.needs.some((name) => calls.has(name)))
+      || (model.callOutputs.size > 0 && calls.size > 0));
   if (!hasWantedCalls && !model.steps.some(({ run }) => run !== null && RUNNER_FILE_RE.test(run.text))) {
     return result(checkCallOutputs(model, new Map()));
   }
@@ -1079,6 +1081,7 @@ function analyzeOutputs(model, { file, isClean, shellOf, report, resolveCalled }
 
   if (resolveCalled !== null) {
     const wanted = new Set(model.flows.flatMap((flow) => flow.needs));
+    if (model.callOutputs.size > 0) for (const key of calls.keys()) wanted.add(key);
     for (const [key, call] of calls) {
       if (!wanted.has(key) || needed.has(key)) continue;
       const outputs = resolveCalled(call.target);
@@ -1098,7 +1101,11 @@ function analyzeOutputs(model, { file, isClean, shellOf, report, resolveCalled }
         };
         records.set(name, { ...record, origin: record });
       }
-      if (records.size > 0) needed.set(key, { outputs: records, place: 0 });
+      if (records.size > 0) {
+        const entry = { outputs: records, place: 0 };
+        needed.set(key, entry);
+        jobOutputs.set(key, entry);
+      }
     }
   }
 
