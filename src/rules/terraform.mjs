@@ -7,6 +7,11 @@ const MAX_FINDINGS_PER_FILE = 100;
 const ACCESS_BLOCK = 'aws_s3_bucket_public_access_block';
 
 const PUBLIC_ACL_NAMES = new Set(['acl', 'block_public_acls']);
+const S3_PUBLIC_ACCESS_BLOCK_NAMES = new Set([
+  'block_public_policy',
+  'ignore_public_acls',
+  'restrict_public_buckets',
+]);
 const EBS_NAMES = new Set(['encrypted']);
 const S3_VERSIONING_NAMES = new Set(['enabled', 'status']);
 const DYNAMODB_PITR_NAMES = new Set(['enabled']);
@@ -38,6 +43,7 @@ const IMDS_RESOURCES = new Set([
 // The names of the rules that need no lists. A new rule of that kind adds its names.
 const SETTING_NAMES = new Set([
   ...PUBLIC_ACL_NAMES,
+  ...S3_PUBLIC_ACCESS_BLOCK_NAMES,
   ...EBS_NAMES,
   ...S3_VERSIONING_NAMES,
   ...DYNAMODB_PITR_NAMES,
@@ -443,6 +449,35 @@ const publicBucketAcl = defineRule({
         break;
       }
       findings.push({ ...positionAt(ctx.text, offset), message });
+    }
+    return findings;
+  },
+});
+
+const s3PublicAccessBlockIncomplete = defineRule({
+  id: 'terraform/s3-public-access-block-incomplete',
+  title: 'S3 public access block leaves a public access protection disabled',
+  category: 'terraform',
+  severity: 'warning',
+  cwe: 'CWE-732',
+  docsUrl: DOCS + 'terraforms3-public-access-block-incomplete',
+  rationale:
+    'With block_public_policy, ignore_public_acls or restrict_public_buckets set to false, a bucket policy or ACL added later can make an S3 bucket or its objects public. The other public access block settings do not stop that.',
+  fix: 'Set block_public_policy, ignore_public_acls and restrict_public_buckets to true on the aws_s3_bucket_public_access_block resource.',
+  appliesTo: ['**/*.tf'],
+  check(ctx) {
+    const findings = [];
+    for (const { name, text, word, block, offset } of settingsOf(ctx, S3_PUBLIC_ACCESS_BLOCK_NAMES)) {
+      // Terraform reads the string "false" as the value false.
+      if ((word ?? text) !== 'false' || block?.type !== 'resource' || block.labels[0] !== ACCESS_BLOCK) continue;
+      if (findings.length === MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      findings.push({
+        ...positionAt(ctx.text, offset),
+        message: `S3 public access block disables ${name}. Set ${name} to true.`,
+      });
     }
     return findings;
   },
@@ -1257,6 +1292,7 @@ const lbListenerHttp = defineRule({
 
 export const terraformRules = Object.freeze([
   publicBucketAcl,
+  s3PublicAccessBlockIncomplete,
   unencryptedEbsVolume,
   unencryptedRdsInstance,
   rdsPubliclyAccessible,

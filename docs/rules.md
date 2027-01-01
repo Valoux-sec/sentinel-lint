@@ -3388,6 +3388,48 @@ take the same ones. Values that come from a variable or an expression are not
 resolved. Comments and heredoc text are skipped. Findings are capped at 100 per
 file.
 
+## terraform/s3-public-access-block-incomplete
+
+Severity: `warning` | CWE: CWE-732 | Applies to: `**/*.tf`
+
+Flags an `aws_s3_bucket_public_access_block` resource that explicitly sets
+`block_public_policy`, `ignore_public_acls` or `restrict_public_buckets` to
+`false`. With that protection off, a bucket policy or ACL added later can make
+the bucket, or objects in it, public. Terraform reads the quoted string
+`"false"` as false for these boolean settings.
+
+A setting that is left out is not reported. The AWS provider treats a missing
+setting as `false`, but this rule only reads values written in the file. It
+does not resolve provider defaults or variables.
+
+The `block_public_acls` setting stays with `terraform/public-bucket-acl`, so
+one written setting gives one finding.
+
+```hcl
+# finding: public policy and public bucket restrictions disabled
+resource "aws_s3_bucket_public_access_block" "example" {
+  bucket                  = "example"
+  block_public_acls       = true
+  block_public_policy     = false
+  ignore_public_acls      = true
+  restrict_public_buckets = false
+}
+
+# safe: every written public access block setting is true
+resource "aws_s3_bucket_public_access_block" "safe" {
+  bucket                  = "example"
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+```
+
+Set all three settings to `true`. Comments, strings and heredoc bodies are
+skipped. Only direct attributes of the resource are checked, so other resource
+types, data blocks and modules do not match. Values that come from a variable
+or an expression are not resolved. Findings are capped at 100 per file.
+
 ## terraform/unencrypted-ebs-volume
 
 Severity: `warning` | CWE: CWE-311 | Applies to: `**/*.tf`
