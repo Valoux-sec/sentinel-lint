@@ -4,6 +4,10 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+### Added
+
+- `terraform/guardduty-detector-disabled` reports explicitly disabled AWS GuardDuty detectors.
+
 ## [0.22.1] - 2027-01-01
 
 ### Fixed

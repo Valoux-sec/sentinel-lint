@@ -10,6 +10,7 @@ const PUBLIC_ACL_NAMES = new Set(['acl', 'block_public_acls']);
 const EBS_NAMES = new Set(['encrypted']);
 const S3_VERSIONING_NAMES = new Set(['enabled', 'status']);
 const DYNAMODB_PITR_NAMES = new Set(['enabled']);
+const GUARDDUTY_ENABLE_NAMES = new Set(['enable']);
 const CLOUDTRAIL_VALIDATION_NAMES = new Set(['enable_log_file_validation']);
 const RDS_ENCRYPTION_NAMES = new Set(['storage_encrypted']);
 const ELASTICACHE_AT_REST_NAMES = new Set([
@@ -42,6 +43,7 @@ const SETTING_NAMES = new Set([
   ...S3_VERSIONING_NAMES,
   ...DYNAMODB_PITR_NAMES,
   ...CLOUDTRAIL_VALIDATION_NAMES,
+  ...GUARDDUTY_ENABLE_NAMES,
   ...RDS_ENCRYPTION_NAMES,
   ...ELASTICACHE_AT_REST_NAMES,
   ...MEMORYDB_TLS_NAMES,
@@ -760,6 +762,35 @@ const cloudtrailLogValidationDisabled = defineRule({
   },
 });
 
+const guarddutyDetectorDisabled = defineRule({
+  id: 'terraform/guardduty-detector-disabled',
+  title: 'GuardDuty detector is disabled',
+  category: 'terraform',
+  severity: 'warning',
+  cwe: 'CWE-778',
+  docsUrl: DOCS + 'terraformguardduty-detector-disabled',
+  rationale: 'A disabled GuardDuty detector stops analyzing account activity and generating threat findings.',
+  fix: 'Set enable = true on the aws_guardduty_detector resource.',
+  appliesTo: ['**/*.tf'],
+  check(ctx) {
+    const findings = [];
+    for (const { text, word, block, offset } of settingsOf(ctx, GUARDDUTY_ENABLE_NAMES)) {
+      if ((word ?? text) !== 'false' || block?.type !== 'resource' || block.labels[0] !== 'aws_guardduty_detector') {
+        continue;
+      }
+      if (findings.length === MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      findings.push({
+        ...positionAt(ctx.text, offset),
+        message: 'The GuardDuty detector is explicitly disabled. Set enable to true.',
+      });
+    }
+    return findings;
+  },
+});
+
 const SECURITY_GROUP_NAMES = new Set([
   'type',
   'ingress',
@@ -1262,6 +1293,7 @@ export const terraformRules = Object.freeze([
   rdsPubliclyAccessible,
   kmsKeyRotationDisabled,
   cloudtrailLogValidationDisabled,
+  guarddutyDetectorDisabled,
   openSecurityGroupIngress,
   redshiftPubliclyAccessible,
   unencryptedDocdbCluster,
