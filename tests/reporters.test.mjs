@@ -243,7 +243,12 @@ test('formatReport dispatches by name and rejects unknown names', () => {
   assert.equal(JSON.parse(formatReport('json', makeResult())).reportVersion, JSON_REPORT_VERSION);
   assert.equal(JSON.parse(formatReport('sarif', makeResult())).version, '2.1.0');
   assert.match(formatReport('terminal', makeResult()), /repo\/dangerous-eval/);
-  assert.throws(() => formatReport('xml', makeResult()), TypeError);
+  for (const name of ['xml', 'constructor', 'toString', '__proto__']) {
+    assert.throws(() => formatReport(name, makeResult()), {
+      name: 'TypeError',
+      message: `unknown reporter "${name}"; expected one of ${REPORTER_NAMES.join(', ')}`,
+    });
+  }
 });
 
 test('supportsColor respects the terminal and the environment', () => {
