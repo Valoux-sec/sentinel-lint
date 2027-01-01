@@ -366,3 +366,16 @@ test('SARIF never has an empty address', async (t) => {
   assert.ok(results.length > 0);
   for (const { locations } of results) assert.equal(locations[0].physicalLocation.artifactLocation.uri, '.sentinelrc.json');
 });
+
+
+test('terminal JSON SARIF and agent reports advise about files over the size limit', () => {
+  const result = makeResult({ findings: [], stats: { tooLargeSkipped: 2 } });
+  const expected = /2 files over the size limit \(maxFileSize\) not read\. Use exclude to skip them, or raise maxFileSize\./;
+  assert.match(formatTerminal(result), expected);
+  assert.match(formatReport('agent', result), expected);
+  assert.match(toJson(result).summary.sizeLimitMessage, expected);
+  assert.equal(toJson(result).summary.tooLargeSkipped, 2);
+  const invocation = toSarif(result).runs[0].invocations[0].properties;
+  assert.equal(invocation.tooLargeSkipped, 2);
+  assert.match(invocation.sizeLimitMessage, expected);
+});
