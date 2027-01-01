@@ -271,7 +271,7 @@ export function formatTerminal(result, options = {}) {
   out.push(summaryParts.join(', '));
 
   const large = sizeLimitNotice(result);
-  if (large !== null) out.push(`${large.message}`);
+  if (!quiet && large !== null) out.push(`${large.message}`);
 
   const incomplete = result.incomplete ?? [];
   if (incomplete.length > 0) {
