@@ -84,7 +84,11 @@ export function isWorkflowPath(filePath) {
   return matchesAnyGlob(normalizePath(filePath), WORKFLOW_GLOBS);
 }
 
-/** A YAML file GitHub reads from its exact path, never through a template engine. */
+/**
+ * Workflow files, and action files where a template or test file is unlikely:
+ * at the scan root or below .github. GitHub also reads actions in other folders;
+ * they are left out on purpose.
+ */
 export function isGithubYamlPath(filePath) {
   const normalized = normalizePath(filePath);
   if (isWorkflowPath(normalized)) return true;

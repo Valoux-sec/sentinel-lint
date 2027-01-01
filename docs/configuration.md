@@ -211,7 +211,9 @@ A scan is incomplete when a finding could be missing:
   folders in total, or folders deeper than 32 levels
 - more text or more findings than fit into the memory, see below
 - a file or folder that cannot be read
-- a workflow or action file that is not valid YAML, so it cannot be read in full
+- a file directly in `.github/workflows`, or an `action.yml` or `action.yaml`
+  at the root of the scan or below `.github`, in which the reader finds a YAML
+  syntax error. An action file in another folder only gets a diagnostic
 - a file larger than `maxFileSize` when it is a workflow, action, Dockerfile, Compose file,
   Kubernetes manifest, CircleCI or GitLab CI config, Terraform file, agent instruction file,
   MCP manifest, `package.json` or `.npmrc`, or any file given a kind through `fileTypes`
@@ -612,6 +614,12 @@ configuration lowered a rule that is critical or error on its own. Findings that
 baseline knows are not counted in this part. The lists are shorter on a small terminal. In a log or a file, more than 50 lines count as
 one screen. `--quiet` prints only the counts. The other formats do not group findings like
 this, so read them with a program.
+
+When files were not read because they are over `maxFileSize`, the [JSON
+summary](../schemas/report-summary.schema.json) contains `tooLargeSkipped` and
+`sizeLimitMessage`. SARIF uses the same names under
+`runs[0].invocations[0].properties`. Both fields are present only when such a
+file was skipped.
 
 An action counts as one of the owner when it has the same owner as the git
 remote `origin` on github.com. For that, `.git/config` in the scanned
