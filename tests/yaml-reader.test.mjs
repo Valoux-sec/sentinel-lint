@@ -72,6 +72,30 @@ test('a broken workflow file is named as not read even with template markup', as
   assert.match(result.incomplete[0].message, /could not be read in full: not valid YAML/);
 });
 
+test('a mapped workflow template message does not hide a YAML syntax error', async (t) => {
+  const text = [
+    'name: template',
+    'on: push',
+    'permissions:',
+    '  contents: read',
+    'jobs:',
+    '  test:',
+    '    runs-on: ubuntu-latest',
+    '    timeout-minutes: 5',
+    '    steps:',
+    "      - run: docker inspect --format '{{.State}}' example-image",
+    'broken: [x',
+    '',
+  ].join('\n');
+  const result = await scanTree(t, {
+    'SECURITY.md': '# Policy\n',
+    [WORKFLOW]: text,
+  }, { config: { fileTypes: { '*.yml': 'workflow' } } });
+  assert.deepEqual(result.incomplete.map((entry) => entry.code), ['security-file-unread']);
+  assert.ok(result.diagnostics.some((entry) => entry.code === 'yaml-syntax' && entry.message.includes('unrendered template markup')));
+  assert.ok(result.incomplete[0].message.includes('could not be read in full: not valid YAML'));
+});
+
 test('a GitHub YAML file that template markup breaks is named as not read', async (t) => {
   const yamlRule = defineRule({
     id: 'demo/read-yaml',

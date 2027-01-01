@@ -7,13 +7,14 @@
 const claims = new WeakMap();
 
 /**
- * Claim the one YAML syntax or readability diagnostic for this file in this
- * scan. Returns false when another reader already reported it, or when the
- * context cannot report a diagnostic at all.
+ * Claim the one YAML diagnostic of this kind for this file in this scan.
+ * Returns false when another reader already reported one of the same kind, or
+ * when the context cannot report a diagnostic at all.
  * @param {object} ctx Rule context.
+ * @param {string} [kind] Diagnostic family, so template markup cannot hide a syntax error.
  * @returns {boolean}
  */
-export function claimYamlDiagnostic(ctx) {
+export function claimYamlDiagnostic(ctx, kind = 'syntax') {
   if (typeof ctx.diagnostic !== 'function') return false;
   const scan = ctx.files;
   if ((typeof scan !== 'object' && typeof scan !== 'function') || scan === null) return true;
@@ -22,7 +23,7 @@ export function claimYamlDiagnostic(ctx) {
     paths = new Set();
     claims.set(scan, paths);
   }
-  const key = String(ctx.path);
+  const key = `${kind}|${String(ctx.path)}`;
   if (paths.has(key)) return false;
   paths.add(key);
   return true;

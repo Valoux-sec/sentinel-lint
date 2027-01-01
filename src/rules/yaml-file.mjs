@@ -56,7 +56,7 @@ export function readYamlFile(ctx) {
   if (yaml.errors.length > 0 && githubYaml && claimYamlDiagnostic(ctx)) {
     const [error] = yaml.errors;
     ctx.diagnostic('security-file-unread', `${ctx.path} could not be read in full: not valid YAML at line ${error.line}, column ${error.column}: ${error.message}`);
-  } else if (templateOffset !== -1 && claimYamlDiagnostic(ctx)) {
+  } else if (templateOffset !== -1 && claimYamlDiagnostic(ctx, 'template')) {
     const { line, column } = positionAt(ctx.text, templateOffset);
     ctx.diagnostic('yaml-syntax', `${ctx.path}: unrendered template markup at line ${line}, column ${column}; the text was read as written, not as rendered YAML`);
   } else if (yaml.errors.length > 0 && !ctx.text.includes('{{') && claimYamlDiagnostic(ctx)) {

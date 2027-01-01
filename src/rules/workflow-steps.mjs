@@ -753,7 +753,7 @@ export function readWorkflow(input) {
 export function reportWorkflowDiagnostics(ctx, model) {
   const templateOffset = ctx.file?.mappedFileTypes?.includes('workflow') === true ? templateMarkupOffset(ctx.text) : -1;
   const file = ctx.file;
-  if (templateOffset !== -1 && file !== null && typeof file === 'object' && claimYamlDiagnostic(ctx)) {
+  if (templateOffset !== -1 && file !== null && typeof file === 'object' && claimYamlDiagnostic(ctx, 'template')) {
     const before = ctx.text.slice(0, templateOffset);
     const line = before.split('\n').length;
     const column = templateOffset - before.lastIndexOf('\n');
