@@ -803,12 +803,11 @@ function repositoryOf(files) {
   let repository = repositories.get(files);
   if (repository === undefined) {
     const byPath = new Map(files.map((file) => [file.path, file]));
-    repository = { byPath, outputs: new Map(), circle: new Set(), circles: new Set(), depthHits: 0, depthReported: false };
+    repository = { byPath, outputs: new Map(), circle: new Set(), circles: new Set(), depthReported: false };
     repositories.set(files, repository);
   }
   return repository;
 }
-
 /** Jobs of one workflow that call a reusable workflow of this repository. */
 function localCalls(model) {
   const found = new Map();
@@ -828,7 +827,6 @@ function localCalls(model) {
  */
 function calledOutputs(target, stack, settings) {
   const { repository } = settings;
-  if (repository.outputs.has(target)) return repository.outputs.get(target);
   if (stack.includes(target)) {
     const members = [...new Set(stack.slice(stack.indexOf(target)))].sort();
     for (const member of members) repository.circle.add(member);
@@ -840,18 +838,19 @@ function calledOutputs(target, stack, settings) {
     return null;
   }
   if (stack.length >= MAX_CALL_DEPTH) {
-    repository.depthHits += 1;
     if (!repository.depthReported) {
       repository.depthReported = true;
       settings.report('workflow-call-depth-limit', 'reusable workflows call each other more than ten levels deep; the outputs of the calls deeper than that were not followed');
     }
     return null;
   }
+  // A call from further down reaches the depth limit earlier, so a result only holds for its depth.
+  const atDepth = `${stack.length} ${target}`;
+  if (repository.outputs.has(atDepth)) return repository.outputs.get(atDepth);
   const targetFile = repository.byPath.get(target);
   if (targetFile === undefined) return null;
   const targetModel = withLimits(null, () => readWorkflow(targetFile.text));
   if (targetModel.limited || targetModel.yaml.errors.length > 0) return null;
-  const before = repository.depthHits;
   stack.push(target);
   const result = analyzeOutputs(targetModel, {
     file: target,
@@ -862,14 +861,13 @@ function calledOutputs(target, stack, settings) {
   });
   stack.pop();
   if (repository.circle.has(target)) {
-    repository.outputs.set(target, null);
+    repository.outputs.set(atDepth, null);
     return null;
   }
   const outputs = result.callOutputs;
-  if (repository.depthHits === before) repository.outputs.set(target, outputs);
+  repository.outputs.set(atDepth, outputs);
   return outputs;
 }
-
 /** The `on: workflow_call` outputs with a value that surely holds untrusted text. */
 function checkCallOutputs(model, jobOutputs) {
   if (!model.control.triggerNames.has('workflow_call') || model.callOutputs.size === 0) return new Map();

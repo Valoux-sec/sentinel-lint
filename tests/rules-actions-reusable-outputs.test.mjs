@@ -436,3 +436,116 @@ test('actions/expression-dataflow follows a call that only the workflow_call out
   assert.equal(byRule(quiet, RULE).length, 0);
   assert.equal(quiet.diagnostics.length, 0);
 });
+test('actions/expression-dataflow keeps the depth limit for a caller named before and after the called files', async (t) => {
+  const last = [
+    'on:',
+    '  workflow_call:',
+    '    outputs:',
+    '      value:',
+    '        value: ${{ github.event.pull_request.title }}',
+    'permissions: {}',
+    '',
+  ].join('\n');
+  const forward = (next) => [
+    'on:',
+    '  workflow_call:',
+    '    outputs:',
+    '      value:',
+    '        value: ${{ jobs.out.outputs.value }}',
+    'permissions: {}',
+    'jobs:',
+    '  next:',
+    `    uses: ./.github/workflows/${next}.yml`,
+    '  out:',
+    '    needs: next',
+    '    runs-on: ubuntu-latest',
+    '    outputs:',
+    '      value: ${{ needs.next.outputs.value }}',
+    '    steps:',
+    '      - run: echo ok',
+    '',
+  ].join('\n');
+  const files = {};
+  for (let index = 1; index <= 10; index += 1) {
+    files[`.github/workflows/w${index}.yml`] = index === 10 ? last : forward(`w${index + 1}`);
+  }
+  for (const callerPath of ['.github/workflows/aaa.yml', '.github/workflows/zzz.yml']) {
+    const caller = [
+      'on: pull_request_target',
+      'permissions: {}',
+      'jobs:',
+      '  first:',
+      '    uses: ./.github/workflows/w1.yml',
+      '  use:',
+      '    needs: first',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - run: echo "${{ needs.first.outputs.value }}"',
+      '',
+    ].join('\n');
+    const result = await scanTree(t, { ...files, [callerPath]: caller });
+    assert.equal(byRule(result, RULE).length, 0);
+    assert.equal(result.diagnostics.filter((entry) => entry.code === 'workflow-call-depth-limit').length, 1);
+    assert.equal(result.diagnostics.some((entry) => entry.code === 'workflow-call-circle'), false);
+  }
+});
+
+test('actions/expression-dataflow keeps the outputs when many calls lead to the same deep workflow', async (t) => {
+  const last = [
+    'on:',
+    '  workflow_call:',
+    '    outputs:',
+    '      value:',
+    '        value: ${{ github.event.pull_request.title }}',
+    'permissions: {}',
+    '',
+  ].join('\n');
+  const forward = (next) => [
+    'on:',
+    '  workflow_call:',
+    '    outputs:',
+    '      value:',
+    '        value: ${{ jobs.out.outputs.value }}',
+    'permissions: {}',
+    'jobs:',
+    '  next:',
+    `    uses: ./.github/workflows/${next}.yml`,
+    '  out:',
+    '    needs: next',
+    '    runs-on: ubuntu-latest',
+    '    outputs:',
+    '      value: ${{ needs.next.outputs.value }}',
+    '    steps:',
+    '      - run: echo ok',
+    '',
+  ].join('\n');
+  const caller = [
+    'on: pull_request_target',
+    'permissions: {}',
+    'jobs:',
+    '  a:',
+    '    uses: ./.github/workflows/a.yml',
+    '  b:',
+    '    uses: ./.github/workflows/b.yml',
+    '  c:',
+    '    uses: ./.github/workflows/c.yml',
+    '  use:',
+    '    needs: [a, b, c]',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      - run: echo "${{ needs.a.outputs.value }}"',
+    '      - run: echo "${{ needs.b.outputs.value }}"',
+    '      - run: echo "${{ needs.c.outputs.value }}"',
+    '',
+  ].join('\n');
+  const result = await scanTree(t, {
+    '.github/workflows/last.yml': last,
+    '.github/workflows/mid.yml': forward('last'),
+    '.github/workflows/a.yml': forward('mid'),
+    '.github/workflows/b.yml': forward('mid'),
+    '.github/workflows/c.yml': forward('mid'),
+    [CALLER]: caller,
+  });
+  assert.equal(byRule(result, RULE).length, 3);
+  assert.equal(result.diagnostics.length, 0);
+});

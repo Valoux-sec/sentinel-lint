@@ -471,6 +471,8 @@ workflow that was not read, a call to another repository and a call to a file
 that does not exist. Calls are followed up to ten levels: the calling workflow
 and up to nine called ones. Workflows that call each other in a circle, and
 calls deeper than that, are not followed, and the scan says so in a diagnostic.
+A circle is reported when outputs pass through a circle of calls; a circle whose
+outputs no job needs stays quiet.
 
 As on GitHub:
 
