@@ -1376,8 +1376,6 @@ const envFileInjection = defineRule({
       shellOf,
       // expression-dataflow reports the same reader diagnostics when it runs.
       report: () => {},
-      // Keep the reader diagnostics and the call limits of expression-dataflow apart.
-      cacheKey: 'actions/env-file-injection',
     });
 
     for (const { node, step, scope: stepScope } of scriptsOf(model)) {

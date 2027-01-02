@@ -799,21 +799,15 @@ const MAX_CALL_DEPTH = 10;
 const repositories = new WeakMap();
 
 /** Files and resolved call outputs of one scan, shared by its rules and workflows. */
-function repositoryOf(files, cacheKey = '') {
-  let byKey = repositories.get(files);
-  if (byKey === undefined) {
-    byKey = new Map();
-    repositories.set(files, byKey);
-  }
-  let repository = byKey.get(cacheKey);
+function repositoryOf(files) {
+  let repository = repositories.get(files);
   if (repository === undefined) {
     const byPath = new Map(files.map((file) => [file.path, file]));
-    repository = { byPath, outputs: new Map(), circle: new Set(), circles: new Set(), depthHits: 0, depthReported: false };
-    byKey.set(cacheKey, repository);
+    repository = { byPath, outputs: new Map(), circle: new Set(), limitHits: 0, circleHits: 0 };
+    repositories.set(files, repository);
   }
   return repository;
 }
-
 /** Jobs of one workflow that call a reusable workflow of this repository. */
 function localCalls(model) {
   const found = new Map();
@@ -833,30 +827,27 @@ function localCalls(model) {
  */
 function calledOutputs(target, stack, settings) {
   const { repository } = settings;
-  if (repository.outputs.has(target)) return repository.outputs.get(target);
   if (stack.includes(target)) {
     const members = [...new Set(stack.slice(stack.indexOf(target)))].sort();
     for (const member of members) repository.circle.add(member);
-    const key = members.join(', ');
-    if (!repository.circles.has(key)) {
-      repository.circles.add(key);
-      settings.report('workflow-call-circle', `reusable workflows that call each other in a circle cannot run on GitHub; the outputs of these workflows were not followed: ${key}`);
-    }
+    repository.circleHits += 1;
+    settings.report('workflow-call-circle', `reusable workflows that call each other in a circle cannot run on GitHub; the outputs of these workflows were not followed: ${members.join(', ')}`);
     return null;
   }
   if (stack.length >= MAX_CALL_DEPTH) {
-    repository.depthHits += 1;
-    if (!repository.depthReported) {
-      repository.depthReported = true;
-      settings.report('workflow-call-depth-limit', 'reusable workflows call each other more than ten levels deep; the outputs of the calls deeper than that were not followed');
-    }
+    repository.limitHits += 1;
+    settings.report('workflow-call-depth-limit', 'reusable workflows call each other more than ten levels deep; the outputs of the calls deeper than that were not followed');
     return null;
   }
+  // A call from further down reaches the depth limit earlier, so a result only holds for its depth.
+  const atDepth = `${stack.length} ${target}`;
+  if (repository.outputs.has(atDepth)) return repository.outputs.get(atDepth);
   const targetFile = repository.byPath.get(target);
   if (targetFile === undefined) return null;
   const targetModel = withLimits(null, () => readWorkflow(targetFile.text));
   if (targetModel.limited || targetModel.yaml.errors.length > 0) return null;
-  const before = repository.depthHits;
+  const limitHitsBefore = repository.limitHits;
+  const circleHitsBefore = repository.circleHits;
   stack.push(target);
   const result = analyzeOutputs(targetModel, {
     file: target,
@@ -866,15 +857,13 @@ function calledOutputs(target, stack, settings) {
     resolveCalled: (next) => calledOutputs(next, stack, settings),
   });
   stack.pop();
-  if (repository.circle.has(target)) {
-    repository.outputs.set(target, null);
-    return null;
+  const outputs = repository.circle.has(target) ? null : result.callOutputs;
+  // A result near a limit or a circle is not kept: the next rule must see the same call limit.
+  if (repository.limitHits === limitHitsBefore && repository.circleHits === circleHitsBefore && !repository.circle.has(target)) {
+    repository.outputs.set(atDepth, outputs);
   }
-  const outputs = result.callOutputs;
-  if (repository.depthHits === before) repository.outputs.set(target, outputs);
   return outputs;
 }
-
 /**
  * The `on: workflow_call` outputs with untrusted text, or with text from
  * inputs that a call can make untrusted. `outsider` tells that the value is
@@ -964,11 +953,11 @@ function applyCallOutput(output, sources) {
  * @returns {{scopes: Map<object, object>, envInjections: object[], callOutputs: Map<string, object>}} Step scopes, multiline env writes and untrusted `on: workflow_call` outputs.
  */
 export function followOutputs(model, options) {
-  const { file, isClean, shellOf, report, isCleanFor = null, files = null, cacheKey = '' } = options;
+  const { file, isClean, shellOf, report, isCleanFor = null, files = null } = options;
   if (!Array.isArray(files) || typeof isCleanFor !== 'function') {
     return analyzeOutputs(model, { file, isClean, shellOf, report, resolveCalled: null });
   }
-  const repository = repositoryOf(files, cacheKey);
+  const repository = repositoryOf(files);
   const settings = { repository, isCleanFor, shellOf, report };
   return analyzeOutputs(model, {
     file,
