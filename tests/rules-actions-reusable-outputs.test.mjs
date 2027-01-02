@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { byRule, scanTree } from './helpers.mjs';
 
 const RULE = 'actions/expression-dataflow';
+const ENV_RULE = 'actions/env-file-injection';
 const CALLEE = '.github/workflows/info.yml';
 const CALLER = '.github/workflows/use.yml';
 
@@ -357,6 +358,58 @@ test('actions/expression-dataflow stops at a circle of reusable workflows with o
   const circles = result.diagnostics.filter((entry) => entry.code === 'workflow-call-circle');
   assert.equal(circles.length, 1);
   assert.match(circles[0].message, /\.github\/workflows\/a\.yml, \.github\/workflows\/b\.yml/);
+});
+
+test('actions/env-file-injection follows the outputs of a reusable workflow', async (t) => {
+  const callee = [
+    'on:',
+    '  workflow_call:',
+    '    outputs:',
+    '      body:',
+    '        value: ${{ github.event.pull_request.body }}',
+    'permissions: {}',
+    '',
+  ].join('\n');
+  const caller = (envLine, runLine) => [
+    'on: pull_request_target',
+    'permissions: {}',
+    'jobs:',
+    '  info:',
+    '    uses: ./.github/workflows/info.yml',
+    '  use:',
+    '    needs: info',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      - env:',
+    '          T: ' + envLine,
+    '        run: ' + runLine,
+    '',
+  ].join('\n');
+  const envLine = '${{ needs.info.outputs.body }}';
+  const writeVar = 'echo "X=$T" >> "$GITHUB_ENV"';
+
+  const result = await scanTree(t, { [CALLEE]: callee, [CALLER]: caller(envLine, writeVar) });
+  const findings = byRule(result, ENV_RULE);
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].file, CALLER);
+  assert.equal(findings[0].line, 12);
+  assert.equal(findings[0].severity, 'critical');
+
+  // A fixed value from the called workflow stays quiet.
+  const fixed = callee.replace('${{ github.event.pull_request.body }}', 'fixed');
+  const quietFixed = await scanTree(t, { [CALLEE]: fixed, [CALLER]: caller(envLine, writeVar) });
+  assert.equal(byRule(quietFixed, ENV_RULE).length, 0);
+
+  // An output that goes to a normal file stays quiet.
+  const quietFile = await scanTree(t, { [CALLEE]: callee, [CALLER]: caller(envLine, 'echo "X=$T" >> out.txt') });
+  assert.equal(byRule(quietFile, ENV_RULE).length, 0);
+
+  // The expression written to the file directly is also reported.
+  const direct = await scanTree(t, {
+    [CALLEE]: callee,
+    [CALLER]: caller(envLine, 'echo "X=' + envLine + '" >> "$GITHUB_ENV"'),
+  });
+  assert.equal(byRule(direct, ENV_RULE).length, 1);
 });
 
 test('actions/expression-dataflow stays quiet for a called workflow that was not read, and for other repositories', async (t) => {

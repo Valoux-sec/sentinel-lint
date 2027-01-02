@@ -799,12 +799,17 @@ const MAX_CALL_DEPTH = 10;
 const repositories = new WeakMap();
 
 /** Files and resolved call outputs of one scan, shared by its rules and workflows. */
-function repositoryOf(files) {
-  let repository = repositories.get(files);
+function repositoryOf(files, cacheKey = '') {
+  let byKey = repositories.get(files);
+  if (byKey === undefined) {
+    byKey = new Map();
+    repositories.set(files, byKey);
+  }
+  let repository = byKey.get(cacheKey);
   if (repository === undefined) {
     const byPath = new Map(files.map((file) => [file.path, file]));
     repository = { byPath, outputs: new Map(), circle: new Set(), circles: new Set(), depthHits: 0, depthReported: false };
-    repositories.set(files, repository);
+    byKey.set(cacheKey, repository);
   }
   return repository;
 }
@@ -959,11 +964,11 @@ function applyCallOutput(output, sources) {
  * @returns {{scopes: Map<object, object>, envInjections: object[], callOutputs: Map<string, object>}} Step scopes, multiline env writes and untrusted `on: workflow_call` outputs.
  */
 export function followOutputs(model, options) {
-  const { file, isClean, shellOf, report, isCleanFor = null, files = null } = options;
+  const { file, isClean, shellOf, report, isCleanFor = null, files = null, cacheKey = '' } = options;
   if (!Array.isArray(files) || typeof isCleanFor !== 'function') {
     return analyzeOutputs(model, { file, isClean, shellOf, report, resolveCalled: null });
   }
-  const repository = repositoryOf(files);
+  const repository = repositoryOf(files, cacheKey);
   const settings = { repository, isCleanFor, shellOf, report };
   return analyzeOutputs(model, {
     file,

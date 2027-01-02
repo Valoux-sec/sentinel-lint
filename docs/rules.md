@@ -866,6 +866,12 @@ An expression that can only be fixed text, true or false, such as
 `${{ inputs.beta && 'beta' || 'latest' }}`, is not reported. A matrix key can
 carry untrusted text from an axis or an `include` entry in the same job.
 
+A job that calls a reusable workflow of the same repository with
+`uses: ./.github/workflows/FILE` hands its outputs to `needs.JOB.outputs.NAME` in
+the calling workflow, with the same records as `actions/expression-dataflow`. A
+write to `GITHUB_ENV` or `GITHUB_PATH` in the caller is reported when that text
+stands in the script directly or reaches the file through a variable.
+
 ## actions/self-hosted-runner-on-pr
 
 - Severity: warning
