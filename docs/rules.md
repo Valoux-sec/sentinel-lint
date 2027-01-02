@@ -570,8 +570,8 @@ maintainer account takeover followed by a retag.
 ```
 
 `sentinel-lint pin` looks up the commits and shows the change as a diff, and
-`sentinel-lint pin --write` makes it. It asks `api.github.com`, while a scan never uses
-the network. See [pinning actions](configuration.md#pinning-actions).
+`sentinel-lint pin --write` makes it. It asks `api.github.com`, while a scan without plugins
+never uses the network. See [pinning actions](configuration.md#pinning-actions).
 
 First-party `actions/*` and `github/*` references, workspace-local `./path`
 actions, self-repository `$/path` actions and `docker://` references are exempt.
@@ -846,6 +846,52 @@ not reported twice.
 An expression that can only be fixed text, true or false, such as
 `${{ inputs.beta && 'beta' || 'latest' }}`, is not reported. A matrix key can
 carry untrusted text from an axis or an `include` entry in the same job.
+
+## actions/dependabot-external-code
+
+- Severity: warning
+- CWE: CWE-829
+- Files: `.github/dependabot.yml`, `.github/dependabot.yaml`
+
+Reports `insecure-external-code-execution: allow` when the same Dependabot
+update names at least one registry or sets `registries: "*"`. GitHub supports
+this setting for Bundler, Mix, and pip. Code from an
+updated dependency can access those registries. Remove the setting or use
+`deny` to keep external code execution disabled for that update.
+
+File `.github/dependabot.yml` with a finding:
+
+```yaml
+version: 2
+registries:
+  private-gems:
+    type: rubygems-server
+    url: https://gems.example.com
+updates:
+  - package-ecosystem: bundler
+    directory: "/"
+    registries: [private-gems]
+    insecure-external-code-execution: allow
+    schedule:
+      interval: weekly
+```
+
+File `.github/dependabot.yml` with the safer setting:
+
+```yaml
+version: 2
+registries:
+  private-gems:
+    type: rubygems-server
+    url: https://gems.example.com
+updates:
+  - package-ecosystem: bundler
+    directory: "/"
+    registries: [private-gems]
+    insecure-external-code-execution: deny
+    schedule:
+      interval: weekly
+```
 
 ## actions/self-hosted-runner-on-pr
 
@@ -2052,7 +2098,7 @@ spec:
 
 - Severity: warning
 - CWE: CWE-1357
-- Files: `.circleci/config.yml`, `.circleci/config.yaml`
+- Files: `**/.circleci/config.yml`, `**/.circleci/config.yaml`
 
 Reports an entry in the top-level `orbs:` mapping that is `volatile`, pins only a
 major version such as `@1`, or has no version. A new orb release can then change
@@ -2077,7 +2123,7 @@ be written in any YAML form, also through an alias or a `<<` merge key.
 
 - Severity: warning
 - CWE: CWE-1357
-- Files: `.gitlab-ci.yml`, `.gitlab/ci/*.yml`
+- Files: `.gitlab-ci.yml`, `**/.gitlab-ci.yml`, `**/.gitlab/ci/*.yml`
 
 Reports an `image:` entry in a GitLab CI configuration whose reference has no
 tag or uses the `latest` tag. A new image build can then change what the
@@ -2281,8 +2327,8 @@ File `.mcp.json`, safe:
 - Files: MCP manifests
 
 Flags a filesystem server argument that resolves to `/`, `~`, a drive root or a
-UNC share, in both positional and `--root=/` form. A server rooted at `/` can
-read SSH keys, browser profiles and every other repository on the machine.
+UNC share in the two-backslash spelling, in both positional and `--root=/` form.
+A server rooted at `/` can read SSH keys, browser profiles and every other repository on the machine.
 
 File `.mcp.json`, finding:
 
@@ -3673,6 +3719,32 @@ reported. Keys that cannot rotate are skipped: asymmetric keys
 (`customer_master_key_spec` other than `"SYMMETRIC_DEFAULT"`), keys with
 non-`ENCRYPT_DECRYPT` `key_usage`, keys with `custom_key_store_id` set, or keys
 where these attributes are configured by a variable or non-literal value.
+
+## terraform/guardduty-detector-disabled
+
+Severity: `warning` | CWE: CWE-778 | Applies to: `**/*.tf`
+
+A disabled GuardDuty detector stops analyzing account activity and generating
+threat findings. Set `enable = true` on the detector to keep monitoring active.
+The rule reports explicit `false`, `"false"`, `"0"` and `"${false}"` values.
+Only the direct `enable` attribute of the resource is read, not an `enable`
+inside a nested block.
+
+File `main.tf` with a finding:
+
+```hcl
+resource "aws_guardduty_detector" "main" {
+  enable = false
+}
+```
+
+File `main.tf` with monitoring enabled:
+
+```hcl
+resource "aws_guardduty_detector" "main" {
+  enable = true
+}
+```
 
 ## terraform/cloudtrail-log-validation-disabled
 

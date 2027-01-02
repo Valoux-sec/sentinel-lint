@@ -10,6 +10,7 @@ const PUBLIC_ACL_NAMES = new Set(['acl', 'block_public_acls']);
 const EBS_NAMES = new Set(['encrypted']);
 const S3_VERSIONING_NAMES = new Set(['enabled', 'status']);
 const DYNAMODB_PITR_NAMES = new Set(['enabled']);
+const GUARDDUTY_ENABLE_NAMES = new Set(['enable']);
 const CLOUDTRAIL_VALIDATION_NAMES = new Set(['enable_log_file_validation']);
 const RDS_ENCRYPTION_NAMES = new Set(['storage_encrypted']);
 const ELASTICACHE_AT_REST_NAMES = new Set([
@@ -42,6 +43,7 @@ const SETTING_NAMES = new Set([
   ...S3_VERSIONING_NAMES,
   ...DYNAMODB_PITR_NAMES,
   ...CLOUDTRAIL_VALIDATION_NAMES,
+  ...GUARDDUTY_ENABLE_NAMES,
   ...RDS_ENCRYPTION_NAMES,
   ...ELASTICACHE_AT_REST_NAMES,
   ...MEMORYDB_TLS_NAMES,
@@ -191,12 +193,16 @@ function readAssignments(text, names, listNames = names, initialBlock = null, ba
       pending = null;
     } else if (match[0] === '"') {
       open.pop();
-      const value = string.plain ? text.slice(string.start, match.index) : undefined;
+      const raw = text.slice(string.start, match.index);
+      const value = string.plain ? raw : undefined;
       if (list !== null && open.length === 0) {
         list.item = list.fresh ? value : undefined;
         list.fresh = false;
       } else if (pending !== null) {
         pending.text = value;
+        // A template with only one interpolation gives the value itself to HCL.
+        const unwrapped = value === undefined ? /^\$\{~?\s*(true|false)\s*~?\}$/.exec(raw) : null;
+        if (unwrapped !== null) pending.word = unwrapped[1];
         literal = pending;
       } else if (head.length > 0) head.push({ value });
       // Only the keys of an object can stand in quotes.
@@ -412,6 +418,14 @@ function settingsOf(ctx, names) {
   return found.filter((assignment) => names.has(assignment.name));
 }
 
+/** The boolean Terraform gets for a bare value, or for the string spellings HCL allows. */
+function terraformBoolean(word, text) {
+  if (word !== undefined) return word === 'true' ? true : word === 'false' ? false : undefined;
+  if (text === 'true' || text === '1') return true;
+  if (text === 'false' || text === '0') return false;
+  return undefined;
+}
+
 const publicBucketAcl = defineRule({
   id: 'terraform/public-bucket-acl',
   title: 'S3 bucket allows a public ACL',
@@ -433,7 +447,7 @@ const publicBucketAcl = defineRule({
           'S3 bucket ACL "authenticated-read" lets every AWS account read the bucket, not only the users of the owner\'s account. Remove the ACL and keep the bucket private.';
       } else if (name === 'acl' && PUBLIC_ACL_VALUES.includes(text)) {
         message = `S3 bucket ACL "${text}" grants public access. Remove the public ACL and keep the bucket private.`;
-      } else if (name === 'block_public_acls' && (word ?? text) === 'false' && block?.type === 'resource' && block.labels[0] === ACCESS_BLOCK) {
+      } else if (name === 'block_public_acls' && terraformBoolean(word, text) === false && block?.type === 'resource' && block.labels[0] === ACCESS_BLOCK) {
         message = 'S3 public access block disables blocking public ACLs. Set block_public_acls to true.';
       } else {
         continue;
@@ -462,7 +476,7 @@ const unencryptedEbsVolume = defineRule({
     const findings = [];
     for (const { text, word, block, offset } of settingsOf(ctx, EBS_NAMES)) {
       // Terraform reads the string "false" as the value false.
-      if ((word ?? text) !== 'false' || block?.type !== 'resource' || block.labels[0] !== 'aws_ebs_volume') continue;
+      if (terraformBoolean(word, text) !== false || block?.type !== 'resource' || block.labels[0] !== 'aws_ebs_volume') continue;
       if (findings.length === MAX_FINDINGS_PER_FILE) {
         reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
         break;
@@ -492,7 +506,7 @@ const unencryptedRdsInstance = defineRule({
     const findings = [];
     for (const { text, word, block, offset } of settingsOf(ctx, RDS_ENCRYPTION_NAMES)) {
       // Terraform reads the string "false" as the value false.
-      if ((word ?? text) !== 'false' || block?.type !== 'resource' || !RDS_RESOURCE_TYPES.has(block.labels[0])) {
+      if (terraformBoolean(word, text) !== false || block?.type !== 'resource' || !RDS_RESOURCE_TYPES.has(block.labels[0])) {
         continue;
       }
       if (findings.length === MAX_FINDINGS_PER_FILE) {
@@ -524,7 +538,7 @@ const unencryptedDocdbCluster = defineRule({
     const findings = [];
     for (const { text, word, block, offset } of settingsOf(ctx, RDS_ENCRYPTION_NAMES)) {
       // Terraform reads the string "false" as the value false.
-      if ((word ?? text) !== 'false' || block?.type !== 'resource' || block.labels[0] !== 'aws_docdb_cluster') {
+      if (terraformBoolean(word, text) !== false || block?.type !== 'resource' || block.labels[0] !== 'aws_docdb_cluster') {
         continue;
       }
       if (findings.length === MAX_FINDINGS_PER_FILE) {
@@ -556,7 +570,7 @@ const unencryptedNeptuneCluster = defineRule({
     const findings = [];
     for (const { text, word, block, offset } of settingsOf(ctx, RDS_ENCRYPTION_NAMES)) {
       // Terraform reads the string "false" as the value false.
-      if ((word ?? text) !== 'false' || block?.type !== 'resource' || block.labels[0] !== 'aws_neptune_cluster') {
+      if (terraformBoolean(word, text) !== false || block?.type !== 'resource' || block.labels[0] !== 'aws_neptune_cluster') {
         continue;
       }
       if (findings.length === MAX_FINDINGS_PER_FILE) {
@@ -588,7 +602,7 @@ const rdsPubliclyAccessible = defineRule({
     const findings = [];
     for (const { text, word, block, offset } of settingsOf(ctx, RDS_PUBLICLY_ACCESSIBLE_NAMES)) {
       // Terraform reads the string "true" as the value true.
-      if ((word ?? text) !== 'true' || block?.type !== 'resource' || !RDS_PUBLIC_RESOURCE_TYPES.has(block.labels[0])) {
+      if (terraformBoolean(word, text) !== true || block?.type !== 'resource' || !RDS_PUBLIC_RESOURCE_TYPES.has(block.labels[0])) {
         continue;
       }
       if (findings.length === MAX_FINDINGS_PER_FILE) {
@@ -622,7 +636,7 @@ const redshiftPubliclyAccessible = defineRule({
     const findings = [];
     for (const { text, word, block, offset } of settingsOf(ctx, RDS_PUBLICLY_ACCESSIBLE_NAMES)) {
       // Terraform reads the string "true" as the value true.
-      if ((word ?? text) !== 'true' || block?.type !== 'resource' || !REDSHIFT_PUBLIC_RESOURCE_TYPES.has(block.labels[0])) {
+      if (terraformBoolean(word, text) !== true || block?.type !== 'resource' || !REDSHIFT_PUBLIC_RESOURCE_TYPES.has(block.labels[0])) {
         continue;
       }
       if (findings.length === MAX_FINDINGS_PER_FILE) {
@@ -654,7 +668,7 @@ const unencryptedRedshiftCluster = defineRule({
     const findings = [];
     for (const { text, word, block, offset } of settingsOf(ctx, EBS_NAMES)) {
       // Terraform reads the string "false" as the value false.
-      if ((word ?? text) !== 'false' || block?.type !== 'resource' || block.labels[0] !== 'aws_redshift_cluster') {
+      if (terraformBoolean(word, text) !== false || block?.type !== 'resource' || block.labels[0] !== 'aws_redshift_cluster') {
         continue;
       }
       if (findings.length === MAX_FINDINGS_PER_FILE) {
@@ -716,7 +730,7 @@ const kmsKeyRotationDisabled = defineRule({
       if (kmsKeyCannotRotate(values)) continue;
       for (const { text, word, offset } of rotation) {
         // Terraform reads the string "false" as the value false.
-        if ((word ?? text) !== 'false') continue;
+        if (terraformBoolean(word, text) !== false) continue;
         if (findings.length === MAX_FINDINGS_PER_FILE) {
           reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
           return findings;
@@ -744,7 +758,7 @@ const cloudtrailLogValidationDisabled = defineRule({
   check(ctx) {
     const findings = [];
     for (const { text, word, block, offset } of settingsOf(ctx, CLOUDTRAIL_VALIDATION_NAMES)) {
-      if ((word ?? text) !== 'false' || block?.type !== 'resource' || block.labels[0] !== 'aws_cloudtrail') {
+      if (terraformBoolean(word, text) !== false || block?.type !== 'resource' || block.labels[0] !== 'aws_cloudtrail') {
         continue;
       }
       if (findings.length === MAX_FINDINGS_PER_FILE) {
@@ -754,6 +768,35 @@ const cloudtrailLogValidationDisabled = defineRule({
       findings.push({
         ...positionAt(ctx.text, offset),
         message: 'CloudTrail explicitly disables log file validation. Set enable_log_file_validation to true.',
+      });
+    }
+    return findings;
+  },
+});
+
+const guarddutyDetectorDisabled = defineRule({
+  id: 'terraform/guardduty-detector-disabled',
+  title: 'GuardDuty detector is disabled',
+  category: 'terraform',
+  severity: 'warning',
+  cwe: 'CWE-778',
+  docsUrl: DOCS + 'terraformguardduty-detector-disabled',
+  rationale: 'A disabled GuardDuty detector stops analyzing account activity and generating threat findings.',
+  fix: 'Set enable = true on the aws_guardduty_detector resource.',
+  appliesTo: ['**/*.tf'],
+  check(ctx) {
+    const findings = [];
+    for (const { text, word, block, offset } of settingsOf(ctx, GUARDDUTY_ENABLE_NAMES)) {
+      if (terraformBoolean(word, text) !== false || block?.type !== 'resource' || block.labels[0] !== 'aws_guardduty_detector') {
+        continue;
+      }
+      if (findings.length === MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      findings.push({
+        ...positionAt(ctx.text, offset),
+        message: 'The GuardDuty detector is explicitly disabled. Set enable to true.',
       });
     }
     return findings;
@@ -911,7 +954,7 @@ const unencryptedRdsGlobalCluster = defineRule({
     for (const { text, word, block, offset } of settingsOf(ctx, RDS_ENCRYPTION_NAMES)) {
       // Terraform reads the string "false" as the value false.
       if (
-        (word ?? text) !== 'false' ||
+        terraformBoolean(word, text) !== false ||
         block?.type !== 'resource' ||
         block.labels[0] !== 'aws_rds_global_cluster'
       ) {
@@ -947,7 +990,7 @@ const dmsPubliclyAccessible = defineRule({
     const findings = [];
     for (const { text, word, block, offset } of settingsOf(ctx, RDS_PUBLICLY_ACCESSIBLE_NAMES)) {
       // Terraform reads the string "true" as the value true.
-      if ((word ?? text) !== 'true' || block?.type !== 'resource' || block.labels[0] !== 'aws_dms_replication_instance') {
+      if (terraformBoolean(word, text) !== true || block?.type !== 'resource' || block.labels[0] !== 'aws_dms_replication_instance') {
         continue;
       }
       if (findings.length === MAX_FINDINGS_PER_FILE) {
@@ -982,7 +1025,7 @@ const s3BucketVersioningDisabled = defineRule({
       if (owner?.type !== 'resource') continue;
       let message;
       // Terraform reads the string "false" as the value false.
-      if (name === 'enabled' && block.type === 'versioning' && owner.labels[0] === 'aws_s3_bucket' && (word ?? text) === 'false') {
+      if (name === 'enabled' && block.type === 'versioning' && owner.labels[0] === 'aws_s3_bucket' && terraformBoolean(word, text) === false) {
         message = 'S3 bucket sets versioning enabled = false, so S3 keeps no new versions of overwritten or deleted objects. Set enabled = true.';
       } else if (name === 'status' && block.type === 'versioning_configuration' && owner.labels[0] === 'aws_s3_bucket_versioning' && text === 'Disabled') {
         message = 'S3 bucket versioning sets status = "Disabled", so S3 keeps no versions of overwritten or deleted objects. Set status to "Enabled".';
@@ -1020,7 +1063,7 @@ const dynamodbPitrDisabled = defineRule({
         block?.type !== 'point_in_time_recovery' ||
         owner?.type !== 'resource' ||
         owner.labels[0] !== 'aws_dynamodb_table' ||
-        (word ?? text) !== 'false'
+        terraformBoolean(word, text) !== false
       ) {
         continue;
       }
@@ -1072,7 +1115,7 @@ const elasticacheAtRestEncryptionDisabled = defineRule({
       if (atRest.length > 0) {
         for (const { text, word, offset } of atRest) {
           // Terraform reads the string "false" as the value false.
-          if ((word ?? text) !== 'false') continue;
+          if (terraformBoolean(word, text) !== false) continue;
           if (findings.length === MAX_FINDINGS_PER_FILE) {
             reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
             return findings;
@@ -1117,7 +1160,7 @@ const memorydbTlsDisabled = defineRule({
   check(ctx) {
     const findings = [];
     for (const { text, word, block, offset } of settingsOf(ctx, MEMORYDB_TLS_NAMES)) {
-      if ((word ?? text) !== 'false' || block?.type !== 'resource' || block.labels[0] !== 'aws_memorydb_cluster') {
+      if (terraformBoolean(word, text) !== false || block?.type !== 'resource' || block.labels[0] !== 'aws_memorydb_cluster') {
         continue;
       }
       if (findings.length === MAX_FINDINGS_PER_FILE) {
@@ -1262,6 +1305,7 @@ export const terraformRules = Object.freeze([
   rdsPubliclyAccessible,
   kmsKeyRotationDisabled,
   cloudtrailLogValidationDisabled,
+  guarddutyDetectorDisabled,
   openSecurityGroupIngress,
   redshiftPubliclyAccessible,
   unencryptedDocdbCluster,
